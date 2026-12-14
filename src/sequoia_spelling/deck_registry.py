@@ -27,8 +27,35 @@ _TEMP_DECK_NAMES = frozenset(
 )
 
 _SOUND_RE = re.compile(r"\[sound:([^\]]+)\]")
+_STYLE_SCRIPT_RE = re.compile(r"<(?:style|script)\b[^>]*>.*?</(?:style|script)>", re.I | re.S)
+_TRAILING_IPA_RE = re.compile(r"\s*(?:/[^/\n]{2,40}/|\[[^\]\n]{2,40}\])\s*$")
+_CLOZE_RE = re.compile(r"\{\{c\d+::", re.I)
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+_JP_KO_SCRIPT_RE = re.compile(r"[\u3040-\u30FF\uAC00-\uD7AF]")
+_NON_TARGET_DECK_RE = re.compile(
+    r"(?:^|[^a-z])(jlpt|japanese|nihongo|kanji|hiragana|katakana|korean|hangul|topik|arabic|hebrew|thai|hindi)(?:[^a-z]|$)|日语|日文|日本语|假名|韩语|韩文|朝鲜语|阿拉伯语",
+    re.I,
+)
 _WORD_TEXT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9'\-]{0,34}(?:\s+[A-Za-z0-9'\-]{1,20}){0,2}$")
 _EN_ALPHA_RE = re.compile(r"[A-Za-z]")
+
+
+def is_pure_cjk_meaning(text: str) -> bool:
+    """Return True if text is Chinese meaning (contains Hanzi, no Japanese kana or Korean Hangul)."""
+    if not text:
+        return False
+    return bool(_CJK_CHAR_RE.search(text)) and not bool(_JP_KO_SCRIPT_RE.search(text))
+
+_METADATA_FIELD_NAMES = frozenset({
+    "id", "nid", "cid", "no", "num", "number", "index", "idx", "rank", "freq", "frequency",
+    "sort", "sortorder", "order", "seq", "stars", "star", "level", "lesson", "unit", "chapter",
+    "category", "deck", "tags", "tag", "source", "url", "link", "pos", "partofspeech", "gender",
+    "image", "img", "pic", "picture", "photo", "media", "audio", "sound", "voice", "mp3",
+    "phonetic", "phoneticus", "phoneticuk", "ipa", "transcription", "транскрипция",
+    "序号", "编号", "排名", "频次", "词频", "星级", "等级", "分类", "来源", "词性", "图片", "音频", "发音", "音标",
+})
+_AUDIO_SUBSTRINGS = ("audio", "sound", "pronunc", "voice", "aussprache", "mp3", "recording", "аудио", "音频", "发音")
+_EXAMPLE_AUDIO_SUBSTRINGS = ("example", "sentence", "ex_", "sent", "例句")
 
 
 def short_deck_label(name: str) -> str:
@@ -48,11 +75,37 @@ def get_goal_meta(cfg: dict[str, Any] | None) -> tuple[str, str]:
 
 
 def _strip_plain(raw: str) -> str:
-    txt = _SOUND_RE.sub("", str(raw or ""))
-    txt = re.sub(r"<br\s*/?>", " ", txt, flags=re.I)
+    txt = _STYLE_SCRIPT_RE.sub(" ", str(raw or ""))
+    txt = _SOUND_RE.sub("", txt)
+    txt = re.sub(r"<br\s*/?>|</(?:div|p|li|tr)>", " ", txt, flags=re.I)
     txt = re.sub(r"<[^>]+>", "", txt)
     txt = html.unescape(txt)
     return re.sub(r"\s+", " ", txt).strip()
+
+
+def _extract_primary_and_inline_ipa(raw: str) -> tuple[str, str]:
+    """Extract clean primary word/phrase text and any trailing inline /IPA/ from messy third-party APKG HTML."""
+    txt = _STYLE_SCRIPT_RE.sub(" ", str(raw or ""))
+    txt = _SOUND_RE.sub("", txt)
+    txt = re.sub(r"<br\s*/?>|</(?:div|p|li|tr)>", "\n", txt, flags=re.I)
+    txt = re.sub(r"<[^>]+>", "", txt)
+    txt = html.unescape(txt)
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in txt.splitlines()]
+    lines = [ln for ln in lines if ln]
+    if not lines:
+        return "", ""
+    first = lines[0]
+    inline_ipa = ""
+    # If line 2 is a phonetic line like "/əˈbændən/" or "[ə'bændən]", capture it as phonetic fallback
+    if len(lines) >= 2 and re.match(r"^[/\[].*[/\]]$", lines[1]) and len(lines[1]) <= 48:
+        inline_ipa = lines[1].strip("/[] ")
+    # Also strip trailing inline IPA on line 1 (e.g., "abandon /əˈbændən/")
+    m_ipa = _TRAILING_IPA_RE.search(first)
+    if m_ipa:
+        if not inline_ipa:
+            inline_ipa = m_ipa.group(0).strip().strip("/[] ")
+        first = first[: m_ipa.start()].strip()
+    return first, inline_ipa
 
 
 def _extract_sound(raw: str) -> str:
@@ -60,20 +113,35 @@ def _extract_sound(raw: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+def _extract_all_sounds(raw: str) -> list[str]:
+    out: list[str] = []
+    for m in _SOUND_RE.finditer(str(raw or "")):
+        fn = m.group(1).strip()
+        if fn and fn not in out:
+            out.append(fn)
+    return out
+
+
 def classify_model(model: Any) -> dict[str, Any]:
-    """Inspect an Anki note type and map semantic English learning field roles."""
+    """Inspect an Anki note type and map semantic multi-language learning field roles safely."""
     if not isinstance(model, dict):
+        return {"kind": "other", "fields": {}, "ords": {}}
+
+    # Never hijack Cloze note types (model["type"] == 1): let Anki render Cloze natively
+    if int(model.get("type", 0) or 0) == 1:
         return {"kind": "other", "fields": {}, "ords": {}}
 
     flds = list(model.get("flds") or [])
     by_low: dict[str, tuple[int, str]] = {}
     ordered: list[tuple[int, str]] = []
+    ordered_low: list[tuple[int, str, str]] = []
     for idx, f in enumerate(flds):
         name = str(f.get("name", "")).strip()
         ord_i = int(f.get("ord", idx))
         if name:
-            ordered.append((ord_i, name))
             low = re.sub(r"[\s_\-]+", "", name.lower())
+            ordered.append((ord_i, name))
+            ordered_low.append((ord_i, name, low))
             by_low.setdefault(low, (ord_i, name))
 
     def _pick(*candidates: str) -> tuple[int, str] | None:
@@ -84,51 +152,109 @@ def classify_model(model: Any) -> dict[str, Any]:
         return None
 
     word_f = _pick(
-        "word", "vocabulary", "vocab", "spelling", "headword", "term",
-        "spanish", "espanol", "español", "palabra",
-        "french", "francais", "français", "mot",
-        "german", "deutsch", "wort",
-        "russian", "russkiy", "слово", "русский",
-        "单词", "词汇",
+        "word", "vocabulary", "vocab", "spelling", "headword", "term", "lemma", "vokabel", "target", "foreign", "l2",
+        "spanish", "espanol", "español", "palabra", "castellano", "sp", "es", "西班牙语", "西班牙文", "西语", "西文",
+        "french", "francais", "français", "mot", "fr", "法语", "法文",
+        "german", "deutsch", "wort", "de", "德语", "德文",
+        "russian", "russkiy", "слово", "русский", "ru", "俄语", "俄文",
+        "单词", "词汇", "词条", "生词", "外语",
     )
-    phrase_f = None if word_f is not None else _pick(
-        "english", "phrase", "expression", "spoken", "sentence", "idiom", "frase", "satz", "предложение", "短语", "口语", "句子"
+    front_f = _pick("front", "正面", "文字", "question", "prompt", "vorderseite", "anverso", "recto", "лицо", "frage", "pregunta")
+    back_f = _pick("back", "背面", "释义", "answer", "meaning", "rückseite", "reverso", "verso", "оборот", "antwort", "respuesta")
+    # Note: "english"/"英语" is ONLY treated as a primary field if no foreign/word/front field precedes it!
+    # Otherwise (e.g., Spanish | English or Front | English), "English" is the translation/meaning field!
+    english_f = _pick("english", "eng", "英语", "英文")
+    phrase_only_f = _pick(
+        "phrase", "expression", "spoken", "sentence", "idiom", "frase", "satz", "предложение", "短语", "口语", "句子"
     )
-    front_f = _pick("front", "正面", "文字", "question", "prompt", "vorderseite", "anverso", "recto", "лицо")
-    back_f = _pick("back", "背面", "释义", "answer", "meaning", "rückseite", "reverso", "verso", "оборот")
+    phrase_f = None
+    if word_f is None:
+        if phrase_only_f is not None:
+            phrase_f = phrase_only_f
+        elif english_f is not None and (front_f is None or english_f[0] <= front_f[0]):
+            phrase_f = english_f
+
     meaning_cn_f = _pick(
         "meaningcn", "meaning", "cn", "chinese", "translation", "trans", "def", "definition",
-        "traduction", "bedeutung", "significado", "перевод", "значение",
-        "中文", "中文释义", "释义",
+        "traduction", "bedeutung", "significado", "перевод", "значение", "gloss", "explanation",
+        "中文", "中文释义", "释义", "翻译", "解释",
     ) or back_f
+
     meaning_en_f = _pick("meaningen", "endef", "engdef", "definitionen", "englishdef", "英英释义")
     phonetic_us_f = _pick("phoneticus", "phonetic", "ipa", "usphonetic", "transcription", "транскрипция", "音标", "美音音标", "美音")
     phonetic_uk_f = _pick("phoneticuk", "ukphonetic", "英音音标", "英音")
     audio_f = _pick("audio", "audious", "audiouk", "pronunciation", "sound", "voice", "aussprache", "аудио", "音频", "发音")
-    example_en_f = _pick("exampleen", "example", "sentenceen", "sentences", "例句", "英文例句")
+    if audio_f is None:
+        # Broaden audio detection for third-party APKGs like WordAudio, Audio_ES, FrontSound, etc.
+        fallback_audio: tuple[int, str] | None = None
+        for ord_i, nm, low in ordered_low:
+            if any(tok in low for tok in _AUDIO_SUBSTRINGS):
+                if any(ex_tok in low for ex_tok in _EXAMPLE_AUDIO_SUBSTRINGS):
+                    if fallback_audio is None:
+                        fallback_audio = (ord_i, nm)
+                else:
+                    audio_f = (ord_i, nm)
+                    break
+        if audio_f is None:
+            audio_f = fallback_audio
+
+    example_en_f = _pick("exampleen", "example", "sentenceen", "sentences", "ejemplo", "exemple", "beispiel", "пример", "例句", "英文例句")
     example_cn_f = _pick("examplecn", "sentencecn", "例句中文", "例句翻译")
     line_f = _pick("line", "context", "原句")
-    tip_f = _pick("tip", "note", "notes", "解析")
+    tip_f = _pick("tip", "note", "notes", "解析", "提示")
+
+    # Skip pure metadata/ID/number/media columns when choosing positional fallbacks
+    _MEANING_ONLY_NAMES = frozenset({
+        "meaningcn", "meaning", "cn", "chinese", "translation", "trans", "def", "definition",
+        "traduction", "bedeutung", "significado", "перевод", "значение", "gloss", "explanation",
+        "中文", "汉语", "中文释义", "释义", "翻译", "解释",
+    })
+    non_meta = [(ord_i, nm) for ord_i, nm, low in ordered_low if low not in _METADATA_FIELD_NAMES and not any(tok in low for tok in _AUDIO_SUBSTRINGS)]
+    non_meta_target = [(ord_i, nm) for ord_i, nm, low in ordered_low if low not in _METADATA_FIELD_NAMES and low not in _MEANING_ONLY_NAMES and not any(tok in low for tok in _AUDIO_SUBSTRINGS)]
 
     if word_f is not None:
         kind = "word"
         primary_f = word_f
     elif phrase_f is not None:
-        kind = "phrase"
+        # Distinguish dedicated phrase decks (with Line/Scene/Phrase field) from single-word "English" field decks
+        if phrase_only_f is not None or line_f is not None or _pick("scene") is not None:
+            kind = "phrase"
+        else:
+            kind = "basic"
         primary_f = phrase_f
     elif front_f is not None and (meaning_cn_f is not None or len(ordered) >= 2):
         kind = "basic"
         primary_f = front_f
-        if meaning_cn_f is None and len(ordered) >= 2:
-            meaning_cn_f = ordered[1]
+    elif non_meta_target and len(non_meta) >= 2:
+        kind = "basic"
+        primary_f = non_meta_target[0]
+    elif len(non_meta) >= 2:
+        kind = "basic"
+        primary_f = non_meta[0]
     elif len(ordered) >= 2:
         kind = "basic"
         primary_f = ordered[0]
-        if meaning_cn_f is None:
-            meaning_cn_f = ordered[1]
     else:
         kind = "other"
         primary_f = None
+
+    # If meaning_cn_f is still missing (or collided with primary_f), allow English translation field or next non-metadata field!
+    if meaning_cn_f is None or (primary_f is not None and meaning_cn_f[0] == primary_f[0]):
+        if english_f is not None and (primary_f is None or english_f[0] != primary_f[0]):
+            meaning_cn_f = english_f
+        elif back_f is not None and (primary_f is None or back_f[0] != primary_f[0]):
+            meaning_cn_f = back_f
+        else:
+            meaning_cn_f = None
+            for cand in non_meta:
+                if primary_f is None or cand[0] != primary_f[0]:
+                    meaning_cn_f = cand
+                    break
+            if meaning_cn_f is None:
+                for cand in ordered:
+                    if primary_f is None or cand[0] != primary_f[0]:
+                        meaning_cn_f = cand
+                        break
 
     spec_map = {
         "primary": primary_f,
@@ -173,6 +299,7 @@ def extract_note_fields(note: Any) -> dict[str, Any]:
         "phonetic_uk": "",
         "audio_raw": "",
         "audio_file": "",
+        "audio_files": [],
         "example_en": "",
         "example_cn": "",
         "line": "",
@@ -207,32 +334,85 @@ def extract_note_fields(note: Any) -> dict[str, Any]:
             return empty
 
     primary_raw = _raw("primary")
-    primary_clean = _strip_plain(primary_raw)
+    if _CLOZE_RE.search(primary_raw):
+        return empty
+    primary_clean, inline_ipa = _extract_primary_and_inline_ipa(primary_raw)
     if not primary_clean:
         return empty
 
     audio_raw = _raw("audio")
-    audio_file = _extract_sound(audio_raw) or _extract_sound(primary_raw)
+    audio_files: list[str] = []
+    for cand_s in (_extract_all_sounds(audio_raw) + _extract_all_sounds(primary_raw)):
+        if cand_s not in audio_files:
+            audio_files.append(cand_s)
+    if hasattr(note, "fields"):
+        for fval in list(note.fields or []):
+            for cand_s in _extract_all_sounds(str(fval or "")):
+                if cand_s not in audio_files:
+                    audio_files.append(cand_s)
+    audio_file = audio_files[0] if audio_files else ""
+    meaning_cn_raw = _raw("meaning_cn").strip()
+
+    # Always validate primary text contains supported Latin/Cyrillic target script (protects Japanese/Korean/Chinese/Math decks!)
+    text_kind = classify_text_as_english_kind(primary_clean)
+
+    # Support Chinese-to-Foreign APKG decks (e.g., Front="一" / Back="uno", or 中文="苹果" / 外语="manzana"):
+    # If primary field is pure Chinese (NOT Japanese kana / Korean Hangul, and model isn't Japanese/Korean)
+    # and Back/Meaning is a valid Latin/Cyrillic target word or phrase, swap them seamlessly!
+    model_name_str = str(model.get("name", "")) if isinstance(model, dict) else ""
+    if text_kind == "other" and is_pure_cjk_meaning(primary_clean) and not _NON_TARGET_DECK_RE.search(model_name_str):
+        cand_raws: list[str] = []
+        if meaning_cn_raw:
+            cand_raws.append(meaning_cn_raw)
+        back_raw = _raw("back").strip()
+        if back_raw and back_raw not in cand_raws:
+            cand_raws.append(back_raw)
+        if hasattr(note, "fields"):
+            for fval in list(note.fields or []):
+                fs = str(fval or "").strip()
+                if fs and fs != primary_raw.strip() and fs not in cand_raws:
+                    cand_raws.append(fs)
+        for c_raw in cand_raws:
+            if _CLOZE_RE.search(c_raw):
+                continue
+            c_clean, c_ipa = _extract_primary_and_inline_ipa(c_raw)
+            if not c_clean:
+                continue
+            ck = classify_text_as_english_kind(c_clean)
+            if ck in ("word", "phrase"):
+                meaning_cn_raw = primary_raw.strip()
+                primary_clean = c_clean
+                if c_ipa and not inline_ipa:
+                    inline_ipa = c_ipa
+                if not audio_file:
+                    audio_file = _extract_sound(c_raw)
+                text_kind = ck
+                break
+
+    if text_kind == "other":
+        return empty
 
     resolved_kind = model_kind
     if model_kind == "basic":
-        resolved_kind = classify_text_as_english_kind(primary_clean)
-        if resolved_kind == "other":
-            return empty
+        resolved_kind = text_kind
+    elif model_kind == "word" and len(primary_clean) > 40:
+        resolved_kind = "phrase"
 
     if resolved_kind == "word" and len(primary_clean) > 40:
         return empty
 
+    phon_us = _strip_plain(_raw("phonetic_us")) or inline_ipa
     return {
         "kind": resolved_kind,
         "word": primary_clean if resolved_kind == "word" else "",
         "english": primary_clean if resolved_kind == "phrase" else "",
-        "meaning_cn": _raw("meaning_cn").strip(),
+        "meaning_cn": meaning_cn_raw,
         "meaning_en": _raw("meaning_en").strip(),
-        "phonetic_us": _strip_plain(_raw("phonetic_us")),
+        "phonetic_us": phon_us,
         "phonetic_uk": _strip_plain(_raw("phonetic_uk")),
         "audio_raw": audio_raw.strip(),
         "audio_file": audio_file,
+        "audio_files": audio_files,
         "example_en": _strip_plain(_raw("example_en")),
         "example_cn": _strip_plain(_raw("example_cn")),
         "line": _strip_plain(_raw("line")),
@@ -305,11 +485,12 @@ def list_top_decks_classified(col: Any) -> list[dict[str, Any]]:
             entry["studied"] += stud_i
             m_info = model_cls.get(int(mid_r or 0), {"kind": "other"})
             mk = m_info["kind"]
-            if mk == "basic":
-                b_kind = basic_sample_kind.get(top_did)
+            if mk in ("basic", "word"):
+                probe_key = (top_did, int(mid_r or 0))
+                b_kind = basic_sample_kind.get(probe_key)
                 if b_kind is None:
                     b_kind = _probe_basic_deck_kind(col, top_did, m_info)
-                    basic_sample_kind[top_did] = b_kind
+                    basic_sample_kind[probe_key] = b_kind
                 mk = b_kind
             if mk == "word":
                 entry["word_cnt"] += cnt_i
@@ -337,9 +518,14 @@ def list_top_decks_classified(col: Any) -> list[dict[str, Any]]:
 
 
 def _probe_basic_deck_kind(col: Any, top_did: int, model_info: dict[str, Any]) -> str:
-    """Sample a few notes from a Basic Front/Back deck to distinguish English vocab from non-vocab decks."""
-    primary_ord = (model_info.get("ords") or {}).get("primary", 0)
+    """Sample a few notes from a deck to distinguish target-language vocab/phrases (including CN->Foreign) from non-vocab decks."""
+    ords = model_info.get("ords") or {}
+    primary_ord = int(ords.get("primary", 0))
+    fallback_ord = ords.get("meaning_cn") if ords.get("meaning_cn") is not None else ords.get("back")
     try:
+        d_obj = col.decks.get(int(top_did))
+        if d_obj is not None and _NON_TARGET_DECK_RE.search(str(d_obj.get("name", ""))):
+            return "other"
         child_ids = [int(top_did)] + [int(sid) for _, sid in col.decks.children(int(top_did))]
         ph = ",".join("?" for _ in child_ids)
         rows = col.db.all(
@@ -349,11 +535,22 @@ def _probe_basic_deck_kind(col: Any, top_did: int, model_info: dict[str, Any]) -
         )
         if not rows:
             return "other"
+        # If any sampled card's primary field contains Japanese kana or Korean Hangul, treat whole deck as non-target
+        for (flds_raw,) in rows:
+            parts = str(flds_raw or "").split("\x1f")
+            txt = parts[primary_ord] if primary_ord < len(parts) else ""
+            if _JP_KO_SCRIPT_RE.search(txt):
+                return "other"
         counts = {"word": 0, "phrase": 0, "other": 0}
         for (flds_raw,) in rows:
             parts = str(flds_raw or "").split("\x1f")
             txt = parts[primary_ord] if primary_ord < len(parts) else ""
-            counts[classify_text_as_english_kind(txt)] += 1
+            clean_p, _ = _extract_primary_and_inline_ipa(txt)
+            k = classify_text_as_english_kind(clean_p)
+            if k == "other" and is_pure_cjk_meaning(clean_p) and fallback_ord is not None and int(fallback_ord) < len(parts):
+                clean_b, _ = _extract_primary_and_inline_ipa(parts[int(fallback_ord)])
+                k = classify_text_as_english_kind(clean_b)
+            counts[k] += 1
         if counts["word"] > 0 and counts["word"] * 2 >= len(rows):
             return "word"
         if counts["phrase"] > 0 and counts["phrase"] * 2 >= len(rows):

@@ -22,11 +22,14 @@
     "direct_study_on_deck_click": true,
     "block_official_updates": true,
     "auto_check_updates": true,
-    "update_manifest_url": "",
+    "update_manifest_url": "https://github.com/Nonnametester/Antiempty-Desk/releases/latest/download/version.json",
     "show_cloud_sync": true,
     "auto_sync_on_startup": false,
     "sync_server_url": "",
     "ui_theme": "follow",
     "ui_lang": "zh_CN",
-    "onboarding_done": false
+    "onboarding_done": false,
+    "browser_mix_word_phrase_sentence": false,
+    "deck_lang_overrides": {},
+    "auto_enrich_cards": true
 }

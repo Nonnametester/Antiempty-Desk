@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+import datetime
+import html
+import json
 import os
+import re
 import shutil
+import time
 from typing import Any
 
 ADDON_DIR = os.path.dirname(__file__)
+_DEFAULT_STUDY_HISTORY_PATH = os.path.join(ADDON_DIR, "study_history.json")
+_STUDY_HISTORY_PATH = _DEFAULT_STUDY_HISTORY_PATH
+MAX_STUDY_HISTORY_ENTRIES = 2000
+_TAG_RE = re.compile(r"<[^>]+>")
+_SOUND_RE = re.compile(r"\[sound:[^\]]+\]", re.IGNORECASE)
 
 
 def get_data_dir(mw_ref: Any = None) -> str:
@@ -85,3 +95,120 @@ def resolve_cache_dir(mw_ref: Any = None, legacy_cache_dir: str | None = None) -
         cache_dir = os.path.join(data_dir, "_tts_cache")
     os.makedirs(cache_dir, exist_ok=True)
     return cache_dir
+
+
+def _clean_hist_text(raw: str, max_len: int = 120) -> str:
+    txt = _SOUND_RE.sub("", str(raw or ""))
+    txt = _TAG_RE.sub(" ", txt)
+    txt = html.unescape(txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    if len(txt) > max_len:
+        return txt[: max_len - 1].rstrip() + "…"
+    return txt
+
+
+def _study_history_path(mw_ref: Any = None) -> str:
+    return resolve_data_file(
+        "study_history.json",
+        _STUDY_HISTORY_PATH,
+        _DEFAULT_STUDY_HISTORY_PATH,
+        mw_ref=mw_ref,
+    )
+
+
+def _read_study_history_raw(mw_ref: Any = None) -> list[dict[str, Any]]:
+    path = _study_history_path(mw_ref)
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        entries = data.get("entries") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        if isinstance(entries, list):
+            return [e for e in entries if isinstance(e, dict) and str(e.get("word") or "").strip()]
+    except Exception:
+        pass
+    return []
+
+
+def _write_study_history_raw(entries: list[dict[str, Any]], mw_ref: Any = None) -> None:
+    path = _study_history_path(mw_ref)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    trimmed = entries[-MAX_STUDY_HISTORY_ENTRIES:]
+    payload = {"version": 1, "entries": trimmed}
+    tmp = f"{path}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+
+
+def load_study_history(limit: int = 0, mw_ref: Any = None) -> list[dict[str, Any]]:
+    """Load persistent local study history in newest-first order."""
+    raw = _read_study_history_raw(mw_ref)
+    rev = list(reversed(raw))
+    if limit and limit > 0:
+        return rev[: int(limit)]
+    return rev
+
+
+def record_study_history(
+    word: str,
+    meaning: str = "",
+    mode: str = "syllable",
+    outcome: str = "good",
+    lang: str = "en",
+    deck: str = "",
+    cid: int = 0,
+    mw_ref: Any = None,
+) -> dict[str, Any] | None:
+    """Append one studied/reviewed word or phrase immediately to local study_history.json."""
+    clean_w = _clean_hist_text(word, max_len=120)
+    if not clean_w:
+        return None
+    clean_m = _clean_hist_text(meaning, max_len=90)
+    clean_d = _clean_hist_text(deck, max_len=48)
+    now_ts = time.time()
+    now_dt = datetime.datetime.fromtimestamp(now_ts)
+    eff_mode = str(mode or "syllable").strip().lower()
+    eff_out = str(outcome or "good").strip().lower()
+    eff_lang = str(lang or "en").strip().lower()[:5] or "en"
+
+    entries = _read_study_history_raw(mw_ref)
+    if entries:
+        last = entries[-1]
+        if (
+            str(last.get("word") or "").strip().lower() == clean_w.lower()
+            and str(last.get("mode") or "") == eff_mode
+            and abs(now_ts - float(last.get("ts") or 0.0)) < 3.0
+        ):
+            return last
+
+    rec: dict[str, Any] = {
+        "ts": round(now_ts, 2),
+        "date": now_dt.strftime("%Y-%m-%d"),
+        "time": now_dt.strftime("%H:%M"),
+        "word": clean_w,
+        "meaning": clean_m,
+        "lang": eff_lang,
+        "mode": eff_mode,
+        "outcome": eff_out,
+        "deck": clean_d,
+        "cid": int(cid or 0),
+    }
+    entries.append(rec)
+    _write_study_history_raw(entries, mw_ref=mw_ref)
+    return rec
+
+
+def clear_study_history(mw_ref: Any = None) -> None:
+    """Clear all local study history entries."""
+    _write_study_history_raw([], mw_ref=mw_ref)

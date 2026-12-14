@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import html
 import math
+import urllib.parse
 from typing import Any
 
 if __package__:
@@ -383,6 +384,7 @@ def render_heatmap_card(
     mistake_cnt: int = 0,
     ahead_count: int = 0,
     learner_profile: dict[str, Any] | None = None,
+    recent_history: list[dict[str, Any]] | None = None,
 ) -> str:
     """Render collapsible Goal & Action Compass card (Roadmap + Nudge + Near-Term / Steps / Monthly)."""
     streak = int(stats.get("streak", 0))
@@ -779,6 +781,52 @@ def render_heatmap_card(
             '</div>'
         )
 
+    # Part 2E: Real-time Recent Studied Words
+    _OUT_MAP = {
+        "pass": ("hist_out_pass", "is-ok"),
+        "mastered": ("hist_out_pass", "is-ok"),
+        "corrected": ("hist_out_corr", "is-warn"),
+        "again": ("hist_out_again", "is-err"),
+        "hard": ("hist_out_hard", "is-warn"),
+        "good": ("hist_out_good", "is-ok"),
+        "easy": ("hist_out_easy", "is-ok"),
+        "quiz_ok": ("hist_out_quiz_ok", "is-ok"),
+        "quiz_err": ("hist_out_quiz_err", "is-err"),
+    }
+    rec_rows: list[str] = []
+    hist_items = list(recent_history or [])[:12]
+    if not hist_items:
+        rec_rows.append(f'<div class="sq-hist-empty">{html.escape(i18n.tr("hist_empty"))}</div>')
+    else:
+        for h_it in hist_items:
+            h_word = str(h_it.get("word") or "").strip()
+            if not h_word:
+                continue
+            h_mean = str(h_it.get("meaning") or "").strip()
+            h_date = str(h_it.get("date") or "")
+            h_time = str(h_it.get("time") or "")
+            t_disp = h_time if h_date == today_iso else (f"{h_date[5:]} {h_time}".strip() if len(h_date) >= 10 else h_time)
+            out_k, out_cls = _OUT_MAP.get(str(h_it.get("outcome") or "good"), ("hist_out_good", "is-ok"))
+            h_lang = str(h_it.get("lang") or "en").strip().lower() or "en"
+            spk_cmd = f"sequoia:speak_sentence:{h_lang}:{urllib.parse.quote(h_word)}"
+            mean_html = f'<span class="sq-hist-mean">{html.escape(h_mean)}</span>' if h_mean else ""
+            rec_rows.append(
+                '<div class="sq-hist-row">'
+                f'  <span class="sq-hist-time">{html.escape(t_disp)}</span>'
+                '  <span class="sq-hist-main">'
+                f'    <b class="sq-hist-word">{html.escape(h_word)}</b>'
+                f'    {mean_html}'
+                '  </span>'
+                f'  <span class="sq-hist-badge {out_cls}">{html.escape(i18n.tr(out_k))}</span>'
+                f'  <button type="button" class="sq-hist-spk" data-cmd="{html.escape(spk_cmd)}" onclick="pycmd(this.dataset.cmd)">{app_theme.svg_icon("volume", 12)}</button>'
+                '</div>'
+            )
+    rec_footer = (
+        '<div class="sq-hist-foot">'
+        f'  <button type="button" class="sq-link-btn" onclick="pycmd(\'sequoia:open_history\')">{html.escape(i18n.tr("hist_view_all"))} →</button>'
+        '</div>'
+    )
+
     pill_lbl = html.escape(raw_goal) if raw_goal else html.escape(i18n.tr("heat_daily_label"))
     cet_pill_html = (
         f'      <span class="sq-cet-pill">{app_theme.svg_icon("target", 13)} {i18n.tr("heat_days_left", goal=html.escape(raw_goal or i18n.tr("heat_daily_label")), d=cet4_days)}</span>'
@@ -805,6 +853,7 @@ def render_heatmap_card(
         f'        <button type="button" class="sq-mini-tab active" data-tab="near" onclick="window._sqGoalTab(\'near\')">{html.escape(i18n.tr("heat_tab_near"))}</button>'
         f'        <button type="button" class="sq-mini-tab" data-tab="guide" onclick="window._sqGoalTab(\'guide\')">{html.escape(i18n.tr("heat_tab_guide"))}</button>'
         f'        <button type="button" class="sq-mini-tab" data-tab="month" onclick="window._sqGoalTab(\'month\')">{html.escape(i18n.tr("heat_tab_month"))}</button>'
+        f'        <button type="button" class="sq-mini-tab" data-tab="recent" onclick="window._sqGoalTab(\'recent\')">{html.escape(i18n.tr("heat_tab_recent"))}</button>'
         '      </div>'
         f'      <button type="button" class="sq-link-btn" onclick="pycmd(\'sequoia:open_stats\')">{app_theme.svg_icon("bar_chart", 13)} {html.escape(i18n.tr("heat_open_stats"))}</button>'
         '    </div>'
@@ -826,6 +875,7 @@ def render_heatmap_card(
         '    </div>'
         f'    <div class="sq-guide-panel" id="sq-tab-guide">{"".join(guide_rows)}</div>'
         f'    <div class="sq-month-panel" id="sq-tab-month">{"".join(month_rows)}</div>'
+        f'    <div class="sq-recent-panel" id="sq-tab-recent">{"".join(rec_rows)}{rec_footer}</div>'
         '  </div>'
         '</details>'
         '<script>(function(){'
@@ -837,14 +887,15 @@ def render_heatmap_card(
         'window._sqDismissNudge=function(){var n=document.getElementById("sq-nudge-bar");if(!n)return;n.style.display="none";'
         'try{localStorage.setItem("sq_nudge_dismissed",n.dataset.day||"1");}catch(e){}};'
         'window._sqGoalTab=function(tab){'
-        'var near=document.getElementById("sq-tab-near"),guide=document.getElementById("sq-tab-guide"),mon=document.getElementById("sq-tab-month");'
+        'var near=document.getElementById("sq-tab-near"),guide=document.getElementById("sq-tab-guide"),mon=document.getElementById("sq-tab-month"),rec=document.getElementById("sq-tab-recent");'
         'if(!near||!mon)return;'
         'near.classList.toggle("hidden",tab!=="near");'
         'if(guide)guide.classList.toggle("active",tab==="guide");'
         'mon.classList.toggle("active",tab==="month");'
+        'if(rec)rec.classList.toggle("active",tab==="recent");'
         'document.querySelectorAll(".sq-mini-tab").forEach(function(b){b.classList.toggle("active",b.dataset.tab===tab);});'
         'try{localStorage.setItem("sq_goal_tab",tab);}catch(e){}'
         '};'
-        'try{var saved=localStorage.getItem("sq_goal_tab");if(saved==="month"||saved==="guide")window._sqGoalTab(saved);}catch(e){}'
+        'try{var saved=localStorage.getItem("sq_goal_tab");if(saved==="month"||saved==="guide"||saved==="recent")window._sqGoalTab(saved);}catch(e){}'
         '})();</script>'
     )

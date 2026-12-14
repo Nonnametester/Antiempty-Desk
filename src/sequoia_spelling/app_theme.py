@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
 from typing import Any
 
@@ -34,6 +35,7 @@ _ICONS: dict[str, str] = {
     "compass": '<circle cx="12" cy="12" r="10"></circle><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>',
     "file_text": '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line>',
     "download": '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>',
+    "volume": '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>',
 }
 
 
@@ -666,6 +668,10 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   background: #475569 !important;
   box-shadow: 0 2px 6px rgba(71, 85, 105, 0.22) !important;
 }
+:root.night-mode .sq-seg-btn.active,
+:root.night-mode .sq-seg-btn.active:hover,
+:root.night-mode .fancy button.sq-seg-btn.active,
+:root.night-mode .fancy button.sq-seg-btn.active:hover,
 .nightMode .sq-seg-btn.active,
 .nightMode .sq-seg-btn.active:hover,
 .nightMode.fancy button.sq-seg-btn.active,
@@ -674,6 +680,10 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   background: #c97e2c !important;
   box-shadow: 0 2px 6px rgba(201, 126, 44, 0.24) !important;
 }
+:root.night-mode .sq-seg-btn.active[data-mode="blind"],
+:root.night-mode .sq-seg-btn.active[data-mode="blind"]:hover,
+:root.night-mode .fancy button.sq-seg-btn.active[data-mode="blind"],
+:root.night-mode .fancy button.sq-seg-btn.active[data-mode="blind"]:hover,
 .nightMode .sq-seg-btn.active[data-mode="blind"],
 .nightMode .sq-seg-btn.active[data-mode="blind"]:hover,
 .nightMode.fancy button.sq-seg-btn.active[data-mode="blind"],
@@ -682,6 +692,10 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   background: #a67449 !important;
   box-shadow: 0 2px 6px rgba(166, 116, 73, 0.24) !important;
 }
+:root.night-mode .sq-seg-btn.active[data-mode="shadow"],
+:root.night-mode .sq-seg-btn.active[data-mode="shadow"]:hover,
+:root.night-mode .fancy button.sq-seg-btn.active[data-mode="shadow"],
+:root.night-mode .fancy button.sq-seg-btn.active[data-mode="shadow"]:hover,
 .nightMode .sq-seg-btn.active[data-mode="shadow"],
 .nightMode .sq-seg-btn.active[data-mode="shadow"]:hover,
 .nightMode.fancy button.sq-seg-btn.active[data-mode="shadow"],
@@ -690,6 +704,10 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   background: #528268 !important;
   box-shadow: 0 2px 6px rgba(82, 130, 104, 0.24) !important;
 }
+:root.night-mode .sq-seg-btn.active[data-mode="listen"],
+:root.night-mode .sq-seg-btn.active[data-mode="listen"]:hover,
+:root.night-mode .fancy button.sq-seg-btn.active[data-mode="listen"],
+:root.night-mode .fancy button.sq-seg-btn.active[data-mode="listen"]:hover,
 .nightMode .sq-seg-btn.active[data-mode="listen"],
 .nightMode .sq-seg-btn.active[data-mode="listen"]:hover,
 .nightMode.fancy button.sq-seg-btn.active[data-mode="listen"],
@@ -698,6 +716,10 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   background: #b8792f !important;
   box-shadow: 0 2px 6px rgba(184, 121, 47, 0.24) !important;
 }
+:root.night-mode .sq-seg-btn.active[data-mode="off"],
+:root.night-mode .sq-seg-btn.active[data-mode="off"]:hover,
+:root.night-mode .fancy button.sq-seg-btn.active[data-mode="off"],
+:root.night-mode .fancy button.sq-seg-btn.active[data-mode="off"]:hover,
 .nightMode .sq-seg-btn.active[data-mode="off"],
 .nightMode .sq-seg-btn.active[data-mode="off"]:hover,
 .nightMode.fancy button.sq-seg-btn.active[data-mode="off"],
@@ -1006,8 +1028,9 @@ td.zero-count {
   color: #d97706 !important;
   font-weight: 600 !important;
 }
+:root.night-mode .learn-count,
 .nightMode .learn-count {
-  color: #fbbf24 !important;
+  color: #f4b756 !important;
 }
 .review-count {
   color: var(--sq-green) !important;
@@ -1049,6 +1072,7 @@ a.collapse:hover {
   border-radius: 999px;
   background: linear-gradient(90deg, #2563eb, #10b981);
 }
+:root.night-mode .sq-deck-mini-fill,
 .nightMode .sq-deck-mini-fill {
   background: linear-gradient(90deg, #c8863c, #7e9b76);
 }
@@ -1075,10 +1099,15 @@ a.collapse:hover {
 .sq-lang-pill.sq-lang-fr { background: rgba(79, 70, 229, 0.09); color: #4338ca; border-color: rgba(79, 70, 229, 0.22); }
 .sq-lang-pill.sq-lang-de { background: rgba(202, 138, 4, 0.10); color: #a16207; border-color: rgba(202, 138, 4, 0.24); }
 .sq-lang-pill.sq-lang-ru { background: rgba(5, 150, 105, 0.09); color: #047857; border-color: rgba(5, 150, 105, 0.22); }
+:root.night-mode .sq-lang-pill,
 .nightMode .sq-lang-pill { background: rgba(240, 163, 59, 0.14); color: #f0a33b; border-color: rgba(240, 163, 59, 0.26); }
+:root.night-mode .sq-lang-pill.sq-lang-es,
 .nightMode .sq-lang-pill.sq-lang-es { background: rgba(217, 119, 64, 0.14); color: #e29666; border-color: rgba(217, 119, 64, 0.26); }
+:root.night-mode .sq-lang-pill.sq-lang-fr,
 .nightMode .sq-lang-pill.sq-lang-fr { background: rgba(168, 148, 198, 0.14); color: #c0b0db; border-color: rgba(168, 148, 198, 0.26); }
+:root.night-mode .sq-lang-pill.sq-lang-de,
 .nightMode .sq-lang-pill.sq-lang-de { background: rgba(208, 160, 72, 0.15); color: #dfc078; border-color: rgba(208, 160, 72, 0.28); }
+:root.night-mode .sq-lang-pill.sq-lang-ru,
 .nightMode .sq-lang-pill.sq-lang-ru { background: rgba(110, 165, 134, 0.14); color: #8ec2a5; border-color: rgba(110, 165, 134, 0.26); }
 #studiedToday {
   width: var(--sq-w);
@@ -1090,11 +1119,10 @@ a.collapse:hover {
   border: 1px solid var(--sq-border);
   color: var(--sq-muted);
   font-size: 12.5px;
+  text-align: center;
 }
 #studiedToday:empty {
   display: none !important;
-}
-  text-align: center;
 }
 
 /* Streamlined Quick Practice Bar + Fold Drawer */
@@ -1163,6 +1191,8 @@ a.collapse:hover {
   color: #ffffff !important;
   box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28) !important;
 }
+:root.night-mode .sq-free-btn.primary,
+:root.night-mode .fancy button.sq-free-btn.primary,
 .nightMode .sq-free-btn.primary,
 .nightMode.fancy button.sq-free-btn.primary {
   background: linear-gradient(135deg, #c97e2c 0%, #b36b2d 100%) !important;
@@ -1170,6 +1200,8 @@ a.collapse:hover {
   color: #ffffff !important;
   box-shadow: 0 2px 8px rgba(201, 126, 44, 0.24) !important;
 }
+:root.night-mode .sq-free-btn.primary:hover,
+:root.night-mode .fancy button.sq-free-btn.primary:hover,
 .nightMode .sq-free-btn.primary:hover,
 .nightMode.fancy button.sq-free-btn.primary:hover {
   background: linear-gradient(135deg, #d68a38 0%, #c17737 100%) !important;
@@ -1183,10 +1215,13 @@ a.collapse:hover {
   color: #b45309 !important;
   background: rgba(245, 158, 11, 0.10) !important;
 }
+:root.night-mode .sq-free-btn.warn,
+:root.night-mode .fancy button.sq-free-btn.warn,
 .nightMode .sq-free-btn.warn,
 .nightMode.fancy button.sq-free-btn.warn {
-  color: #fcd34d !important;
-  background: rgba(245, 158, 11, 0.16) !important;
+  border-color: #b87328 !important;
+  color: #f4c27f !important;
+  background: rgba(240, 163, 59, 0.16) !important;
 }
 .sq-fold-trigger,
 .fancy button.sq-fold-trigger {
@@ -1380,6 +1415,7 @@ details.sq-ov-fold[open] .sq-chev {
   background: linear-gradient(90deg, #2563eb 0%, #10b981 100%);
   transition: width 0.25s ease;
 }
+:root.night-mode .sq-goal-fill,
 .nightMode .sq-goal-fill {
   background: linear-gradient(90deg, #c8863c 0%, #7e9b76 100%);
 }
@@ -1493,6 +1529,10 @@ details.sq-ov-fold[open] .sq-chev {
   background: var(--sq-green-soft);
   color: var(--sq-green);
 }
+:root.night-mode .sq-wk-day.is-done,
+.nightMode .sq-wk-day.is-done {
+  border-color: rgba(110, 165, 134, 0.42);
+}
 .sq-wk-day.is-today {
   border-color: var(--sq-accent);
   box-shadow: 0 0 0 2px var(--sq-accent-soft);
@@ -1546,6 +1586,7 @@ details.sq-ov-fold[open] .sq-chev {
   border-radius: 3px;
   background: linear-gradient(180deg, #60a5fa 0%, #2563eb 100%);
 }
+:root.night-mode .sq-fc-fill,
 .nightMode .sq-fc-fill {
   background: linear-gradient(180deg, #d6984e 0%, #b06e2e 100%);
 }
@@ -1588,6 +1629,7 @@ details.sq-ov-fold[open] .sq-chev {
   border-radius: 999px;
   background: linear-gradient(90deg, #2563eb, #10b981);
 }
+:root.night-mode .sq-m-fill,
 .nightMode .sq-m-fill {
   background: linear-gradient(90deg, #c8863c, #7e9b76);
 }
@@ -1618,6 +1660,7 @@ details.sq-ov-fold[open] .sq-chev {
   font-size: 12px;
   color: var(--sq-text);
 }
+:root.night-mode .sq-nudge-bar,
 .nightMode .sq-nudge-bar {
   border-color: rgba(240, 163, 59, 0.30);
 }
@@ -1672,9 +1715,13 @@ details.sq-ov-fold[open] .sq-chev {
 .sq-prof-fill.is-spell { background: #0d9488; }
 .sq-prof-fill.is-listen { background: #d97706; }
 .sq-prof-fill.is-comp { background: var(--sq-accent); }
+:root.night-mode .sq-prof-fill.is-read,
 .nightMode .sq-prof-fill.is-read { background: #b88550; }
+:root.night-mode .sq-prof-fill.is-spell,
 .nightMode .sq-prof-fill.is-spell { background: #6ea586; }
+:root.night-mode .sq-prof-fill.is-listen,
 .nightMode .sq-prof-fill.is-listen { background: #d99748; }
+:root.night-mode .sq-prof-fill.is-comp,
 .nightMode .sq-prof-fill.is-comp { background: var(--sq-accent); }
 .sq-prof-summary {
   margin: 5px 0 4px;
@@ -1774,6 +1821,101 @@ details.sq-ov-fold[open] .sq-chev {
   font-size: 11.5px;
   color: var(--sq-muted);
   line-height: 1.4;
+}
+.sq-recent-panel {
+  display: none;
+  flex-direction: column;
+  gap: 5px;
+}
+.sq-recent-panel.active {
+  display: flex;
+}
+.sq-hist-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--sq-surface-2);
+  border: 1px solid var(--sq-border);
+  font-size: 12px;
+}
+.sq-hist-time {
+  font-size: 11px;
+  color: var(--sq-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.sq-hist-main {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sq-hist-word {
+  color: var(--sq-text);
+  font-weight: 700;
+  margin-right: 6px;
+}
+.sq-hist-mean {
+  color: var(--sq-muted);
+  font-size: 11.5px;
+}
+.sq-hist-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.sq-hist-badge.is-ok {
+  background: var(--sq-green-soft);
+  color: var(--sq-green);
+}
+.sq-hist-badge.is-warn {
+  background: var(--sq-accent-soft);
+  color: var(--sq-accent);
+}
+.sq-hist-badge.is-err {
+  background: var(--sq-rose-soft);
+  color: var(--sq-rose);
+}
+.sq-hist-spk,
+.fancy button.sq-hist-spk {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0 !important;
+  border-radius: 7px !important;
+  border: 1px solid var(--sq-border) !important;
+  background: var(--sq-card) !important;
+  color: var(--sq-muted) !important;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.sq-hist-spk:hover,
+.fancy button.sq-hist-spk:hover {
+  border-color: var(--sq-accent) !important;
+  color: var(--sq-accent) !important;
+  background: var(--sq-accent-soft) !important;
+}
+.sq-hist-empty {
+  padding: 14px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--sq-muted);
+}
+.sq-hist-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
 }
 
 /* Unified Hero Action Card + In-Page Group Grid */
@@ -1896,9 +2038,10 @@ details.sq-ov-fold[open] .sq-chev {
   background: rgba(245, 158, 11, 0.10);
   border: 1px solid rgba(245, 158, 11, 0.35);
 }
+:root.night-mode .sq-resume-bar,
 .nightMode .sq-resume-bar {
-  background: rgba(245, 158, 11, 0.14);
-  border-color: rgba(251, 191, 36, 0.35);
+  background: rgba(240, 163, 59, 0.14);
+  border-color: rgba(240, 163, 59, 0.34);
 }
 .sq-resume-txt {
   display: inline-flex;
@@ -1908,8 +2051,9 @@ details.sq-ov-fold[open] .sq-chev {
   font-weight: 600;
   color: #b45309;
 }
+:root.night-mode .sq-resume-txt,
 .nightMode .sq-resume-txt {
-  color: #fcd34d;
+  color: #f4c27f;
 }
 .sq-resume-btns {
   display: inline-flex;
@@ -2041,6 +2185,7 @@ details.sq-ov-fold[open] .sq-chev {
   border-radius: 999px;
   background: linear-gradient(90deg, #2563eb, #10b981);
 }
+:root.night-mode .sq-gt-fill,
 .nightMode .sq-gt-fill {
   background: linear-gradient(90deg, #c8863c, #7e9b76);
 }
@@ -2252,12 +2397,16 @@ h3 {
   box-shadow: 0 6px 16px rgba(37, 99, 235, 0.34) !important;
   transform: none !important;
 }
+:root.night-mode #study,
+:root.night-mode .fancy button#study,
 .nightMode #study,
 .nightMode.fancy button#study {
   border-color: #b87328 !important;
   background: linear-gradient(135deg, #c97e2c 0%, #b36b2d 100%) !important;
   box-shadow: 0 4px 12px rgba(201, 126, 44, 0.24) !important;
 }
+:root.night-mode #study:hover,
+:root.night-mode .fancy button#study:hover,
 .nightMode #study:hover,
 .nightMode.fancy button#study:hover {
   border-color: #c97e2c !important;
@@ -2350,12 +2499,16 @@ h3 {
   color: #ffffff !important;
   box-shadow: 0 3px 10px rgba(37, 99, 235, 0.30) !important;
 }
+:root.night-mode .sq-fin-btn.primary,
+:root.night-mode .fancy button.sq-fin-btn.primary,
 .nightMode .sq-fin-btn.primary,
 .nightMode.fancy button.sq-fin-btn.primary {
   background: linear-gradient(135deg, #c97e2c 0%, #b36b2d 100%) !important;
   border-color: #b87328 !important;
   box-shadow: 0 3px 10px rgba(201, 126, 44, 0.24) !important;
 }
+:root.night-mode .sq-fin-btn.primary:hover,
+:root.night-mode .fancy button.sq-fin-btn.primary:hover,
 .nightMode .sq-fin-btn.primary:hover,
 .nightMode.fancy button.sq-fin-btn.primary:hover {
   background: linear-gradient(135deg, #d68a38 0%, #c17737 100%) !important;
@@ -2368,10 +2521,13 @@ h3 {
   color: #b45309 !important;
   background: rgba(245, 158, 11, 0.10) !important;
 }
+:root.night-mode .sq-fin-btn.warn,
+:root.night-mode .fancy button.sq-fin-btn.warn,
 .nightMode .sq-fin-btn.warn,
 .nightMode.fancy button.sq-fin-btn.warn {
-  color: #fcd34d !important;
-  background: rgba(245, 158, 11, 0.16) !important;
+  border-color: #b87328 !important;
+  color: #f4c27f !important;
+  background: rgba(240, 163, 59, 0.16) !important;
 }
 
 /* Finished-deck replacement card */
@@ -2443,6 +2599,7 @@ h3 {
   border-radius: 999px;
   background: linear-gradient(90deg, #2563eb, #10b981);
 }
+:root.night-mode .sq-fin-bar-fill,
 .nightMode .sq-fin-bar-fill {
   background: linear-gradient(90deg, #c8863c, #7e9b76);
 }
@@ -2518,6 +2675,7 @@ html, body {
 }
 :root.night-mode,
 :root.night-mode body,
+:root.night-mode #outer,
 .nightMode,
 .nightMode #outer {
   background: #1c1d1f !important;
@@ -2535,16 +2693,20 @@ html, body {
   transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease, opacity 0.14s ease !important;
   cursor: pointer;
 }
+#innertable button:hover {
+  border-color: #3b82f6 !important;
+}
+:root.night-mode #innertable button,
 .nightMode #innertable button {
   background: #25272a !important;
   border-color: #3a3d44 !important;
   color: #eceef1 !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22) !important;
 }
+:root.night-mode #innertable button:hover,
 .nightMode #innertable button:hover {
   border-color: #f0a33b !important;
-}
-#innertable button:hover {
-  border-color: #3b82f6 !important;
+  background: #2e3035 !important;
 }
 #ansbut {
   background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%) !important;
@@ -2558,13 +2720,17 @@ html, body {
 #ansbut:hover {
   box-shadow: 0 4px 14px rgba(37, 99, 235, 0.34) !important;
 }
+:root.night-mode #ansbut,
 .nightMode #ansbut {
   background: linear-gradient(135deg, #c97e2c 0%, #b36b2d 100%) !important;
   border-color: #b87328 !important;
+  color: #ffffff !important;
   box-shadow: 0 3px 10px rgba(201, 126, 44, 0.25) !important;
 }
+:root.night-mode #ansbut:hover,
 .nightMode #ansbut:hover {
   background: linear-gradient(135deg, #d68a38 0%, #c17737 100%) !important;
+  border-color: #d68a38 !important;
   box-shadow: 0 4px 14px rgba(201, 126, 44, 0.32) !important;
 }
 /* Modern 2-key visual focus: 重来 (1) & 良好 (Space) prominent; 困难 (2) & 简单 (4) quiet pills */
@@ -2581,11 +2747,21 @@ html, body {
   border-color: #ef4444 !important;
   background: #fee2e2 !important;
 }
+:root.night-mode #innertable button[data-ease="1"],
+:root.night-mode #innertable button[onclick*="ease1"],
 .nightMode #innertable button[data-ease="1"],
 .nightMode #innertable button[onclick*="ease1"] {
-  border-color: #7f1d1d !important;
-  background: #3a1f24 !important;
-  color: #fca5a5 !important;
+  border-color: #8b3a3a !important;
+  background: #362023 !important;
+  color: #f29a94 !important;
+}
+:root.night-mode #innertable button[data-ease="1"]:hover,
+:root.night-mode #innertable button[onclick*="ease1"]:hover,
+.nightMode #innertable button[data-ease="1"]:hover,
+.nightMode #innertable button[onclick*="ease1"]:hover {
+  border-color: #c25c56 !important;
+  background: #48272b !important;
+  color: #fecaca !important;
 }
 #defease,
 #innertable button[data-ease="3"],
@@ -2604,18 +2780,26 @@ html, body {
   border-color: #1d4ed8 !important;
   color: #ffffff !important;
 }
+:root.night-mode #defease,
+:root.night-mode #innertable button[data-ease="3"],
+:root.night-mode #innertable button[onclick*="ease3"],
 .nightMode #defease,
 .nightMode #innertable button[data-ease="3"],
 .nightMode #innertable button[onclick*="ease3"] {
   background: linear-gradient(135deg, #c97e2c 0%, #b36b2d 100%) !important;
   border-color: #b87328 !important;
+  color: #ffffff !important;
   box-shadow: 0 3px 10px rgba(201, 126, 44, 0.24) !important;
 }
+:root.night-mode #defease:hover,
+:root.night-mode #innertable button[data-ease="3"]:hover,
+:root.night-mode #innertable button[onclick*="ease3"]:hover,
 .nightMode #defease:hover,
 .nightMode #innertable button[data-ease="3"]:hover,
 .nightMode #innertable button[onclick*="ease3"]:hover {
   background: linear-gradient(135deg, #d68a38 0%, #c17737 100%) !important;
-  border-color: #c97e2c !important;
+  border-color: #d68a38 !important;
+  color: #ffffff !important;
 }
 #innertable button[data-ease="2"],
 #innertable button[onclick*="ease2"],
@@ -2624,7 +2808,7 @@ html, body {
   padding: 5px 11px !important;
   font-size: 12px !important;
   font-weight: 500 !important;
-  opacity: 0.72;
+  opacity: 0.78;
 }
 #innertable button[data-ease="2"]:hover,
 #innertable button[onclick*="ease2"]:hover {
@@ -2640,17 +2824,23 @@ html, body {
   color: #059669 !important;
   background: #ecfdf5 !important;
 }
+:root.night-mode #innertable button[data-ease="2"]:hover,
+:root.night-mode #innertable button[onclick*="ease2"]:hover,
 .nightMode #innertable button[data-ease="2"]:hover,
 .nightMode #innertable button[onclick*="ease2"]:hover {
   opacity: 1;
-  background: #382b18 !important;
-  color: #fcd34d !important;
+  border-color: #b87328 !important;
+  background: #362819 !important;
+  color: #f4c27f !important;
 }
+:root.night-mode #innertable button[data-ease="4"]:hover,
+:root.night-mode #innertable button[onclick*="ease4"]:hover,
 .nightMode #innertable button[data-ease="4"]:hover,
 .nightMode #innertable button[onclick*="ease4"]:hover {
   opacity: 1;
-  background: #173328 !important;
-  color: #6ee7b7 !important;
+  border-color: #528268 !important;
+  background: #1f3329 !important;
+  color: #8ec2a5 !important;
 }
 @media (max-width: 580px) {
   #innertable button {
@@ -2952,6 +3142,13 @@ def get_qt_dialog_qss(night_mode: bool = False) -> str:
             "bad_text": "#dc2626",
         }
 
+    chk_png = os.path.join(os.path.dirname(__file__), "check_mark.png")
+    chk_img_rule = (
+        f'  image: url("{chk_png.replace(os.sep, "/")}");\n'
+        if os.path.isfile(chk_png)
+        else ""
+    )
+
     return f"""
 QDialog {{
   background-color: {p['bg']};
@@ -3173,6 +3370,16 @@ QLineEdit, QComboBox, QSpinBox, QTextEdit, QTextBrowser {{
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QTextEdit:focus, QTextBrowser:focus {{
   border-color: {p['accent']};
 }}
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{
+  color: {p['muted']};
+  background-color: {p['bg']};
+  border-color: {p['border']};
+}}
+QComboBox::drop-down {{
+  border: none;
+  width: 24px;
+  background: transparent;
+}}
 QComboBox QAbstractItemView {{
   background-color: {p['card']};
   color: {p['text']};
@@ -3195,6 +3402,9 @@ QRadioButton::indicator {{
   border: 1.5px solid {p['muted']};
   background-color: {p['surf2']};
 }}
+QRadioButton::indicator:hover {{
+  border-color: {p['accent']};
+}}
 QRadioButton::indicator:checked {{
   border: 5px solid {p['accent']};
   background-color: {p['card']};
@@ -3207,6 +3417,27 @@ QCheckBox {{
   font-size: 13px;
   padding: 2px 0;
   background: transparent;
+}}
+QCheckBox:disabled {{
+  color: {p['muted']};
+}}
+QCheckBox::indicator {{
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1.5px solid {p['muted']};
+  background-color: {p['surf2']};
+}}
+QCheckBox::indicator:hover {{
+  border-color: {p['accent']};
+}}
+QCheckBox::indicator:checked {{
+  border: 1.5px solid {p['accent']};
+  background-color: {p['accent']};
+{chk_img_rule}}}
+QCheckBox::indicator:disabled {{
+  border-color: {p['border']};
+  background-color: {p['bg']};
 }}
 QTabWidget::pane {{
   background-color: {p['card']};
@@ -3383,9 +3614,67 @@ def apply_popup_menu_theme(menu: Any) -> None:
                 apply_popup_menu_theme(sub)
 
 
+_APP_ICON_CACHE: Any = None
+
+
+def get_app_icon() -> Any:
+    """Return cached Antiempty Desk QIcon loaded from app_icon.ico / app_icon.png."""
+    global _APP_ICON_CACHE
+    try:
+        from aqt.qt import QIcon
+
+        if _APP_ICON_CACHE is not None and not _APP_ICON_CACHE.isNull():
+            return _APP_ICON_CACHE
+        base = os.path.dirname(__file__)
+        for fname in ("app_icon.ico", "app_icon.png"):
+            p = os.path.join(base, fname)
+            if os.path.isfile(p):
+                ico = QIcon(p)
+                if not ico.isNull():
+                    _APP_ICON_CACHE = ico
+                    return ico
+    except Exception:
+        pass
+    return None
+
+
+def apply_window_icon(win: Any) -> None:
+    """Apply Antiempty Desk icon to any Qt top-level window (Qt icon + Win32 WM_SETICON)."""
+    if win is None:
+        return
+    if hasattr(win, "isWindow") and not win.isWindow():
+        return
+    try:
+        ico = get_app_icon()
+        if ico is not None and hasattr(win, "setWindowIcon"):
+            win.setWindowIcon(ico)
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            ico_path = os.path.join(os.path.dirname(__file__), "app_icon.ico")
+            win_id_fn = getattr(win, "winId", None)
+            if os.path.isfile(ico_path) and callable(win_id_fn):
+                import ctypes
+
+                hwnd = int(win_id_fn())
+                if hwnd:
+                    user32 = ctypes.windll.user32
+                    user32.LoadImageW.restype = ctypes.c_void_p
+                    h_big = user32.LoadImageW(None, ico_path, 1, 48, 48, 0x00000010)
+                    h_small = user32.LoadImageW(None, ico_path, 1, 16, 16, 0x00000010)
+                    if h_big:
+                        user32.SendMessageW(ctypes.c_void_p(hwnd), 0x0080, 1, ctypes.c_void_p(h_big))
+                    if h_small:
+                        user32.SendMessageW(ctypes.c_void_p(hwnd), 0x0080, 0, ctypes.c_void_p(h_small))
+        except Exception:
+            pass
+
+
 def apply_dialog_theme(dlg: Any) -> None:
-    """Apply unified Light/Dark QSS theme and Win32 titlebar to a PyQt6 QDialog."""
+    """Apply unified Light/Dark QSS theme, app icon, and Win32 titlebar to a PyQt6 QDialog."""
     night = is_night_mode()
+    apply_window_icon(dlg)
     _apply_win32_dark_titlebar(dlg, night)
     _schedule_titlebar_reapply(dlg)
     if dlg is not None and hasattr(dlg, "setStyleSheet"):
@@ -3603,6 +3892,146 @@ def get_stats_web_raw_css() -> str:
     return _STATS_WEB_RAW_CSS
 
 
+_IMPORT_WEB_RAW_CSS = """
+:root {
+  --canvas: #f3f5f9 !important;
+  --canvas-elevated: #ffffff !important;
+  --canvas-inset: #f8fafc !important;
+  --canvas-overlay: #ffffff !important;
+  --fg: #0f172a !important;
+  --fg-subtle: #475569 !important;
+  --fg-faint: #64748b !important;
+  --border: #e2e8f0 !important;
+  --border-subtle: #eef2f7 !important;
+  --button-primary-bg: #2563eb !important;
+  --button-primary-gradient-start: #2563eb !important;
+  --button-primary-gradient-end: #1d4ed8 !important;
+  --sq-imp-accent: #2563eb;
+  --sq-imp-accent-hover: #1d4ed8;
+  --sq-imp-soft: rgba(37, 99, 235, 0.10);
+  --sq-imp-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+}
+:root.night-mode,
+.nightMode,
+body.nightMode {
+  --canvas: #1c1d1f !important;
+  --canvas-elevated: #25272a !important;
+  --canvas-inset: #2e3035 !important;
+  --canvas-overlay: #25272a !important;
+  --fg: #eceef1 !important;
+  --fg-subtle: #9599a3 !important;
+  --fg-faint: #787d87 !important;
+  --border: #3a3d44 !important;
+  --border-subtle: #31343a !important;
+  --button-primary-bg: #f0a33b !important;
+  --button-primary-gradient-start: #f0a33b !important;
+  --button-primary-gradient-end: #d98d2b !important;
+  --sq-imp-accent: #f0a33b;
+  --sq-imp-accent-hover: #df922b;
+  --sq-imp-soft: rgba(240, 163, 59, 0.16);
+  --sq-imp-shadow: 0 4px 16px rgba(0, 0, 0, 0.30);
+}
+html, body {
+  background: var(--canvas) !important;
+  color: var(--fg) !important;
+  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif !important;
+  font-size: 13px !important;
+}
+main, .container, .container-fluid {
+  max-width: 680px !important;
+  margin: 0 auto !important;
+  padding: 16px 18px 20px !important;
+}
+h1, h2, h3, .h4, .h5 {
+  font-weight: 700 !important;
+  color: var(--fg) !important;
+  letter-spacing: -0.01em !important;
+}
+section, .card, .box, .border, fieldset, .list-group-item {
+  background: var(--canvas-elevated) !important;
+  color: var(--fg) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 12px !important;
+  box-shadow: var(--sq-imp-shadow) !important;
+}
+.card, section {
+  padding: 12px 16px !important;
+  margin-bottom: 12px !important;
+}
+.form-control, .form-select, select, input[type="text"] {
+  background-color: var(--canvas-inset) !important;
+  color: var(--fg) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 9px !important;
+  padding: 6px 10px !important;
+  font-size: 13px !important;
+}
+.form-control:focus, .form-select:focus, select:focus, input[type="text"]:focus {
+  border-color: var(--sq-imp-accent) !important;
+  box-shadow: 0 0 0 3px var(--sq-imp-soft) !important;
+  outline: none !important;
+}
+button, .btn {
+  border-radius: 9px !important;
+  font-weight: 600 !important;
+  font-size: 13px !important;
+  padding: 6px 16px !important;
+  border: 1px solid var(--border) !important;
+  background: var(--canvas-elevated) !important;
+  color: var(--fg) !important;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease !important;
+}
+button:hover, .btn:hover {
+  border-color: var(--sq-imp-accent) !important;
+  color: var(--sq-imp-accent) !important;
+  background: var(--sq-imp-soft) !important;
+}
+.btn-primary, button.btn-primary, button[type="submit"] {
+  background: var(--sq-imp-accent) !important;
+  border-color: var(--sq-imp-accent) !important;
+  color: #ffffff !important;
+}
+.nightMode .btn-primary, :root.night-mode .btn-primary,
+.nightMode button[type="submit"], :root.night-mode button[type="submit"] {
+  color: #1c1d1f !important;
+}
+.btn-primary:hover, button.btn-primary:hover, button[type="submit"]:hover {
+  background: var(--sq-imp-accent-hover) !important;
+  border-color: var(--sq-imp-accent-hover) !important;
+  color: #ffffff !important;
+}
+.nightMode .btn-primary:hover, :root.night-mode .btn-primary:hover {
+  color: #1c1d1f !important;
+}
+table {
+  border-collapse: separate !important;
+  border-spacing: 0 !important;
+  border-radius: 10px !important;
+  overflow: hidden !important;
+  border: 1px solid var(--border) !important;
+  background: var(--canvas-elevated) !important;
+}
+th, td {
+  border-color: var(--border-subtle) !important;
+  padding: 7px 10px !important;
+  color: var(--fg) !important;
+}
+thead th {
+  background: var(--canvas-inset) !important;
+  color: var(--fg-subtle) !important;
+  font-weight: 600 !important;
+}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+"""
+
+
+def get_import_web_raw_css() -> str:
+    """Return raw CSS string for dynamic injection into Anki's SvelteKit ImportDialog webview."""
+    return _IMPORT_WEB_RAW_CSS
+
+
 def get_browser_window_qss(night_mode: bool = False) -> str:
     """Return cohesive Light/Dark PyQt6 QSS for Anki's Card Browser window."""
     if night_mode:
@@ -3631,6 +4060,13 @@ def get_browser_window_qss(night_mode: bool = False) -> str:
             "accent_soft": "rgba(37, 99, 235, 0.11)",
             "scroll": "#cbd5e1",
         }
+
+    chk_png = os.path.join(os.path.dirname(__file__), "check_mark.png")
+    chk_img_rule = (
+        f'  image: url("{chk_png.replace(os.sep, "/")}");\n'
+        if os.path.isfile(chk_png)
+        else ""
+    )
 
     return f"""
 QMainWindow, QDialog {{
@@ -3679,7 +4115,14 @@ QMenu::indicator {{
   width: 14px;
   height: 14px;
   left: 8px;
+  border-radius: 4px;
+  border: 1px solid {p['border']};
+  background-color: {p['surf2']};
 }}
+QMenu::indicator:checked {{
+  border-color: {p['accent']};
+  background-color: {p['accent']};
+{chk_img_rule}}}
 QMenu::separator {{
   height: 1px;
   background: {p['border']};
@@ -3692,6 +4135,22 @@ QLineEdit, QComboBox {{
   border-radius: 8px;
   padding: 5px 10px;
   min-height: 20px;
+}}
+QDockWidget QLineEdit {{
+  padding: 4px 6px;
+  font-size: 12px;
+  min-height: 20px;
+}}
+QDockWidget QToolButton {{
+  padding: 3px;
+  margin: 0px;
+  border-radius: 6px;
+  color: {p['text']};
+  background: transparent;
+}}
+QDockWidget QToolButton:hover {{
+  background-color: {p['accent_soft']};
+  color: {p['accent']};
 }}
 QLineEdit:focus, QComboBox:focus {{
   border-color: {p['accent']};
@@ -3727,8 +4186,12 @@ QTreeView, QTableView {{
   outline: 0;
   gridline-color: transparent;
 }}
-QTreeView::item, QTableView::item {{
+QTreeView::item {{
   padding: 4px 6px;
+  border: none;
+}}
+QTableView::item {{
+  padding: 5px 12px;
   border: none;
 }}
 QTreeView::item:hover, QTableView::item:hover {{
@@ -3744,7 +4207,7 @@ QHeaderView::section {{
   border: none;
   border-bottom: 1px solid {p['border']};
   border-right: 1px solid {p['border']};
-  padding: 6px 8px;
+  padding: 7px 12px;
   font-size: 12px;
   font-weight: 600;
 }}
@@ -3791,12 +4254,19 @@ QScrollBar::add-page, QScrollBar::sub-page {{
 
 
 def apply_browser_theme(browser: Any) -> None:
-    """Apply unified Light/Dark QSS and clean table presentation to Anki Browser window."""
+    """Apply unified Light/Dark QSS, app icon, and clean table presentation to Anki Browser window."""
     if browser is None:
         return
     night = is_night_mode()
+    apply_window_icon(browser)
     _apply_win32_dark_titlebar(browser, night)
     _schedule_titlebar_reapply(browser)
+    try:
+        from aqt.qt import QTimer
+
+        QTimer.singleShot(0, lambda b=browser: apply_window_icon(b))
+    except Exception:
+        pass
     if hasattr(browser, "setStyleSheet"):
         browser.setStyleSheet(get_browser_window_qss(night))
     form = getattr(browser, "form", None)
@@ -3808,7 +4278,13 @@ def apply_browser_theme(browser: Any) -> None:
             tv.setAlternatingRowColors(True)
         vh = tv.verticalHeader() if hasattr(tv, "verticalHeader") else None
         if vh is not None and hasattr(vh, "setDefaultSectionSize"):
-            vh.setDefaultSectionSize(29)
+            vh.setDefaultSectionSize(34)
+    sb = getattr(browser, "sidebar", None)
+    if sb is not None and hasattr(sb, "setIndentation"):
+        try:
+            sb.setIndentation(14)
+        except Exception:
+            pass
 
 
 def wrap_bottom_bar_html(body_html: str, label: str | None = None) -> str:

@@ -535,7 +535,15 @@ def _collect_studied_words_fsrs(col: Any) -> tuple[dict[str, tuple[str, tuple[fl
                     continue
                 word = deck_registry._strip_plain(parts[int(ord_i)])
                 if is_basic and deck_registry.classify_text_as_english_kind(word) != "word":
-                    continue
+                    if deck_registry.is_pure_cjk_meaning(word) and len(parts) > 1:
+                        alt_ord = 1 if int(ord_i) == 0 else 0
+                        alt_w = deck_registry._strip_plain(parts[alt_ord])
+                        if deck_registry.classify_text_as_english_kind(alt_w) == "word":
+                            word = alt_w
+                        else:
+                            continue
+                    else:
+                        continue
                 wkey = _word_key(word)
                 if not wkey or len(wkey) > 40:
                     continue
@@ -768,6 +776,10 @@ def compute_learner_profile(
 _col_field_map_cache: dict[tuple[int, int], tuple[dict[int, int], dict[int, int], dict[int, int]]] = {}
 
 
+def invalidate_field_map_cache() -> None:
+    _col_field_map_cache.clear()
+
+
 def _get_model_field_maps(col: Any) -> tuple[dict[int, int], dict[int, int], dict[int, int]]:
     """Cache (word_ntid->ord, phrase_ntid->ord, basic_ntid->ord) via adaptive deck_registry classification."""
     models = list(col.models.all())
@@ -856,6 +868,12 @@ def evaluate_card_or_note(col: Any, item_id: int, is_note: bool = False) -> dict
         elif mid in basic_ords and basic_ords[mid] < len(parts):
             cand = deck_registry._strip_plain(parts[basic_ords[mid]])
             ek = deck_registry.classify_text_as_english_kind(cand)
+            if ek == "other" and deck_registry.is_pure_cjk_meaning(cand) and len(parts) > 1:
+                alt_ord = 1 if basic_ords[mid] == 0 else 0
+                alt_c = deck_registry._strip_plain(parts[alt_ord])
+                alt_ek = deck_registry.classify_text_as_english_kind(alt_c)
+                if alt_ek in ("word", "phrase"):
+                    cand, ek = alt_c, alt_ek
             if ek == "word":
                 text_val = cand
             elif ek == "phrase":

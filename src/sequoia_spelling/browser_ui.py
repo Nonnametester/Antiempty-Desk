@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from typing import Any, Callable, Sequence
 
 from aqt import mw
 from aqt.qt import (
+    QAction,
     QComboBox,
     QDialog,
     QEvent,
     QFrame,
     QGridLayout,
+    QHeaderView,
     QHBoxLayout,
     QLabel,
     QObject,
@@ -37,6 +40,245 @@ else:
     import tts_player
 
 COLUMN_KEY = "sq_mastery"
+
+_mix_display_getter: Callable[[], bool] | None = None
+_mix_display_setter: Callable[[bool], None] | None = None
+_mix_display_fallback: bool = False
+
+
+def set_mix_display_callbacks(
+    getter: Callable[[], bool] | None,
+    setter: Callable[[bool], None] | None,
+) -> None:
+    """Wire Browser mix-display preference persistence to add-on config."""
+    global _mix_display_getter, _mix_display_setter
+    _mix_display_getter = getter
+    _mix_display_setter = setter
+
+
+def get_mix_display() -> bool:
+    """Return True if words, phrases, and sentences should be mixed in Browser sorting (default False)."""
+    if _mix_display_getter is not None:
+        try:
+            return bool(_mix_display_getter())
+        except Exception:
+            pass
+    return bool(_mix_display_fallback)
+
+
+def set_mix_display(enabled: bool) -> None:
+    """Persist whether Browser mixes words, phrases, and sentences together."""
+    global _mix_display_fallback
+    val = bool(enabled)
+    _mix_display_fallback = val
+    if _mix_display_setter is not None:
+        try:
+            _mix_display_setter(val)
+        except Exception:
+            pass
+
+
+_ABBREV_WORDS = frozenset({"e.g.", "i.e.", "etc.", "vs.", "cf.", "ca.", "al.", "mr.", "mrs.", "ms.", "dr.", "prof.", "st.", "jr.", "sr."})
+_TRAILING_CLOSERS = "\"'”’)]}》」』"
+_SENTENCE_END_CHARS = frozenset(".?!。？！…—")
+_SENTENCE_START_CHARS = frozenset("¿¡")
+
+_CHAR_RANK_CACHE: dict[str, tuple[int, int]] = {" ": (0, 0)}
+for _ord_i in range(33, 127):
+    _ch_i = chr(_ord_i)
+    _lo_i = _ch_i.lower()
+    if "a" <= _lo_i <= "z":
+        _CHAR_RANK_CACHE[_ch_i] = (1, ord(_lo_i) - 97)
+    elif "0" <= _lo_i <= "9":
+        _CHAR_RANK_CACHE[_ch_i] = (3, _ord_i)
+    else:
+        _CHAR_RANK_CACHE[_ch_i] = (4, _ord_i)
+
+
+def _char_sort_rank(ch: str) -> tuple[int, int]:
+    """Rank one character: interior space (0), Latin A-Z incl. accents (1), other letters (2), digits (3), special chars (4)."""
+    cached = _CHAR_RANK_CACHE.get(ch)
+    if cached is not None:
+        return cached
+    lo = ch.lower()
+    if lo == "ß":
+        res = (1, ord("s") - 97)
+    else:
+        decomp = unicodedata.normalize("NFKD", lo)
+        base = "".join(c for c in decomp if not unicodedata.combining(c))
+        if base and "a" <= base[0] <= "z":
+            res = (1, ord(base[0]) - 97)
+        elif lo.isalpha():
+            res = (2, ord(lo))
+        elif lo.isdigit():
+            res = (3, ord(lo))
+        else:
+            res = (4, ord(lo))
+    _CHAR_RANK_CACHE[ch] = res
+    return res
+
+
+def _clean_sort_text(raw: str) -> str:
+    txt = _strip_html(raw)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def classify_entry_tier(raw_text: str) -> int:
+    """Classify an entry into 0=Word (单词), 1=Phrase (词组), or 2=Sentence (短句)."""
+    clean = _clean_sort_text(raw_text)
+    if not clean:
+        return 2
+    if clean[0] in _SENTENCE_START_CHARS:
+        return 2
+    trimmed = clean.rstrip(_TRAILING_CLOSERS).strip()
+    if trimmed and trimmed[-1] in _SENTENCE_END_CHARS:
+        # Exclude pure single-token abbreviations like "e.g." / "etc."
+        if trimmed.lower() not in _ABBREV_WORDS:
+            return 2
+    tokens = clean.split()
+    if len(tokens) <= 1:
+        return 0
+    return 1
+
+
+def char_by_char_az_key(raw_text: str) -> tuple[tuple[tuple[int, int], ...], str, str]:
+    """Character-by-character A-Z first, then other letters, digits, and special characters."""
+    clean = _clean_sort_text(raw_text)
+    ranks = tuple(_char_sort_rank(ch) for ch in clean)
+    return (ranks, clean.lower(), clean)
+
+
+def make_browser_sort_key(raw_text: str, mix: bool = False) -> tuple[Any, ...]:
+    """Build deterministic Browser sort key (tiered Word->Phrase->Sentence when mix=False, unified when mix=True)."""
+    az = char_by_char_az_key(raw_text)
+    if mix:
+        return (az,)
+    return (classify_entry_tier(raw_text), az)
+
+
+def on_browser_did_search(context: Any) -> None:
+    """Re-sort Browser Sort Field results: A-Z then special chars, tiered Word -> Phrase -> Sentence unless mixed."""
+    ids = getattr(context, "ids", None)
+    if not ids or len(ids) <= 1:
+        return
+    order = getattr(context, "order", None)
+    order_key = getattr(order, "key", None) or (order if isinstance(order, str) else "")
+    if order_key != "noteFld":
+        return
+
+    browser = getattr(context, "browser", None)
+    col = (getattr(browser, "col", None) if browser is not None else None) or (getattr(mw, "col", None) if mw is not None else None)
+    if col is None or getattr(col, "db", None) is None:
+        return
+
+    tbl = getattr(browser, "table", None) if browser is not None else None
+    is_notes = bool(tbl.is_notes_mode()) if (tbl is not None and hasattr(tbl, "is_notes_mode")) else False
+    id_list = list(ids)
+
+    try:
+        if len(id_list) <= 400:
+            id_csv = ",".join(str(int(i)) for i in id_list)
+            if is_notes:
+                rows = col.db.all(f"SELECT id, sfld FROM notes WHERE id IN ({id_csv})")
+            else:
+                rows = col.db.all(f"SELECT c.id, n.sfld FROM cards c JOIN notes n ON n.id = c.nid WHERE c.id IN ({id_csv})")
+        else:
+            if is_notes:
+                rows = col.db.all("SELECT id, sfld FROM notes")
+            else:
+                rows = col.db.all("SELECT c.id, n.sfld FROM cards c JOIN notes n ON n.id = c.nid")
+    except Exception:
+        return
+
+    sfld_map = {int(r[0]): str(r[1] or "") for r in rows}
+    mix = get_mix_display()
+    rev = bool(getattr(context, "reverse", False))
+    id_list.sort(key=lambda item_id: (make_browser_sort_key(sfld_map.get(int(item_id), ""), mix=mix), int(item_id)), reverse=rev)
+    context.ids = id_list
+
+
+def _install_padded_table_delegate(table_view: Any, table_obj: Any) -> None:
+    """Wrap Anki's StatusDelegate so left-aligned table cells (e.g., Sort Field) have clean horizontal breathing room."""
+    if table_view is None or getattr(table_view, "_sq_padded_delegate", False):
+        return
+    try:
+        from aqt.browser.table.table import StatusDelegate
+
+        cur_del = table_view.itemDelegate()
+        if isinstance(cur_del, StatusDelegate):
+            model_ref = getattr(cur_del, "_model", None) or getattr(table_obj, "_model", None)
+
+            class _PaddedStatusDelegate(StatusDelegate):
+                def drawDisplay(self, painter: Any, option: Any, rect: Any, text: str) -> None:
+                    is_centered = bool(option.displayAlignment & Qt.AlignmentFlag.AlignHCenter)
+                    pad_l = 8 if is_centered else 14
+                    pad_r = 8 if is_centered else 10
+                    if option.direction == Qt.LayoutDirection.RightToLeft:
+                        pad_l, pad_r = pad_r, pad_l
+                    inner = rect.adjusted(pad_l, 0, -pad_r, 0)
+                    if inner.width() < 12:
+                        inner = rect
+                    super().drawDisplay(painter, option, inner, text)
+
+            browser_ref = getattr(cur_del, "browser", None) or getattr(table_obj, "browser", None)
+            if browser_ref is not None and model_ref is not None:
+                new_del = _PaddedStatusDelegate(browser_ref, model_ref)
+                table_view.setItemDelegate(new_del)
+                table_view._sq_padded_delegate = new_del
+    except Exception:
+        pass
+
+
+def attach_browser_view_menu(browser: Any) -> None:
+    """Add checkable 'Mix Words, Phrases & Sentences' action to Browser's View menu (default OFF)."""
+    if browser is None:
+        return
+    existing = getattr(browser, "_sq_mix_action", None)
+    if existing is not None:
+        try:
+            existing.setText(i18n.tr("br_view_mix_display"))
+            existing.blockSignals(True)
+            existing.setChecked(get_mix_display())
+            existing.blockSignals(False)
+        except RuntimeError:
+            pass
+        return
+
+    form = getattr(browser, "form", None)
+    if form is None:
+        return
+    view_menu = getattr(form, "menuqt_accel_view", None) or getattr(form, "menuView", None)
+    if view_menu is None:
+        mb = getattr(form, "menubar", None) or (browser.menuBar() if hasattr(browser, "menuBar") else None)
+        if mb is not None and hasattr(mb, "actions"):
+            acts = list(mb.actions())
+            # Anki Browser menu bar order: Edit(0), View(1), Notes(2), Cards(3), Go(4), Help(5)
+            if len(acts) >= 2 and acts[1].menu() is not None:
+                view_menu = acts[1].menu()
+    if view_menu is None:
+        return
+
+    view_menu.addSeparator()
+    mix_act = QAction(i18n.tr("br_view_mix_display"), view_menu)
+    mix_act.setCheckable(True)
+    mix_act.setChecked(get_mix_display())
+
+    def _on_mix_toggled(checked: bool) -> None:
+        set_mix_display(bool(checked))
+        try:
+            if hasattr(browser, "search"):
+                browser.search()
+            elif hasattr(browser, "search_for"):
+                cur_q = str(getattr(browser, "_lastSearchTxt", "") or "")
+                browser.search_for(cur_q)
+        except RuntimeError:
+            pass
+        except Exception:
+            pass
+
+    qconnect(mix_act.toggled, _on_mix_toggled)
+    view_menu.addAction(mix_act)
+    browser._sq_mix_action = mix_act
 
 
 class _EditorHideFilter(QObject):
@@ -76,12 +318,15 @@ def on_browser_did_change_row(browser: Any) -> None:
     if form is None:
         return
 
-    # Refresh sidebar search placeholder live when user switched language without restarting
+    # Refresh sidebar search placeholder & View menu toggle live when user switched language without restarting
     try:
         sb = getattr(browser, "sidebar", None)
         sbar = getattr(sb, "searchBar", None) if sb is not None else None
         if sbar is not None and hasattr(sbar, "setPlaceholderText"):
             sbar.setPlaceholderText(i18n.tr("br_sidebar_filter"))
+        mix_act = getattr(browser, "_sq_mix_action", None)
+        if mix_act is not None:
+            mix_act.setText(i18n.tr("br_view_mix_display"))
     except Exception:
         pass
     spl = getattr(form, "splitter", None)
@@ -109,29 +354,35 @@ def _extract_audio_filename(raw_audio: str) -> str:
 def _play_note_audio(col: Any, note: Any, fallback_text: str = "", lang: str = "en") -> None:
     if col is None or note is None:
         return
-    af = ""
-    for fld in ("Audio", "AudioUS", "AudioUK", "Pronunciation", "Front", "Word"):
-        if fld in note:
-            af = _extract_audio_filename(note[fld])
-            if af:
-                break
-    if af:
-        try:
-            from aqt.sound import av_player
+    media_dir = ""
+    try:
+        media_dir = col.media.dir() or ""
+    except Exception:
+        media_dir = ""
 
-            media_dir = col.media.dir()
-            if media_dir:
-                full_p = os.path.join(media_dir, af)
-                if os.path.exists(full_p):
-                    av_player.play_file(full_p)
-                    return
-        except Exception:
-            pass
-    if fallback_text and mw is not None:
-        try:
-            tts_player.speak_sentence_async(mw, fallback_text, lang=lang)
-        except Exception:
-            pass
+    # Scan prioritized named fields first, then ALL fields on the note so third-party foreign audio is never missed
+    cand_files: list[str] = []
+    for fld in ("Audio", "AudioUS", "AudioUK", "Pronunciation", "Sound", "Front", "Word"):
+        if fld in note:
+            for m in re.finditer(r"\[sound:([^\]]+)\]", str(note[fld] or ""), re.I):
+                fn = os.path.basename(m.group(1).strip())
+                if fn and fn not in cand_files:
+                    cand_files.append(fn)
+    for raw_v in list(getattr(note, "fields", ()) or ()):
+        for m in re.finditer(r"\[sound:([^\]]+)\]", str(raw_v or ""), re.I):
+            fn = os.path.basename(m.group(1).strip())
+            if fn and fn not in cand_files:
+                cand_files.append(fn)
+
+    valid_path = ""
+    if media_dir:
+        for fn in cand_files:
+            fp = os.path.join(media_dir, fn)
+            if tts_player.is_valid_local_audio(fp):
+                valid_path = fp
+                break
+
+    tts_player.play_local_or_tts(mw, file_path=valid_path, fallback_text=fallback_text, lang=lang)
 
 
 _NATIVE_COL_LABELS: dict[str, str] = {
@@ -527,12 +778,15 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
     if form is None:
         return
 
-    # Refresh sidebar search placeholder live when user switched language without restarting
+    # Refresh sidebar search placeholder & View menu toggle live when user switched language without restarting
     try:
         sb = getattr(browser, "sidebar", None)
         sbar = getattr(sb, "searchBar", None) if sb is not None else None
         if sbar is not None and hasattr(sbar, "setPlaceholderText"):
             sbar.setPlaceholderText(i18n.tr("br_sidebar_filter"))
+        mix_act = getattr(browser, "_sq_mix_action", None)
+        if mix_act is not None:
+            mix_act.setText(i18n.tr("br_view_mix_display"))
     except Exception:
         pass
 
@@ -683,8 +937,23 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
     bar_widget = QWidget(browser)
     app_theme.apply_dialog_theme(bar_widget)
     bar_lay = QHBoxLayout(bar_widget)
-    bar_lay.setContentsMargins(0, 4, 0, 4)
-    bar_lay.setSpacing(6)
+    bar_lay.setContentsMargins(2, 6, 2, 6)
+    bar_lay.setSpacing(8)
+
+    # Give Browser main container and table column layout clean breathing room
+    try:
+        root_lay = getattr(form, "verticalLayout_3", None)
+        if root_lay is not None and hasattr(root_lay, "setContentsMargins"):
+            root_lay.setContentsMargins(8, 8, 10, 10)
+            root_lay.setSpacing(6)
+        if left_layout is not None and hasattr(left_layout, "setContentsMargins"):
+            left_layout.setContentsMargins(4, 2, 0, 0)
+            left_layout.setSpacing(7)
+    except Exception:
+        pass
+
+    _install_padded_table_delegate(table_view, table)
+    attach_browser_view_menu(browser)
 
     deck_combo = QComboBox(bar_widget)
     deck_combo.setMinimumWidth(145)
@@ -765,14 +1034,29 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
             if header is None:
                 return
             header.setStretchLastSection(False)
+            header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
             if hasattr(model, "active_column_index"):
-                m_idx = model.active_column_index(COLUMN_KEY)
-                if m_idx is not None and m_idx >= 0:
-                    table_view.setColumnWidth(int(m_idx), 88)
-                for c_key, min_w in (("noteFld", 235), ("deck", 240)):
+                # Let Deck column absorb spare width smoothly while keeping Mastery compact
+                stretch_key = None
+                for cand_key in ("deck", "noteFld"):
+                    c_idx = model.active_column_index(cand_key)
+                    if c_idx is not None and c_idx >= 0:
+                        stretch_key = cand_key
+                        header.setSectionResizeMode(int(c_idx), QHeaderView.ResizeMode.Stretch)
+                        break
+
+                col_targets = (
+                    ("noteFld", 285),
+                    ("template", 118),
+                    ("cardDue", 104),
+                    (COLUMN_KEY, 86),
+                )
+                for c_key, target_w in col_targets:
+                    if c_key == stretch_key:
+                        continue
                     c_idx = model.active_column_index(c_key)
-                    if c_idx is not None and c_idx >= 0 and table_view.columnWidth(int(c_idx)) < min_w:
-                        table_view.setColumnWidth(int(c_idx), min_w)
+                    if c_idx is not None and c_idx >= 0:
+                        table_view.setColumnWidth(int(c_idx), target_w)
         except Exception:
             pass
 
@@ -872,6 +1156,7 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
     # Hide right-side editor pane by default and ensure Browser shows all words cleanly on open
     _set_editor_visible(False)
     QTimer.singleShot(0, _ensure_initial_listing)
+    QTimer.singleShot(40, _adjust_table_columns)
 
     browser._sq_bar = {
         "widget": bar_widget,

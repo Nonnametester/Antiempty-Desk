@@ -384,6 +384,29 @@ def build_next_step_advice(record: dict[str, Any], comp: dict[str, Any]) -> str:
     return i18n.tr("st_adv_weak", w=wrong_cnt, s=score)
 
 
+def _all_quiz_deck_names(col: Any, cfg: dict[str, Any] | None = None, include_phrases: bool = True) -> list[str]:
+    if col is None:
+        return []
+    roles = deck_registry.resolve_roles(col, cfg)
+    names: list[str] = []
+    seen: set[str] = set()
+    pool = list(roles.get("word_decks") or [])
+    if include_phrases:
+        pool.extend(list(roles.get("phrase_decks") or []))
+    for d in pool:
+        nm = str(d.get("name") or "")
+        if nm and nm not in seen:
+            seen.add(nm)
+            names.append(nm)
+    if not names:
+        for d in roles.get("all_decks") or []:
+            nm = str(d.get("name") or "")
+            if nm and nm not in seen:
+                seen.add(nm)
+                names.append(nm)
+    return names
+
+
 def _word_deck_names(col: Any, cfg: dict[str, Any] | None = None) -> list[str]:
     if col is None:
         return []
@@ -541,18 +564,42 @@ def _extract_audio_filename(raw_audio: str) -> str:
     return m.group(1).strip() if m else ""
 
 
-def _extract_word_item(col: Any, cid: int) -> dict[str, Any] | None:
+_ABBREV_WORDS = frozenset({"e.g.", "i.e.", "etc.", "vs.", "cf.", "ca.", "al.", "mr.", "mrs.", "ms.", "dr.", "prof.", "st.", "jr.", "sr."})
+_TRAILING_CLOSERS = "\"'”’)]}》」』"
+_SENTENCE_END_CHARS = frozenset(".?!。？！…—")
+_SENTENCE_START_CHARS = frozenset("¿¡")
+
+
+def classify_entry_kind(text: str) -> str:
+    """Classify a study item into 'word' (单词), 'phrase' (词组), or 'sentence' (短句)."""
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not clean:
+        return "word"
+    if clean[0] in _SENTENCE_START_CHARS:
+        return "sentence"
+    trimmed = clean.rstrip(_TRAILING_CLOSERS).strip()
+    if trimmed and trimmed[-1] in _SENTENCE_END_CHARS and trimmed.lower() not in _ABBREV_WORDS:
+        return "sentence"
+    if len(clean.split()) <= 1:
+        return "word"
+    return "phrase"
+
+
+def _extract_word_item(col: Any, cid: int, entry_kind: str = "all") -> dict[str, Any] | None:
     try:
         card = col.get_card(int(cid))
         note = card.note()
     except Exception:
         return None
     fields = deck_registry.extract_note_fields(note)
-    if fields["kind"] != "word":
+    if fields["kind"] not in ("word", "phrase"):
         return None
-    word = str(fields["word"] or "").strip()
-    meaning = _clean_meaning(str(fields["meaning_cn"] or ""))
-    if not word or not meaning or len(word) > 36:
+    word = str(fields.get("word") or fields.get("english") or "").strip()
+    meaning = _clean_meaning(str(fields.get("meaning_cn") or ""))
+    if not word or not meaning or len(word) > 120:
+        return None
+    ek = classify_entry_kind(word)
+    if entry_kind in ("word", "phrase", "sentence") and ek != entry_kind:
         return None
     lang = languages.resolve_card_language(col, card=card, note=note, primary_text=word)
     return {
@@ -560,6 +607,7 @@ def _extract_word_item(col: Any, cid: int) -> dict[str, Any] | None:
         "nid": int(note.id),
         "word": word,
         "lang": lang,
+        "entry_kind": ek,
         "phonetic": str(fields.get("phonetic_us") or ""),
         "meaning": meaning,
         "audio_file": str(fields.get("audio_file") or ""),
@@ -714,19 +762,22 @@ def build_deck_quiz_items(
     deck_name: str | None = None,
     trap_prob: float = TRAP_PROBABILITY,
     cfg: dict[str, Any] | None = None,
+    entry_kind: str = "all",
 ) -> list[dict[str, Any]]:
-    """Sample items for studied / mistakes / overall tests across 4 question types and rare no-match traps."""
+    """Sample items for studied / mistakes / overall tests across 4 question types, content filters, and rare no-match traps."""
     if col is None:
         return []
     style = _normalize_style(style)
     allowed = allowed_styles_for_mode(mode)
     if style not in allowed:
         style = allowed[0]
-    word_decks = _word_deck_names(col, cfg)
+    eff_ek = entry_kind if entry_kind in ("all", "word", "phrase", "sentence") else "all"
+    include_phr = eff_ek != "word"
+    quiz_decks = _all_quiz_deck_names(col, cfg, include_phrases=include_phr)
     raw_cids: list[int] = []
     if mode == "studied":
         seen_cids: set[int] = set()
-        for dname in word_decks:
+        for dname in quiz_decks:
             try:
                 if col.decks.by_name(dname) is None:
                     continue
@@ -742,7 +793,7 @@ def build_deck_quiz_items(
         if tag:
             raw_cids = [int(c) for c in col.find_cards(f"tag:{tag}")]
     else:  # overall
-        targets = [deck_name] if deck_name else word_decks
+        targets = [deck_name] if deck_name else quiz_decks
         seen_cids = set()
         for dname in targets:
             if not dname:
@@ -762,12 +813,18 @@ def build_deck_quiz_items(
         return []
 
     sample_n = max(1, min(int(count), len(raw_cids)))
+    scan_cap = min(len(raw_cids), max(sample_n * 8, 600))
     # In studied mode, sample broadly while slightly favoring cards with longer intervals (checking false familiarity)
     if mode == "studied" and len(raw_cids) > sample_n:
-        candidates = random.sample(raw_cids, min(len(raw_cids), sample_n * 3))
-        items_tmp = [it for it in (_extract_word_item(col, cid) for cid in candidates) if it is not None]
+        candidates = random.sample(raw_cids, scan_cap)
+        items_tmp: list[dict[str, Any]] = []
+        for cid in candidates:
+            it = _extract_word_item(col, cid, entry_kind=eff_ek)
+            if it is not None:
+                items_tmp.append(it)
+                if len(items_tmp) >= sample_n * 3:
+                    break
         items_tmp.sort(key=lambda x: (x["ivl"] >= 7, x["ivl"], random.random()), reverse=True)
-        # Mix top-interval and random remaining so tests stay varied
         top_half = sample_n // 2
         picked = items_tmp[:top_half]
         rest_pool = items_tmp[top_half:]
@@ -778,14 +835,30 @@ def build_deck_quiz_items(
         random.shuffle(picked)
         items = picked
     else:
-        chosen_cids = random.sample(raw_cids, sample_n) if len(raw_cids) > sample_n else list(raw_cids)
-        random.shuffle(chosen_cids)
-        items = [it for it in (_extract_word_item(col, cid) for cid in chosen_cids) if it is not None]
+        pool_cids = random.sample(raw_cids, scan_cap) if len(raw_cids) > scan_cap else list(raw_cids)
+        random.shuffle(pool_cids)
+        items = []
+        for cid in pool_cids:
+            it = _extract_word_item(col, cid, entry_kind=eff_ek)
+            if it is not None:
+                items.append(it)
+                if len(items) >= sample_n:
+                    break
+
+    if not items:
+        return []
 
     bank = _collect_distractor_bank(col, cfg=cfg)
     qtype_cycle = ("en_to_cn", "blind_choice", "cn_to_en", "blind_dict")
     for idx, it in enumerate(items):
-        it["qtype"] = qtype_cycle[idx % 4] if style == "mixed" else style
+        if style == "mixed":
+            # For long sentences in mixed mode, favor recognition & listening choice over tedious full-sentence typing
+            if it.get("entry_kind") == "sentence" and len(str(it.get("word", ""))) > 32:
+                it["qtype"] = ("en_to_cn", "blind_choice")[idx % 2]
+            else:
+                it["qtype"] = qtype_cycle[idx % 4]
+        else:
+            it["qtype"] = style
 
     choice_indices = [i for i, it in enumerate(items) if it["qtype"] in CHOICE_QTYPES]
     trap_indices: set[int] = set()
@@ -940,28 +1013,22 @@ def estimate_vocab_from_results(results: list[dict[str, Any]]) -> dict[str, Any]
 
 
 def _play_audio_item(col: Any, item: dict[str, Any]) -> None:
-    af = (item.get("audio_file") or "").strip()
+    af = os.path.basename(str(item.get("audio_file") or "").strip())
+    full_path = ""
     if af and col is not None:
         try:
-            from aqt.sound import av_player
-
             media_dir = col.media.dir()
             if media_dir:
                 full_path = os.path.join(media_dir, af)
-                if os.path.exists(full_path):
-                    av_player.play_file(full_path)
-                    return
         except Exception:
-            pass
+            full_path = ""
     w_txt = str(item.get("word") or "").strip()
-    if w_txt:
-        try:
-            from aqt import mw
-
-            if mw is not None:
-                tts_player.speak_sentence_async(mw, w_txt, lang=str(item.get("lang") or "en"))
-        except Exception:
-            pass
+    lang = str(item.get("lang") or "en")
+    try:
+        from aqt import mw as _mw_ref
+    except Exception:
+        _mw_ref = None
+    tts_player.play_local_or_tts(_mw_ref, file_path=full_path, fallback_text=w_txt, lang=lang)
 
 
 class _QuizKeyFilter(QObject):
@@ -1080,12 +1147,24 @@ def build_self_test_dialog(
         except Exception:
             pass
 
-    # Options row
+    # Options row: Count | Content Type (Word/Phrase/Sentence) | Question Style | Deck
     opt_row = QHBoxLayout()
     opt_row.setSpacing(8)
     opt_row.addWidget(QLabel(i18n.tr("st_lbl_cnt"), mode_card))
     cnt_combo = QComboBox(mode_card)
     opt_row.addWidget(cnt_combo)
+
+    entry_kind_lbl = QLabel(i18n.tr("st_lbl_entry_kind"), mode_card)
+    opt_row.addWidget(entry_kind_lbl)
+    entry_kind_combo = QComboBox(mode_card)
+    for ek_val, ek_key in (
+        ("all", "st_ek_all"),
+        ("word", "st_ek_word"),
+        ("phrase", "st_ek_phrase"),
+        ("sentence", "st_ek_sentence"),
+    ):
+        entry_kind_combo.addItem(i18n.tr(ek_key), ek_val)
+    opt_row.addWidget(entry_kind_combo)
 
     style_lbl = QLabel(i18n.tr("st_lbl_style"), mode_card)
     opt_row.addWidget(style_lbl)
@@ -1104,9 +1183,9 @@ def build_self_test_dialog(
     )
     if col is not None:
         roles_st = deck_registry.resolve_roles(col, cfg)
-        lang_by_name = {str(d["name"]): str(d.get("lang") or "en") for d in (roles_st.get("word_decks") or [])}
+        lang_by_name = {str(d["name"]): str(d.get("lang") or "en") for d in (roles_st.get("all_decks") or [])}
         multi_lang = len(set(lang_by_name.values())) > 1
-        for dn in _word_deck_names(col, cfg):
+        for dn in _all_quiz_deck_names(col, cfg, include_phrases=True):
             clean_n = deck_registry.short_deck_label(dn)
             dl = lang_by_name.get(dn, "en")
             disp = f"[{languages.get_lang_meta(dl)['short']}] {clean_n}" if (multi_lang or dl != "en") else clean_n
@@ -1525,6 +1604,8 @@ def build_self_test_dialog(
         style_combo.setEnabled(len(allowed) > 1)
         style_combo.blockSignals(False)
 
+        entry_kind_lbl.setVisible(not is_vocab)
+        entry_kind_combo.setVisible(not is_vocab)
         style_lbl.setVisible(not is_vocab)
         style_combo.setVisible(not is_vocab)
         deck_lbl.setVisible(is_overall)
@@ -1862,6 +1943,17 @@ def build_self_test_dialog(
 
         state["locked"] = True
         state["enter_ready"] = True
+        try:
+            data_store.record_study_history(
+                word=str(it.get("word") or ""),
+                meaning=str(it.get("meaning") or ""),
+                mode="quiz",
+                outcome="quiz_ok" if outcome in ("correct", "trap_caught") else "quiz_err",
+                lang=str(it.get("lang") or "en"),
+                cid=int(it.get("cid") or 0),
+            )
+        except Exception:
+            pass
         ans = int(it["answer_idx"])
         for i, ob in enumerate(opt_btns):
             ob.setEnabled(False)
@@ -1946,6 +2038,17 @@ def build_self_test_dialog(
 
         state["locked"] = True
         state["enter_ready"] = True
+        try:
+            data_store.record_study_history(
+                word=str(it.get("word") or ""),
+                meaning=str(it.get("meaning") or ""),
+                mode="quiz",
+                outcome="quiz_ok" if outcome == "correct" else "quiz_err",
+                lang=str(it.get("lang") or "en"),
+                cid=int(it.get("cid") or 0),
+            )
+        except Exception:
+            pass
         dict_input.setReadOnly(True)
         dict_submit_btn.setText(i18n.tr("st_btn_view_score") if is_last else i18n.tr("st_btn_next"))
         dict_submit_btn.setEnabled(True)
@@ -1991,6 +2094,20 @@ def build_self_test_dialog(
 
         mk = str(state["mode"])
         is_exam = bool(state.get("is_exam"))
+        if is_exam:
+            for r_h in results:
+                it_h = r_h.get("item") or {}
+                try:
+                    data_store.record_study_history(
+                        word=str(it_h.get("word") or ""),
+                        meaning=str(it_h.get("meaning") or ""),
+                        mode="exam",
+                        outcome="quiz_ok" if r_h.get("outcome") in ("correct", "trap_caught") else "quiz_err",
+                        lang=str(it_h.get("lang") or "en"),
+                        cid=int(it_h.get("cid") or 0),
+                    )
+                except Exception:
+                    pass
         total_n = len(results)
         correct_n = sum(1 for r in results if r["outcome"] in ("correct", "trap_caught"))
         missed = [r["item"] for r in results if r["outcome"] not in ("correct", "trap_caught")]
@@ -2217,6 +2334,7 @@ def build_self_test_dialog(
                 it["is_trap"] = False
         else:
             st_val = str(style_combo.currentData() or "en_to_cn")
+            ek_val = str(entry_kind_combo.currentData() or "all")
             dname = str(deck_combo.currentData() or "") if mk == "overall" else None
             items = build_deck_quiz_items(
                 col,
@@ -2226,14 +2344,19 @@ def build_self_test_dialog(
                 mistake_tag=mistake_tag,
                 deck_name=dname or None,
                 cfg=cfg,
+                entry_kind=ek_val,
             )
 
         if not items:
-            empty_msg = {
-                "studied": i18n.tr("st_empty_studied"),
-                "mistakes": i18n.tr("st_empty_mistakes"),
-                "overall": i18n.tr("st_empty_deck"),
-            }.get(mk, i18n.tr("st_empty_generic"))
+            ek_cur = str(entry_kind_combo.currentData() or "all")
+            if mk != "vocab" and ek_cur != "all":
+                empty_msg = i18n.tr("st_empty_entry_kind")
+            else:
+                empty_msg = {
+                    "studied": i18n.tr("st_empty_studied"),
+                    "mistakes": i18n.tr("st_empty_mistakes"),
+                    "overall": i18n.tr("st_empty_deck"),
+                }.get(mk, i18n.tr("st_empty_generic"))
             app_theme.show_toast(empty_msg, period=2200, kind="info", parent=dlg)
             return
 
@@ -2559,6 +2682,7 @@ def build_self_test_dialog(
         "exam_kind_btn": exam_kind_btn,
         "mode_btns": mode_btns,
         "cnt_combo": cnt_combo,
+        "entry_kind_combo": entry_kind_combo,
         "deck_combo": deck_combo,
         "style_combo": style_combo,
         "dict_char_row_w": dict_char_row_w,

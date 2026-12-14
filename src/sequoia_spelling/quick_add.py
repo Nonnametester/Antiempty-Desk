@@ -46,11 +46,22 @@ def _safe_audio_filename(word: str, lang: str = "en") -> str:
 
 
 def download_word_audio(word: str, media_dir: str, lang: str = "en", timeout_sec: float = 4.0) -> str:
-    """Download native pronunciation MP3 for en/es/fr/de/ru into media_dir, returning [sound:...] or ''."""
+    """Download best pronunciation (Tier 1 real human native -> Tier 2 natural TTS) into media_dir."""
     clean = word.strip()
     eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
     if not clean or not media_dir or not os.path.isdir(media_dir):
         return ""
+    try:
+        if __package__:
+            from . import enricher as _enr
+        else:
+            import enricher as _enr
+
+        tag, _tier = _enr.download_best_audio(clean, media_dir, lang=eff_lang, timeout_sec=timeout_sec)
+        if tag:
+            return tag
+    except Exception:
+        pass
     fname = _safe_audio_filename(clean, eff_lang)
     out_path = os.path.join(media_dir, fname)
     if os.path.exists(out_path) and os.path.getsize(out_path) > 500:
@@ -58,13 +69,17 @@ def download_word_audio(word: str, media_dir: str, lang: str = "en", timeout_sec
 
     for url in tts_player.build_tts_urls(clean, lang=eff_lang):
         try:
+            eff_to = min(timeout_sec, 2.8) if "google" in url else timeout_sec
             req = urllib.request.Request(
                 url,
                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
             )
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            with urllib.request.urlopen(req, timeout=eff_to) as resp:
+                ct = str(resp.headers.get("Content-Type") or "").lower()
+                if ct and ("text/" in ct or "html" in ct or "json" in ct):
+                    continue
                 data = resp.read()
-            if len(data) > 500:
+            if tts_player._is_valid_mp3_bytes(data):
                 tmp_path = f"{out_path}.tmp"
                 with open(tmp_path, "wb") as fh:
                     fh.write(data)
@@ -124,8 +139,96 @@ def _fetch_gtx_gloss(clean: str, src_lang: str, target_tl: str, timeout: float =
         return ""
 
 
-def lookup_word_online(word: str, timeout: float = 4.0, lang: str = "en") -> dict[str, str]:
-    """Fetch UI-language definition (+ phonetic/example for English) for en/es/fr/de/ru."""
+def _fetch_mymemory_gloss(clean: str, src_lang: str, target_tl: str, timeout: float = 3.5) -> str:
+    """Fallback authoritative translation via MyMemory REST API."""
+    try:
+        lp = f"{src_lang}|{target_tl}"
+        u = f"https://api.mymemory.translated.net/get?q={urllib.parse.quote(clean)}&langpair={urllib.parse.quote(lp)}"
+        req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        tr_txt = str(((data.get("responseData") or {}).get("translatedText")) or "").strip()
+        if tr_txt and tr_txt.lower() != clean.lower() and "MYMEMORY WARNING" not in tr_txt.upper():
+            return tr_txt
+    except Exception:
+        pass
+    return ""
+
+
+def _fetch_youdao_dict(clean: str, eff_lang: str, timeout: float = 3.5) -> dict[str, str]:
+    """China-direct authoritative dictionary lookup via Youdao Suggest + JSON API."""
+    out = {"meaning_cn": "", "phonetic_us": "", "example_en": ""}
+    le_map = {"en": "eng", "es": "es", "fr": "fr", "de": "de", "ru": "ru"}
+    le = le_map.get(eff_lang, "eng")
+    # 1. Youdao Suggest (fast, clean Chinese gloss across en/es/fr/de/ru)
+    try:
+        y_url = f"https://dict.youdao.com/suggest?q={urllib.parse.quote(clean)}&le={urllib.parse.quote(le)}&num=1&doctype=json"
+        req = urllib.request.Request(y_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            y_data = json.loads(resp.read().decode("utf-8"))
+        entries = (y_data.get("data") or {}).get("entries") or []
+        if entries:
+            explain = str(entries[0].get("explain") or "").strip()
+            if explain:
+                out["meaning_cn"] = explain
+    except Exception:
+        pass
+    # 2. Youdao JSON API for phonetics & bilingual example (China-direct fallback if FreeDictionary unreachable)
+    if eff_lang == "en" and (not out["phonetic_us"] or not out["example_en"] or not out["meaning_cn"]):
+        try:
+            j_url = f"https://dict.youdao.com/jsonapi_s?doctype=json&q={urllib.parse.quote(clean)}&le=en"
+            req = urllib.request.Request(j_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                jd = json.loads(resp.read().decode("utf-8"))
+            ec_w = (((jd.get("ec") or {}).get("word")) or [{}])[0] if isinstance((jd.get("ec") or {}).get("word"), list) else {}
+            if isinstance(ec_w, dict):
+                us_p = str(ec_w.get("usphone") or ec_w.get("ukphone") or "").strip()
+                if us_p and not out["phonetic_us"]:
+                    out["phonetic_us"] = us_p
+                if not out["meaning_cn"]:
+                    trs = ec_w.get("trs") or []
+                    bits: list[str] = []
+                    for tr_item in trs[:3]:
+                        try:
+                            s = str(tr_item["tr"][0]["l"]["i"][0]).strip()
+                            if s:
+                                bits.append(s)
+                        except Exception:
+                            pass
+                    if bits:
+                        out["meaning_cn"] = "；".join(bits)
+            blng = ((jd.get("blng_sents_part") or {}).get("sentence-pair")) or []
+            if blng and isinstance(blng[0], dict) and not out["example_en"]:
+                ex_s = str(blng[0].get("sentence") or "").strip()
+                if ex_s:
+                    out["example_en"] = ex_s
+        except Exception:
+            pass
+    return out
+
+
+def _fetch_wiktionary_def(clean: str, eff_lang: str, timeout: float = 3.0) -> str:
+    """Authoritative international Wiktionary REST definition fallback."""
+    try:
+        u = f"https://en.wiktionary.org/api/rest_v1/page/definition/{urllib.parse.quote(clean)}"
+        req = urllib.request.Request(u, headers={"User-Agent": "AntiemptyDesk/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            wd = json.loads(resp.read().decode("utf-8"))
+        sec = wd.get(eff_lang) or wd.get("en") or []
+        if isinstance(sec, list) and sec:
+            pos = str(sec[0].get("partOfSpeech") or "").strip()
+            defs = sec[0].get("definitions") or []
+            if defs:
+                d_txt = re.sub(r"<[^>]+>", "", str(defs[0].get("definition") or "")).strip()
+                if d_txt:
+                    return f"{pos}. {d_txt}" if pos else d_txt
+    except Exception:
+        pass
+    return ""
+
+
+def lookup_word_online(word: str, timeout: float = 3.5, lang: str = "en") -> dict[str, str]:
+    """Multi-source dictionary lookup: authoritative international sources first, then China-direct best."""
     clean = word.strip()
     eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
     result = {"meaning_cn": "", "phonetic_us": "", "meaning_en": "", "example_en": ""}
@@ -134,38 +237,30 @@ def lookup_word_online(word: str, timeout: float = 4.0, lang: str = "en") -> dic
 
     ui_lang = i18n.get_lang()
     target_tl = _UI_TO_GTX_TL.get(ui_lang, "zh-CN")
+    foreign_to = min(timeout, 2.8)
 
     if eff_lang != "en":
         tl = "en" if target_tl == eff_lang else target_tl
-        gloss = _fetch_gtx_gloss(clean, eff_lang, tl, timeout=timeout)
+        # 1. Foreign authoritative: Google Translate -> Wiktionary -> MyMemory
+        gloss = _fetch_gtx_gloss(clean, eff_lang, tl, timeout=foreign_to)
+        if not gloss and tl == "en":
+            gloss = _fetch_wiktionary_def(clean, eff_lang, timeout=foreign_to)
+        if not gloss:
+            gloss = _fetch_mymemory_gloss(clean, eff_lang, tl, timeout=foreign_to)
+        # 2. China-direct authoritative fallback: Youdao Dict
+        if not gloss:
+            yd = _fetch_youdao_dict(clean, eff_lang, timeout=timeout)
+            gloss = yd.get("meaning_cn", "")
         if gloss:
             result["meaning_cn"] = gloss
         return result
 
-    # 1. Primary definition: Youdao for Simplified Chinese, Google Translate for other non-EN UIs
-    if ui_lang == "zh_CN":
-        try:
-            y_url = f"https://dict.youdao.com/suggest?q={urllib.parse.quote(clean)}&num=1&doctype=json"
-            req = urllib.request.Request(y_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                y_data = json.loads(resp.read().decode("utf-8"))
-            entries = (y_data.get("data") or {}).get("entries") or []
-            if entries:
-                explain = (entries[0].get("explain") or "").strip()
-                if explain:
-                    result["meaning_cn"] = explain
-        except Exception:
-            pass
-    elif target_tl != "en":
-        gloss = _fetch_gtx_gloss(clean, "en", target_tl, timeout=timeout)
-        if gloss:
-            result["meaning_cn"] = gloss
-
-    # 2. Free Dictionary API for phonetic, English def, and example sentence
+    # English study word:
+    # 1. Foreign authoritative first: Free Dictionary API (phonetic, EN def, example) + Google Translate (target UI gloss)
     try:
         f_url = f"https://api.dictionaryapi.dev/api/v2/entries/en/{urllib.parse.quote(clean)}"
         req = urllib.request.Request(f_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=foreign_to) as resp:
             f_data = json.loads(resp.read().decode("utf-8"))
         if isinstance(f_data, list) and f_data:
             item = f_data[0]
@@ -193,6 +288,33 @@ def lookup_word_online(word: str, timeout: float = 4.0, lang: str = "en") -> dic
                     break
     except Exception:
         pass
+
+    if not result["meaning_en"]:
+        wk_def = _fetch_wiktionary_def(clean, "en", timeout=foreign_to)
+        if wk_def:
+            result["meaning_en"] = wk_def
+
+    if target_tl != "en":
+        gloss = _fetch_gtx_gloss(clean, "en", target_tl, timeout=foreign_to)
+        if gloss:
+            result["meaning_cn"] = gloss
+
+    # 2. China-direct authoritative best: Youdao Dict (fills any missing CN gloss, phonetic, or example seamlessly!)
+    if not result["meaning_cn"] or not result["phonetic_us"] or not result["example_en"]:
+        if target_tl.startswith("zh") or not result["phonetic_us"] or not result["example_en"]:
+            yd = _fetch_youdao_dict(clean, "en", timeout=timeout)
+            if not result["meaning_cn"] and target_tl.startswith("zh") and yd.get("meaning_cn"):
+                result["meaning_cn"] = yd["meaning_cn"]
+            if not result["phonetic_us"] and yd.get("phonetic_us"):
+                result["phonetic_us"] = yd["phonetic_us"]
+            if not result["example_en"] and yd.get("example_en"):
+                result["example_en"] = yd["example_en"]
+
+    # 3. Last-resort MyMemory translation fallback
+    if not result["meaning_cn"] and target_tl != "en":
+        mm = _fetch_mymemory_gloss(clean, "en", target_tl, timeout=foreign_to)
+        if mm:
+            result["meaning_cn"] = mm
     if not result["meaning_cn"] and result["meaning_en"] and target_tl == "en":
         result["meaning_cn"] = result["meaning_en"]
     return result
@@ -507,6 +629,9 @@ def build_quick_add_dialog(
         if info.get("example_en") and not ex_en_edit.text().strip():
             ex_en_edit.setText(info["example_en"])
             filled = True
+        if info.get("example_cn") and not ex_cn_edit.text().strip():
+            ex_cn_edit.setText(info["example_cn"])
+            filled = True
 
         if filled:
             status_lbl.setStyleSheet(f"color: {app_theme.status_color('ok')}; font-size: 12px;")
@@ -542,9 +667,17 @@ def build_quick_add_dialog(
 
             def _worker() -> None:
                 try:
-                    info = lookup_word_online(w, lang=chosen_lang)
+                    if __package__:
+                        from . import enricher as _enr
+                    else:
+                        import enricher as _enr
+
+                    info = _enr.lookup_rich_entry(w, lang=chosen_lang)
                 except Exception:
-                    info = {}
+                    try:
+                        info = lookup_word_online(w, lang=chosen_lang)
+                    except Exception:
+                        info = {}
                 taskman.run_on_main(lambda: _apply_lookup_result(info, on_done))
 
             threading.Thread(target=_worker, daemon=True).start()
@@ -595,7 +728,25 @@ def build_quick_add_dialog(
             status_lbl.setText(msg)
             return
         if can_async and note_info.get("nid"):
-            _backfill_audio_async(mw, note_info)
+            if (cfg or {}).get("auto_enrich_cards", True):
+                try:
+                    if __package__:
+                        from . import enricher as _enr
+                    else:
+                        import enricher as _enr
+
+                    queued = _enr.enqueue_note_for_enrichment(
+                        mw,
+                        int(note_info["nid"]),
+                        explicit_lang=chosen_lang,
+                        on_done_cb=on_saved_cb,
+                    )
+                    if not queued:
+                        _backfill_audio_async(mw, note_info)
+                except Exception:
+                    _backfill_audio_async(mw, note_info)
+            else:
+                _backfill_audio_async(mw, note_info)
             msg = i18n.tr("qa_added_bg", w=w, deck=note_info.get("short_deck", target_lbl))
         dlg.accept()
         app_theme.show_toast(msg, period=2400, kind="success")

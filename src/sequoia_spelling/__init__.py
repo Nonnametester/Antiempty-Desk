@@ -60,6 +60,7 @@ if __package__:
         browser_ui,
         data_store,
         deck_registry,
+        enricher,
         free_practice,
         heatmap,
         i18n,
@@ -77,6 +78,7 @@ else:
     import browser_ui
     import data_store
     import deck_registry
+    import enricher
     import free_practice
     import heatmap
     import i18n
@@ -120,6 +122,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "ui_theme": "follow",
     "ui_lang": "zh_CN",
     "onboarding_done": True,
+    "browser_mix_word_phrase_sentence": False,
+    "deck_lang_overrides": {},
+    "auto_enrich_cards": True,
 }
 
 UI_INTERFACE_LANGS: tuple[tuple[str, str], ...] = i18n.UI_INTERFACE_LANGS
@@ -661,6 +666,10 @@ _fsrs_helper_dlg: QDialog | None = None
 def _close_modeless_dialogs(*_args: Any) -> None:
     """Safely close any open non-modal top-level tool dialogs (e.g., on profile unload)."""
     global _overview_stats_dlg, _settings_dlg, _fsrs_helper_dlg
+    try:
+        enricher.stop_background_workers()
+    except Exception:
+        pass
     for attr_name in ("_fsrs_helper_dlg", "_settings_dlg", "_overview_stats_dlg"):
         dlg_obj = globals().get(attr_name)
         globals()[attr_name] = None
@@ -828,7 +837,11 @@ def _open_raw_stats_window() -> None:
         pass
 
 
-def _build_overview_stats_dialog(parent: Any = None, col_override: Any = None) -> QDialog:
+def _build_overview_stats_dialog(
+    parent: Any = None,
+    col_override: Any = None,
+    initial_tab: int = 0,
+) -> QDialog:
     """Build cohesive collection-wide learning dashboard with Overview + Detailed Charts tabs."""
     _reset_stats_if_new_day()
     cfg = get_cfg()
@@ -1223,6 +1236,130 @@ def _build_overview_stats_dialog(parent: Any = None, col_override: Any = None) -
     tab2_scroll.setWidget(tab2_inner)
     tabs.addTab(tab2_scroll, i18n.tr("stats_tab_charts"))
 
+    # ==========================================================
+    # Tab 3: 实时本地学习历史 (Real-time Local Study History)
+    # ==========================================================
+    tab3 = QWidget(dlg)
+    t3_lay = QVBoxLayout(tab3)
+    t3_lay.setContentsMargins(4, 10, 4, 4)
+    t3_lay.setSpacing(8)
+
+    hist_top = QHBoxLayout()
+    hist_top.setSpacing(8)
+    hist_search = QLineEdit(tab3)
+    hist_search.setPlaceholderText(i18n.tr("hist_search_ph"))
+    hist_spk_btn = QPushButton("🔊", tab3)
+    hist_spk_btn.setObjectName("sqGhostBtn")
+    hist_spk_btn.setFixedWidth(40)
+    hist_clear_btn = QPushButton(i18n.tr("hist_clear_btn"), tab3)
+    hist_clear_btn.setObjectName("sqGhostBtn")
+    hist_top.addWidget(hist_search, 1)
+    hist_top.addWidget(hist_spk_btn)
+    hist_top.addWidget(hist_clear_btn)
+    t3_lay.addLayout(hist_top)
+
+    hist_sub_lbl = QLabel("", tab3)
+    hist_sub_lbl.setObjectName("sqDlgSub")
+    t3_lay.addWidget(hist_sub_lbl)
+
+    hist_card = QFrame(tab3)
+    hist_card.setObjectName("sqCard")
+    hc_lay = QVBoxLayout(hist_card)
+    hc_lay.setContentsMargins(6, 6, 6, 6)
+    hist_list = QListWidget(hist_card)
+    hist_list.setFrameShape(QFrame.Shape.NoFrame)
+    hist_list.setStyleSheet("background: transparent; border: none;")
+    hist_list.setSpacing(2)
+    hc_lay.addWidget(hist_list)
+    t3_lay.addWidget(hist_card, 1)
+
+    _HIST_OUT_LABELS = {
+        "pass": "hist_out_pass",
+        "mastered": "hist_out_pass",
+        "corrected": "hist_out_corr",
+        "again": "hist_out_again",
+        "hard": "hist_out_hard",
+        "good": "hist_out_good",
+        "easy": "hist_out_easy",
+        "quiz_ok": "hist_out_quiz_ok",
+        "quiz_err": "hist_out_quiz_err",
+    }
+    _hist_all: list[dict[str, Any]] = data_store.load_study_history(limit=500, mw_ref=mw)
+
+    def _populate_hist_list(filter_txt: str = "") -> None:
+        q = str(filter_txt or "").strip().lower()
+        hist_list.clear()
+        today_s = datetime.date.today().isoformat()
+        shown = 0
+        for rec in _hist_all:
+            w = str(rec.get("word") or "").strip()
+            m = str(rec.get("meaning") or "").strip()
+            dk = str(rec.get("deck") or "").strip()
+            if q and q not in w.lower() and q not in m.lower() and q not in dk.lower():
+                continue
+            dt_s = str(rec.get("date") or "")
+            tm_s = str(rec.get("time") or "")
+            t_str = tm_s if dt_s == today_s else (f"{dt_s[5:]} {tm_s}".strip() if len(dt_s) >= 10 else tm_s)
+            out_k = _HIST_OUT_LABELS.get(str(rec.get("outcome") or "good"), "hist_out_good")
+            out_lbl = i18n.tr(out_k)
+            m_key = str(rec.get("mode") or "")
+            if m_key in ("quiz", "exam"):
+                m_lbl = i18n.tr("home_exam") if m_key == "exam" else i18n.tr("quiz_practice_btn")
+            else:
+                m_lbl = app_theme.get_mode_meta(m_key).get("name", m_key) if m_key else ""
+            meta_tag = f"[{m_lbl} · {out_lbl}]" if m_lbl else f"[{out_lbl}]"
+            line_txt = f"{t_str}   {w}   —   {m}   {meta_tag}" if m else f"{t_str}   {w}   {meta_tag}"
+            it_w = QListWidgetItem(line_txt, hist_list)
+            it_w.setData(Qt.ItemDataRole.UserRole, rec)
+            it_w.setSizeHint(QSize(0, 32))
+            shown += 1
+        if shown == 0:
+            empty_it = QListWidgetItem(i18n.tr("hist_empty"), hist_list)
+            empty_it.setFlags(Qt.ItemFlag.NoItemFlags)
+        hist_sub_lbl.setText(i18n.tr("hist_count_sub", n=len(_hist_all), shown=shown))
+
+    def _speak_selected_hist() -> None:
+        cur_it = hist_list.currentItem()
+        if cur_it is None:
+            return
+        rec = cur_it.data(Qt.ItemDataRole.UserRole)
+        if isinstance(rec, dict) and rec.get("word") and mw is not None:
+            tts_player.speak_sentence_async(mw, str(rec["word"]), lang=str(rec.get("lang") or "en"))
+
+    def _open_selected_hist(item_w: QListWidgetItem) -> None:
+        rec = item_w.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(rec, dict):
+            return
+        cid_val = int(rec.get("cid") or 0)
+        if cid_val > 0 and col is not None:
+            try:
+                wd = browser_ui.build_word_detail_dialog(col, cid_val, parent=dlg)
+                if wd is not None:
+                    wd.exec()
+                    return
+            except Exception:
+                pass
+        if rec.get("word") and mw is not None:
+            tts_player.speak_sentence_async(mw, str(rec["word"]), lang=str(rec.get("lang") or "en"))
+
+    def _on_clear_hist() -> None:
+        data_store.clear_study_history(mw_ref=mw)
+        _hist_all.clear()
+        _populate_hist_list(hist_search.text())
+        app_theme.show_toast(i18n.tr("hist_cleared_toast"), period=1800, kind="info", parent=dlg)
+        if col_override is None:
+            _refresh_active_view()
+
+    qconnect(hist_search.textChanged, _populate_hist_list)
+    qconnect(hist_spk_btn.clicked, _speak_selected_hist)
+    qconnect(hist_list.itemDoubleClicked, _open_selected_hist)
+    qconnect(hist_clear_btn.clicked, _on_clear_hist)
+    _populate_hist_list("")
+    tabs.addTab(tab3, i18n.tr("hist_tab_title"))
+
+    if 0 <= int(initial_tab) < tabs.count():
+        tabs.setCurrentIndex(int(initial_tab))
+
     root.addWidget(tabs, 1)
 
     m_cnt = _count_mistake_cards(col)
@@ -1250,11 +1387,14 @@ def _build_overview_stats_dialog(parent: Any = None, col_override: Any = None) -
         "mistake_btn": mistake_btn,
         "native_btn": native_btn,
         "close_btn": close_btn,
+        "hist_list": hist_list,
+        "hist_search": hist_search,
+        "hist_clear_btn": hist_clear_btn,
     }
     return dlg
 
 
-def _show_overview_stats_dialog() -> None:
+def _show_overview_stats_dialog(initial_tab: int = 0) -> None:
     global _overview_stats_dlg
     if _overview_stats_dlg is not None:
         try:
@@ -1262,7 +1402,7 @@ def _show_overview_stats_dialog() -> None:
         except Exception:
             pass
         _overview_stats_dlg = None
-    dlg = _build_overview_stats_dialog(parent=mw)
+    dlg = _build_overview_stats_dialog(parent=mw, initial_tab=initial_tab)
     _overview_stats_dlg = dlg
     dlg.setModal(False)
     dlg.show()
@@ -1693,6 +1833,19 @@ def _build_settings_dialog(parent: Any = None) -> tuple[QDialog, dict[str, QRadi
     auto_update_cb.setChecked(bool(cfg.get("auto_check_updates", True)))
     ota_lay.addWidget(auto_update_cb)
 
+    auto_enrich_cb = QCheckBox(i18n.tr("set_auto_enrich"), ota_card)
+    auto_enrich_cb.setChecked(bool(cfg.get("auto_enrich_cards", True)))
+    ota_lay.addWidget(auto_enrich_cb)
+
+    enrich_act_row = QHBoxLayout()
+    enrich_act_row.setContentsMargins(0, 0, 0, 2)
+    manual_enrich_btn = QPushButton(i18n.tr("set_manual_enrich_btn"), ota_card)
+    manual_enrich_btn.setObjectName("sqSoftBtn")
+    qconnect(manual_enrich_btn.clicked, lambda: _open_manual_enrich_dialog(parent=dlg))
+    enrich_act_row.addWidget(manual_enrich_btn)
+    enrich_act_row.addStretch(1)
+    ota_lay.addLayout(enrich_act_row)
+
     u_form.addRow(i18n.tr("set_upd_url_lbl"), update_url_edit)
     ota_lay.addLayout(u_form)
     t3_lay.addWidget(ota_card)
@@ -1942,6 +2095,7 @@ def _build_settings_dialog(parent: Any = None) -> tuple[QDialog, dict[str, QRadi
         for cfg_k, rcb in role_combos.items():
             new_cfg[cfg_k] = int(rcb.currentData() or 0)
         new_cfg["auto_check_updates"] = auto_update_cb.isChecked()
+        new_cfg["auto_enrich_cards"] = auto_enrich_cb.isChecked()
         new_cfg["update_manifest_url"] = update_url_edit.text().strip()
         new_cfg["block_official_updates"] = block_official_cb.isChecked()
         new_cfg["show_cloud_sync"] = show_cloud_sync_cb.isChecked()
@@ -1989,6 +2143,8 @@ def _build_settings_dialog(parent: Any = None) -> tuple[QDialog, dict[str, QRadi
         "sync_url_edit": sync_url_edit,
         "show_menubar_cb": show_menubar_cb,
         "auto_update_cb": auto_update_cb,
+        "auto_enrich_cb": auto_enrich_cb,
+        "manual_enrich_btn": manual_enrich_btn,
         "update_url_edit": update_url_edit,
         "tool_btns": tool_btns,
         "agpl_lbl": agpl_lbl,
@@ -3277,6 +3433,33 @@ def _build_deck_plan_dialog(
     ret_combo = QComboBox(quota_card)
     ret_row.addWidget(ret_combo, 1)
     qc_layout.addLayout(ret_row)
+
+    # Deck language selector (Auto-detect or explicit override for multi-language APKG decks)
+    top_deck_name = str(deck.get("name", "")).split("::", 1)[0]
+    top_deck_obj = col.decks.by_name(top_deck_name) if top_deck_name else deck
+    top_did = int(top_deck_obj["id"]) if top_deck_obj is not None else did
+    cur_overrides = dict(get_cfg().get("deck_lang_overrides") or {})
+    cur_lang_ov = str(cur_overrides.get(str(top_did)) or "").strip().lower()
+    if cur_lang_ov not in languages.SUPPORTED_LANGS:
+        cur_lang_ov = ""
+    # Compute current auto-detected language for display in the Auto option
+    auto_detected_lang = languages.detect_deck_language(col, top_did, deck_name=top_deck_name)
+    lang_row = QHBoxLayout()
+    lang_row.setSpacing(8)
+    lang_lbl = QLabel(i18n.tr("plan_lang_lbl"), quota_card)
+    lang_lbl.setMinimumWidth(96)
+    lang_row.addWidget(lang_lbl)
+    lang_combo = QComboBox(quota_card)
+    lang_combo.addItem(
+        i18n.tr("plan_lang_auto", name=languages.get_lang_meta(auto_detected_lang)["name"]),
+        "",
+    )
+    for lc_opt in languages.SUPPORTED_LANGS:
+        lang_combo.addItem(languages.get_lang_meta(lc_opt)["name"], lc_opt)
+    ov_idx = lang_combo.findData(cur_lang_ov)
+    lang_combo.setCurrentIndex(ov_idx if ov_idx >= 0 else 0)
+    lang_row.addWidget(lang_combo, 1)
+    qc_layout.addLayout(lang_row)
     root.addWidget(quota_card)
 
     # Card 3: Weekly easy days (FSRS easyDaysPercentages)
@@ -3400,6 +3583,17 @@ def _build_deck_plan_dialog(
             fresh_deck["reviewLimit"] = None
             col.decks.save(fresh_deck)
 
+        chosen_lang_ov = str(lang_combo.currentData() or "").strip().lower()
+        cfg_cur = get_cfg()
+        ov_map = dict(cfg_cur.get("deck_lang_overrides") or {})
+        if chosen_lang_ov in languages.SUPPORTED_LANGS:
+            ov_map[str(top_did)] = chosen_lang_ov
+        else:
+            ov_map.pop(str(top_did), None)
+        cfg_cur["deck_lang_overrides"] = ov_map
+        save_cfg(cfg_cur)
+        languages.invalidate_deck_lang_cache()
+
         dlg.accept()
         if col_override is None:
             _refresh_active_view()
@@ -3463,6 +3657,77 @@ def _get_ahead_badge(card: Any, cfg: dict[str, Any]) -> str:
     return ""
 
 
+def _open_manual_enrich_dialog(parent: Any = None, initial_did: int = 0) -> None:
+    if mw is None or getattr(mw, "col", None) is None:
+        return
+    dlg = enricher.build_manual_enrich_dialog(
+        parent=parent or mw,
+        mw_ref=mw,
+        initial_did=int(initial_did or 0),
+        on_done_cb=_refresh_active_view,
+    )
+    dlg.exec()
+
+
+def _resolve_card_playable_audio(
+    card: Any,
+    col: Any,
+    fields: dict[str, Any],
+    card_html: str = "",
+    is_answer: bool = False,
+) -> tuple[bool, str]:
+    """Return (has_playable_card_av, first_valid_local_audio_file) cleanly avoiding silent dead tags."""
+    media_dir = ""
+    if col is not None:
+        try:
+            media_dir = col.media.dir() or ""
+        except Exception:
+            media_dir = ""
+
+    # 1. Find the first verified valid local audio file referenced anywhere on the note
+    local_af = ""
+    cand_files = list(fields.get("audio_files") or ())
+    if fields.get("audio_file") and fields["audio_file"] not in cand_files:
+        cand_files.insert(0, fields["audio_file"])
+    if media_dir:
+        for raw_f in cand_files:
+            bn = os.path.basename(str(raw_f or "").strip())
+            if bn and tts_player.is_valid_local_audio(os.path.join(media_dir, bn)):
+                local_af = bn
+                break
+
+    # 2. Check whether the rendered card side actually contains a playable AV tag (valid local file or working EN TTS)
+    has_playable_av = False
+    if card is not None:
+        try:
+            tags = list(card.answer_av_tags() if is_answer else card.question_av_tags())
+        except Exception:
+            tags = []
+        if tags:
+            for tag in tags:
+                fname = getattr(tag, "filename", None)
+                if fname:
+                    bn = os.path.basename(str(fname).strip())
+                    if bn and media_dir and tts_player.is_valid_local_audio(os.path.join(media_dir, bn)):
+                        has_playable_av = True
+                        if not local_af:
+                            local_af = bn
+                        break
+                elif hasattr(tag, "field_text") and hasattr(tag, "lang"):
+                    # Built-in {{tts ...}}: only trust EN TTS on Windows (non-EN SAPI voices are usually absent -> silence!)
+                    t_lang = str(getattr(tag, "lang", "") or "").lower()
+                    if t_lang.startswith("en") and '<div class="en"' in str(card_html or ""):
+                        has_playable_av = True
+                        break
+            return has_playable_av, local_af
+
+    # Fallback when card object is a simple mock lacking question_av_tags()
+    if "[anki:play:" in str(card_html or ""):
+        if not cand_files or bool(local_af):
+            has_playable_av = True
+    return has_playable_av, local_af
+
+
 def on_card_will_show(text: str, card: Any, kind: str) -> str:
     if kind not in ("reviewQuestion", "reviewAnswer", "previewQuestion", "previewAnswer"):
         return text
@@ -3478,6 +3743,8 @@ def on_card_will_show(text: str, card: Any, kind: str) -> str:
     col = getattr(mw, "col", None) if mw is not None else None
     primary_text = str(fields.get("english") or fields.get("word") or "")
     lang = languages.resolve_card_language(col, card=card, note=note, primary_text=primary_text)
+    is_ans = kind.endswith("Answer")
+    has_playable_av, local_af = _resolve_card_playable_audio(card, col, fields, card_html=text, is_answer=is_ans)
 
     if fields["kind"] == "phrase":
         english = str(fields.get("english") or "").strip()
@@ -3486,10 +3753,12 @@ def on_card_will_show(text: str, card: Any, kind: str) -> str:
                 card_html=text,
                 english=english,
                 line_text=str(fields.get("line") or "").strip(),
-                is_answer=kind.endswith("Answer"),
+                is_answer=is_ans,
                 ahead_badge=ahead_badge,
                 mode=str(cfg.get("mode", "syllable")),
                 lang=lang,
+                local_audio_file=local_af,
+                has_card_audio_override=has_playable_av,
             )
         return text
 
@@ -3521,6 +3790,8 @@ def on_card_will_show(text: str, card: Any, kind: str) -> str:
             stats=_session_stats,
             ahead_badge=ahead_badge,
             lang=lang,
+            local_audio_file=local_af,
+            has_card_audio_override=has_playable_av,
         )
 
     last_res = _last_card_result.get(card.id)
@@ -3533,6 +3804,8 @@ def on_card_will_show(text: str, card: Any, kind: str) -> str:
         example_en=example_en,
         ahead_badge=ahead_badge,
         lang=lang,
+        local_audio_file=local_af,
+        has_card_audio_override=has_playable_av,
     )
 
 
@@ -3617,6 +3890,47 @@ def on_reviewer_will_answer_card(
     return ease_tuple
 
 
+_hist_recorded_cids: set[int] = set()
+
+
+def _record_local_history_for_card(
+    card: Any,
+    fields: dict[str, Any],
+    mode: str,
+    outcome: str,
+) -> None:
+    try:
+        word_v = str(fields.get("word") or fields.get("english") or "").strip()
+        if not word_v:
+            return
+        meaning_v = str(fields.get("meaning_cn") or "").strip()
+        col_cur = getattr(mw, "col", None) if mw is not None else None
+        did_v = int(getattr(card, "odid", 0) or getattr(card, "did", 0) or 0) if card is not None else 0
+        deck_nm = ""
+        lang_v = "en"
+        if col_cur is not None and did_v:
+            try:
+                d_obj = col_cur.decks.get(did_v)
+                if d_obj:
+                    raw_dn = str(d_obj.get("name") or "")
+                    deck_nm = free_practice.short_deck_label(raw_dn)
+                    lang_v = languages.detect_deck_language(col_cur, did_v, raw_dn)
+            except Exception:
+                pass
+        data_store.record_study_history(
+            word=word_v,
+            meaning=meaning_v,
+            mode=mode,
+            outcome=outcome,
+            lang=lang_v,
+            deck=deck_nm,
+            cid=int(getattr(card, "id", 0) or 0) if card is not None else 0,
+            mw_ref=mw,
+        )
+    except Exception:
+        pass
+
+
 def on_reviewer_did_answer_card(reviewer: Any, card: Any, ease: int) -> None:
     if card is None:
         return
@@ -3624,6 +3938,9 @@ def on_reviewer_did_answer_card(reviewer: Any, card: Any, ease: int) -> None:
     mode = cfg.get("mode", "syllable")
     snap = _pending_ahead_snapshot.pop(int(card.id), None)
     eff_w = float(cfg.get("early_review_weight", 0.5)) if snap is not None else 1.0
+    already_hist = int(card.id) in _hist_recorded_cids
+    _hist_recorded_cids.discard(int(card.id))
+    ease_out = {1: "again", 2: "hard", 3: "good", 4: "easy"}.get(int(ease), "good")
     try:
         note = card.note()
         fields = deck_registry.extract_note_fields(note)
@@ -3636,8 +3953,14 @@ def on_reviewer_did_answer_card(reviewer: Any, card: Any, ease: int) -> None:
                 is_corrected=(ease in (1, 2)),
             )
             proficiency.record_study_event(word, mode=mode, ease=ease, card=card, weight=eff_w)
+            if not already_hist:
+                _record_local_history_for_card(card, fields, mode=mode, outcome=ease_out)
         elif fields["kind"] == "phrase" and fields.get("english"):
             proficiency.record_phrase_event(str(fields["english"]).strip(), ease=ease, weight=eff_w)
+            if not already_hist:
+                _record_local_history_for_card(card, fields, mode=mode, outcome=ease_out)
+        elif not already_hist and (fields.get("word") or fields.get("english")):
+            _record_local_history_for_card(card, fields, mode=mode, outcome=ease_out)
     except Exception:
         pass
 
@@ -3702,6 +4025,141 @@ def _render_finished_overview(overview: Any) -> None:
         spell_acc=spell_acc,
     )
     overview.web.stdHtml(body, css=["css/overview.css"], context=overview)
+
+
+def _inject_import_web_css(web: Any) -> None:
+    if web is None or not hasattr(web, "eval"):
+        return
+    css_js = json.dumps(app_theme.get_import_web_raw_css())
+    js = (
+        "(function(){"
+        "var id='sequoia-import-web-css';"
+        "var el=document.getElementById(id);"
+        "if(!el){el=document.createElement('style');el.id=id;document.head.appendChild(el);}"
+        f"el.textContent={css_js};"
+        "})();"
+    )
+    try:
+        web.eval(js)
+    except Exception:
+        pass
+
+
+def _on_after_import_finished(
+    pre_max_nid: int | None = None,
+    pre_nids: set[int] | None = None,
+) -> None:
+    """Clear stale language/model caches, bind newly imported deck roles, enrich missing fields, and refresh UI."""
+    languages.invalidate_deck_lang_cache()
+    proficiency.invalidate_field_map_cache()
+    if mw is not None and getattr(mw, "col", None) is not None:
+        try:
+            deck_registry.ensure_role_ids_bound(mw.col, get_cfg, save_cfg)
+        except Exception:
+            pass
+        if bool(get_cfg().get("auto_enrich_cards", True)):
+            try:
+                if pre_nids is not None:
+                    enricher.enqueue_imported_notes_diff(
+                        mw,
+                        pre_nids,
+                        on_done_cb=_refresh_active_view,
+                    )
+                elif pre_max_nid is not None:
+                    enricher.enqueue_imported_notes_after_id(
+                        mw,
+                        int(pre_max_nid),
+                        on_done_cb=_refresh_active_view,
+                    )
+            except Exception:
+                pass
+    _refresh_active_view()
+
+
+def _on_native_add_cards_did_add_note(note: Any) -> None:
+    """Automatically backfill missing translation/example/audio when a user manually adds a card."""
+    if note is None or mw is None or getattr(mw, "col", None) is None:
+        return
+    if not bool(get_cfg().get("auto_enrich_cards", True)):
+        return
+    try:
+        nid = int(getattr(note, "id", 0) or 0)
+        if nid > 0:
+            enricher.enqueue_note_for_enrichment(mw, nid, on_done_cb=_refresh_active_view)
+    except Exception:
+        pass
+
+
+def _install_import_export_patches() -> None:
+    """Modernize Anki's SvelteKit ImportDialog and native ExportDialog with Antiempty Desk theme & icon."""
+    try:
+        from aqt.import_export.import_dialog import ImportDialog
+
+        if not getattr(ImportDialog, "_sq_patched_import", False):
+            orig_setup = ImportDialog._setup_ui
+
+            def _sq_setup_ui(self_imp: Any) -> None:
+                orig_setup(self_imp)
+                try:
+                    night = app_theme.is_night_mode()
+                    app_theme.apply_dialog_theme(self_imp)
+                    scr = self_imp.screen() if hasattr(self_imp, "screen") else None
+                    ag = scr.availableGeometry() if scr is not None else None
+                    tw = min(700, int(ag.width()) - 80) if ag is not None else 700
+                    th = min(600, int(ag.height()) - 90) if ag is not None else 600
+                    if hasattr(self_imp, "resize"):
+                        self_imp.resize(max(520, tw), max(460, th))
+                    web = getattr(self_imp, "web", None)
+                    if web is not None:
+                        bg_hex = "#1c1d1f" if night else "#f3f5f9"
+                        if hasattr(web, "setStyleSheet"):
+                            web.setStyleSheet(f"background-color: {bg_hex}; border: none;")
+                        if hasattr(web, "page") and web.page() is not None and hasattr(web.page(), "setBackgroundColor"):
+                            web.page().setBackgroundColor(QColor(bg_hex))
+                        if not getattr(web, "_sq_imp_css_hooked", False) and hasattr(web, "loadFinished"):
+                            web._sq_imp_css_hooked = True  # type: ignore[attr-defined]
+                            web.loadFinished.connect(lambda _ok=True, w=web: _inject_import_web_css(w))
+                        _inject_import_web_css(web)
+                        QTimer.singleShot(180, lambda w=web: _inject_import_web_css(w))
+                        QTimer.singleShot(550, lambda w=web: _inject_import_web_css(w))
+                    if hasattr(self_imp, "finished") and not getattr(self_imp, "_sq_fin_hooked", False):
+                        self_imp._sq_fin_hooked = True  # type: ignore[attr-defined]
+                        pre_nids: set[int] | None = None
+                        try:
+                            cur_col = getattr(mw, "col", None) if mw is not None else None
+                            if cur_col is not None:
+                                pre_nids = {int(r[0]) for r in cur_col.db.all("SELECT id FROM notes")}
+                        except Exception:
+                            pre_nids = None
+                        qconnect(
+                            self_imp.finished,
+                            lambda _r=0, p_set=pre_nids: _on_after_import_finished(pre_nids=p_set),
+                        )
+                except Exception:
+                    pass
+
+            ImportDialog._setup_ui = _sq_setup_ui  # type: ignore[method-assign]
+            ImportDialog._sq_patched_import = True  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+    try:
+        from aqt.import_export.exporting import ExportDialog
+
+        if not getattr(ExportDialog, "_sq_patched_export", False):
+            orig_exp_init = ExportDialog.__init__
+
+            def _sq_exp_init(self_exp: Any, *args: Any, **kwargs: Any) -> None:
+                orig_exp_init(self_exp, *args, **kwargs)
+                try:
+                    app_theme.apply_dialog_theme(self_exp)
+                except Exception:
+                    pass
+
+            ExportDialog.__init__ = _sq_exp_init  # type: ignore[method-assign]
+            ExportDialog._sq_patched_export = True  # type: ignore[attr-defined]
+    except Exception:
+        pass
 
 
 def _install_overview_finished_patch() -> None:
@@ -3826,6 +4284,7 @@ def on_webview_will_set_content(web_content: Any, context: Any) -> None:
                         mistake_cnt=mistake_cnt,
                         ahead_count=ahead_count,
                         learner_profile=learner_profile,
+                        recent_history=data_store.load_study_history(limit=15, mw_ref=mw),
                     )
                 elif not is_empty_col:
                     checkup_nudge = self_test.compute_checkup_nudge(mw.col, tag or "拼写易错", cfg=cfg)
@@ -3906,6 +4365,29 @@ def on_js_message(handled: tuple[bool, Any], message: str, context: Any) -> tupl
     if not isinstance(message, str) or not message.startswith("sequoia:"):
         return handled
 
+    if message.startswith("sequoia:play_media:"):
+        fname = os.path.basename(urllib.parse.unquote(message[len("sequoia:play_media:") :]).strip())
+        if mw is not None and getattr(mw, "col", None) is not None:
+            full_p = ""
+            try:
+                mdir = mw.col.media.dir()
+                if fname and mdir:
+                    full_p = os.path.join(mdir, fname)
+            except Exception:
+                full_p = ""
+            fb_word = ""
+            fb_lang = "en"
+            try:
+                rev_card = getattr(getattr(mw, "reviewer", None), "card", None)
+                if rev_card is not None:
+                    f_cur = deck_registry.extract_note_fields(rev_card.note())
+                    fb_word = str(f_cur.get("word") or f_cur.get("english") or "").strip()
+                    fb_lang = languages.resolve_card_language(mw.col, card=rev_card, primary_text=fb_word)
+            except Exception:
+                pass
+            tts_player.play_local_or_tts(mw, file_path=full_p, fallback_text=fb_word, lang=fb_lang)
+        return (True, None)
+
     if message.startswith("sequoia:speak_sentence:"):
         encoded = message[len("sequoia:speak_sentence:") :]
         lang = "en"
@@ -3920,7 +4402,26 @@ def on_js_message(handled: tuple[bool, Any], message: str, context: Any) -> tupl
 
     if cmd == "replay":
         if mw is not None and getattr(mw, "reviewer", None) is not None:
-            mw.reviewer.replayAudio()
+            rev = mw.reviewer
+            rev_card = getattr(rev, "card", None)
+            col_cur = getattr(mw, "col", None)
+            if rev_card is not None and col_cur is not None:
+                try:
+                    f_cur = deck_registry.extract_note_fields(rev_card.note())
+                    is_ans_side = getattr(rev, "state", "") == "answer"
+                    has_av, local_af = _resolve_card_playable_audio(rev_card, col_cur, f_cur, is_answer=is_ans_side)
+                    if has_av:
+                        rev.replayAudio()
+                    else:
+                        mdir = col_cur.media.dir() or ""
+                        fp = os.path.join(mdir, local_af) if (local_af and mdir) else ""
+                        fb_w = str(f_cur.get("word") or f_cur.get("english") or "").strip()
+                        fb_l = languages.resolve_card_language(col_cur, card=rev_card, primary_text=fb_w)
+                        tts_player.play_local_or_tts(mw, file_path=fp, fallback_text=fb_w, lang=fb_l)
+                    return (True, None)
+                except Exception:
+                    pass
+            rev.replayAudio()
         return (True, None)
 
     if cmd == "ans":
@@ -3950,6 +4451,10 @@ def on_js_message(handled: tuple[bool, Any], message: str, context: Any) -> tupl
 
     if cmd == "open_stats":
         _show_overview_stats_dialog()
+        return (True, None)
+
+    if cmd == "open_history":
+        _show_overview_stats_dialog(initial_tab=2)
         return (True, None)
 
     if cmd == "open_settings":
@@ -4235,6 +4740,7 @@ def on_js_message(handled: tuple[bool, Any], message: str, context: Any) -> tupl
             cfg = get_cfg()
             card = getattr(getattr(mw, "reviewer", None), "card", None) or getattr(context, "card", None)
             word_txt = ""
+            _nf: dict[str, Any] = {}
             if card is not None:
                 final_status = status
                 try:
@@ -4279,6 +4785,24 @@ def on_js_message(handled: tuple[bool, Any], message: str, context: Any) -> tupl
                     card=card,
                     weight=eff_w,
                 )
+                try:
+                    if card is not None:
+                        _hist_recorded_cids.add(int(card.id))
+                        _record_local_history_for_card(
+                            card,
+                            _nf if isinstance(_nf, dict) else {"word": word_txt},
+                            mode=str(cfg.get("mode", "syllable")),
+                            outcome=status,
+                        )
+                    else:
+                        data_store.record_study_history(
+                            word=word_txt,
+                            mode=str(cfg.get("mode", "syllable")),
+                            outcome=status,
+                            mw_ref=mw,
+                        )
+                except Exception:
+                    pass
         return (True, None)
 
     return handled
@@ -4305,18 +4829,22 @@ def on_deck_options_menu(menu: Any, deck_id: int) -> None:
         group_act = QAction(i18n.tr("dmenu_groups"), menu)
         plus_act = QAction(i18n.tr("dmenu_plus10"), menu)
         plan_act = QAction(i18n.tr("dmenu_plan"), menu)
+        enrich_act = QAction(i18n.tr("dmenu_enrich"), menu)
         qconnect(group_act.triggered, lambda: _open_free_picker(initial_deck_id=did, initial_tab=0))
         qconnect(plus_act.triggered, lambda: _extend_deck_with_guard(did, 10))
         qconnect(plan_act.triggered, lambda: _open_deck_plan_dialog(did))
+        qconnect(enrich_act.triggered, lambda d_id=did: _open_manual_enrich_dialog(initial_did=d_id))
         if first_act is not None:
             menu.insertAction(first_act, group_act)
             menu.insertAction(first_act, plus_act)
             menu.insertAction(first_act, plan_act)
+            menu.insertAction(first_act, enrich_act)
             menu.insertSeparator(first_act)
         else:
             menu.addAction(group_act)
             menu.addAction(plus_act)
             menu.addAction(plan_act)
+            menu.addAction(enrich_act)
 
         def _sanitize_deck_menu() -> None:
             _OPT_NAMES = frozenset({
@@ -4648,12 +5176,11 @@ def _on_profile_did_open() -> None:
     if (
         not _update_checked_this_session
         and bool(cfg.get("auto_check_updates", True))
-        and str(cfg.get("update_manifest_url") or "").strip()
     ):
-        _update_checked_this_session = True
-        updater.check_for_updates_async(
-            mw, str(cfg.get("update_manifest_url") or ""), _on_update_check_done
-        )
+        _eff_upd_url = updater.resolve_effective_update_url(cfg)
+        if _eff_upd_url:
+            _update_checked_this_session = True
+            updater.check_for_updates_async(mw, _eff_upd_url, _on_update_check_done)
 
 
 def _adjust_browser_layout(browser: Any) -> None:
@@ -4670,7 +5197,23 @@ def _adjust_browser_layout(browser: Any) -> None:
             browser.resize(int(target_w), int(target_h))
         dock = getattr(browser, "sidebarDockWidget", None)
         if dock is not None and hasattr(browser, "resizeDocks"):
-            browser.resizeDocks([dock], [195], Qt.Orientation.Horizontal)
+            if hasattr(dock, "setMinimumWidth"):
+                dock.setMinimumWidth(168)
+            try:
+                tb = dock.titleBarWidget() if hasattr(dock, "titleBarWidget") else None
+                tlay = tb.layout() if (tb is not None and hasattr(tb, "layout")) else None
+                if tlay is not None:
+                    tlay.setContentsMargins(4, 4, 4, 4)
+                    tlay.setSpacing(2)
+            except Exception:
+                pass
+            cur_lc = i18n.get_lang()
+            sb_w = 186 if cur_lc in ("zh_CN", "zh_TW", "ja_JP", "ko_KR") else 204
+            browser.resizeDocks([dock], [sb_w], Qt.Orientation.Horizontal)
+        app_theme.apply_window_icon(browser)
+        sq_bar = getattr(browser, "_sq_bar", None)
+        if isinstance(sq_bar, dict) and callable(sq_bar.get("adjust_table_columns")):
+            sq_bar["adjust_table_columns"]()
     except RuntimeError:
         pass
     except Exception:
@@ -4924,6 +5467,8 @@ if mw is not None:
     _restrict_anki_interface_langs()
     updater.install_official_update_guard(get_cfg)
     _install_overview_finished_patch()
+    _install_import_export_patches()
+    languages.set_deck_lang_override_getter(lambda: dict(get_cfg().get("deck_lang_overrides") or {}))
     gui_hooks.card_will_show.append(on_card_will_show)
     gui_hooks.webview_did_receive_js_message.append(on_js_message)
     gui_hooks.webview_will_set_content.append(on_webview_will_set_content)
@@ -4939,8 +5484,16 @@ if mw is not None:
     if hasattr(gui_hooks, "sync_did_finish"):
         gui_hooks.sync_did_finish.append(_on_sync_did_finish)
     _silence_fsrs_donation_campaign()
+    browser_ui.set_mix_display_callbacks(
+        lambda: bool(get_cfg().get("browser_mix_word_phrase_sentence", False)),
+        lambda val: save_cfg({**get_cfg(), "browser_mix_word_phrase_sentence": bool(val)}),
+    )
     if hasattr(gui_hooks, "browser_will_show"):
         gui_hooks.browser_will_show.append(on_browser_will_show)
+    if hasattr(gui_hooks, "browser_menus_did_init"):
+        gui_hooks.browser_menus_did_init.append(browser_ui.attach_browser_view_menu)
+    if hasattr(gui_hooks, "browser_did_search"):
+        gui_hooks.browser_did_search.append(browser_ui.on_browser_did_search)
     if hasattr(gui_hooks, "browser_did_change_row"):
         gui_hooks.browser_did_change_row.append(browser_ui.on_browser_did_change_row)
     if hasattr(gui_hooks, "browser_did_fetch_columns"):
@@ -4951,6 +5504,8 @@ if mw is not None:
         gui_hooks.browser_will_show_context_menu.append(browser_ui.on_browser_context_menu)
     if hasattr(gui_hooks, "add_cards_did_init"):
         gui_hooks.add_cards_did_init.append(lambda ac, *_a: app_theme.apply_dialog_theme(ac))
+    if hasattr(gui_hooks, "add_cards_did_add_note"):
+        gui_hooks.add_cards_did_add_note.append(_on_native_add_cards_did_add_note)
     if hasattr(gui_hooks, "edit_current_did_init"):
         gui_hooks.edit_current_did_init.append(lambda ec, *_a: app_theme.apply_dialog_theme(ec))
     if hasattr(gui_hooks, "stats_dialog_will_show"):

@@ -2,7 +2,7 @@
 
 Antiempty Desk（以下简称“本软件”）基于开源项目 Anki（GNU AGPLv3）与 FSRS 算法构建，遵循 **AGPL-3.0** 协议。
 
-本软件是一款面向 Windows 桌面端的外语单词与短语学习软件（当前版本 `v1.0.01`），重构了 Anki 原版交互逻辑与界面设计，并在优化全局算法的同时增加了一些新的功能，以实现更精准的科学记忆调度和更现代化的使用体验。
+本软件是一款面向 Windows 桌面端的外语单词与短语学习软件（当前版本 `v1.0.1`），重构了 Anki 原版交互逻辑与界面设计，并在优化全局算法的同时增加了一些新的功能，以实现更精准的科学记忆调度和更现代化的使用体验。
 
 本软件完全开源免费，如有学习需求可前往：[https://github.com/Nonnametester/Antiempty-Desk](https://github.com/Nonnametester/Antiempty-Desk)，以便调用代码、查看往期版本，或者提交 Issue。
 
@@ -23,7 +23,6 @@ Antiempty Desk（以下简称“本软件”）基于开源项目 Anki（GNU AGP
 1. 前往仓库页面 [https://github.com/Nonnametester/Antiempty-Desk](https://github.com/Nonnametester/Antiempty-Desk) 下载对应版本的安装包。
 2. 在 Windows 环境下完成安装或运行构建后的程序。注意：目前尚未测试Windows 11 26H2版本之前的运行兼容性。
 3. 如需从源码自行构建与运行修改版本，请参考仓库中的构建说明与依赖配置。
-4. 如果需要接收本软件更新，可通过在设置-系统与维护-更新源中配置自动更新链接实现：https://github.com/Nonnametester/Antiempty-Desk/releases/latest/download/version.json
 
 ---
 
@@ -37,9 +36,9 @@ Antiempty Desk（以下简称“本软件”）基于开源项目 Anki（GNU AGP
 
 ## 开源协议
 
-**本项目基于 GNU AGPL-3.0 协议开源（`LICENSE` 文件）。由于上游 Anki 采用 AGPLv3 协议，本项目及后续任何修改版本同样须遵守 AGPL-3.0 的相关条款。
+本项目基于 GNU AGPL-3.0 协议开源（`LICENSE` 文件）。由于上游 Anki 采用 AGPLv3 协议，本项目及后续任何修改版本同样须遵守 AGPL-3.0 的相关条款。
 本软件为独立桌面衍生发行版，与 Anki 官方团队及 AnkiWeb 服务无官方隶属关系，请勿将本软件混淆为 Anki 官方版本。
-用户自行导入的词库与音频资源版权归原权利人所有，请仅用于个人学习用途。**
+用户自行导入的词库与音频资源版权归原权利人所有，请仅用于个人学习用途。
 ---
 
 ## 仓库目录结构
@@ -74,7 +73,7 @@ Antiempty-Desk/
    powershell -ExecutionPolicy Bypass -File tools\run_release.ps1
    ```
    构建完成后，`release/` 目录将生成：
-   - `AntiemptyDesk_v1.0.0.zip`：面向普通用户的 Windows 绿色免安装发行版
-   - `AntiemptyDesk_v1.0.0_source.zip`：纯净源码压缩包（可直接附于 GitHub Releases）
-   - `update_v1.0.0.zip` 与 `version.json`：插件 OTA 增量热更新包与清单
+   - `AntiemptyDesk_v1.0.03.zip`：面向普通用户的 Windows 绿色免安装发行版
+   - `AntiemptyDesk_v1.0.03_source.zip`：纯净源码压缩包（可直接附于 GitHub Releases）
+   - `update_v1.0.03.zip` 与 `version.json`：插件 OTA 增量热更新包与清单
    - `SHA256SUMS.txt`：发行文件 SHA-256 校验值

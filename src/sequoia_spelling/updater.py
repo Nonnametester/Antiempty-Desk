@@ -41,6 +41,7 @@ _PROTECTED_NAMES = frozenset(
         "stats.json",
         "proficiency.json",
         "quiz_history.json",
+        "study_history.json",
     }
 )
 
@@ -162,23 +163,82 @@ def sync_official_update_policy(
             pass
 
 
-def fetch_update_manifest(manifest_url: str, timeout: float = 4.0) -> dict[str, Any] | None:
-    """Fetch remote version.json manifest safely."""
-    url = str(manifest_url or "").strip()
-    if not url or not (url.startswith("https://") or url.startswith("http://") or url.startswith("file://")):
+DEFAULT_UPDATE_MANIFEST_URL = (
+    "https://github.com/Nonnametester/Antiempty-Desk/releases/latest/download/version.json"
+)
+_GITHUB_MIRROR_PREFIXES: tuple[str, ...] = (
+    "https://gh-proxy.com/",
+    "https://gh-proxy.org/",
+    "https://hk.gh-proxy.com/",
+    "https://ghfast.top/",
+)
+
+
+def expand_candidate_urls(url: str) -> list[str]:
+    """Expand URL with priority: user custom URL -> official GitHub -> China-direct mirrors."""
+    clean = str(url or "").strip() or DEFAULT_UPDATE_MANIFEST_URL
+    if clean.startswith("file://"):
+        return [clean]
+    if not (clean.startswith("https://") or clean.startswith("http://")):
+        return []
+
+    gh_canonical = ""
+    for marker in ("https://github.com/", "https://raw.githubusercontent.com/"):
+        idx = clean.find(marker)
+        if idx >= 0:
+            gh_canonical = clean[idx:]
+            break
+    if not gh_canonical:
+        if clean.lower().endswith(".json"):
+            cands_alt = [clean, DEFAULT_UPDATE_MANIFEST_URL]
+            for pfx in _GITHUB_MIRROR_PREFIXES:
+                m_url = pfx + DEFAULT_UPDATE_MANIFEST_URL
+                if m_url not in cands_alt:
+                    cands_alt.append(m_url)
+            return cands_alt
+        return [clean]
+
+    cands: list[str] = []
+    # 1. If user explicitly entered a custom mirror/URL different from canonical, try it first;
+    #    always try official GitHub BEFORE falling back to built-in China-direct mirrors.
+    if clean == gh_canonical:
+        cands.append(gh_canonical)
+    else:
+        cands.append(clean)
+        if gh_canonical not in cands:
+            cands.append(gh_canonical)
+    for pfx in _GITHUB_MIRROR_PREFIXES:
+        m_url = pfx + gh_canonical
+        if m_url not in cands:
+            cands.append(m_url)
+    return cands
+
+
+def resolve_effective_update_url(cfg: dict[str, Any] | None = None, override_url: str | None = None) -> str:
+    """Return user's custom update URL if configured, otherwise the built-in official GitHub URL."""
+    raw = override_url if override_url is not None else str((cfg or {}).get("update_manifest_url") or "")
+    return raw.strip() or DEFAULT_UPDATE_MANIFEST_URL
+
+
+def fetch_update_manifest(manifest_url: str, timeout: float = 6.0) -> dict[str, Any] | None:
+    """Fetch remote version.json manifest safely with automatic multi-mirror fallback."""
+    cands = expand_candidate_urls(manifest_url)
+    if not cands:
         return None
-    try:
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": "AntiemptyDesk-Updater/1.0"},
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8")
-        data = json.loads(raw)
-        if isinstance(data, dict) and str(data.get("version") or "").strip():
-            return data
-    except Exception:
-        pass
+    for cand_url in cands:
+        try:
+            req = urllib.request.Request(
+                cand_url,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AntiemptyDesk/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8")
+            data = json.loads(raw)
+            if isinstance(data, dict) and str(data.get("version") or "").strip():
+                data["_source_url"] = cand_url
+                return data
+        except Exception:
+            continue
     return None
 
 
@@ -311,21 +371,57 @@ def apply_update_zip(
 
 def download_and_apply_update(
     manifest: dict[str, Any],
-    timeout: float = 15.0,
+    timeout: float = 20.0,
     addon_dir: str | None = None,
 ) -> tuple[bool, str]:
-    """Download remote update zip listed in manifest and apply safely."""
+    """Download remote update zip listed in manifest (with multi-mirror fallback & SHA-256 verification) and apply safely."""
     url = str(manifest.get("download_url") or manifest.get("url") or "").strip()
     if not url:
         return False, i18n.tr("upd_err_no_url")
-    sha = str(manifest.get("sha256") or "").strip()
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "AntiemptyDesk-Updater/1.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = resp.read()
-    except Exception as exc:
-        return False, i18n.tr("upd_err_dl", err=exc)
-    return apply_update_zip(data, expected_sha256=sha, addon_dir=addon_dir)
+    sha = str(manifest.get("sha256") or "").strip().lower()
+
+    # Resolve relative download_url (e.g. "update_v1.0.1.zip") against the manifest's actual source URL
+    src_url = str(manifest.get("_source_url") or "").strip()
+    if src_url and not (url.startswith("https://") or url.startswith("http://") or url.startswith("file://")):
+        base_dir = src_url.rsplit("/", 1)[0]
+        url = f"{base_dir}/{url.lstrip('/')}"
+
+    raw_urls: list[str] = [url]
+    extra = manifest.get("fallback_urls")
+    if isinstance(extra, list):
+        for u in extra:
+            us = str(u or "").strip()
+            if us and us not in raw_urls:
+                raw_urls.append(us)
+
+    cand_urls: list[str] = []
+    for u in raw_urls:
+        for cu in expand_candidate_urls(u):
+            if cu not in cand_urls:
+                cand_urls.append(cu)
+    if not cand_urls:
+        return False, i18n.tr("upd_err_no_url")
+
+    last_err: Exception | str = "network error"
+    for cand_url in cand_urls:
+        try:
+            req = urllib.request.Request(
+                cand_url,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AntiemptyDesk/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = resp.read()
+            if not data:
+                last_err = "empty response"
+                continue
+            if sha and hashlib.sha256(data).hexdigest().lower() != sha:
+                last_err = "sha256 mismatch from mirror"
+                continue
+            return apply_update_zip(data, expected_sha256=sha, addon_dir=addon_dir)
+        except Exception as exc:
+            last_err = exc
+            continue
+    return False, i18n.tr("upd_err_dl", err=last_err)
 
 
 def build_update_dialog(
@@ -441,16 +537,12 @@ def build_update_dialog(
             fn()
 
     def _on_check() -> None:
-        if not url_configured:
-            warn_msg = i18n.tr("upd_no_url")
-            _render_state(warn_msg, "warn")
-            app_theme.show_toast(warn_msg, period=2800, kind="warn", parent=dlg)
-            return
+        eff_url = url_configured or DEFAULT_UPDATE_MANIFEST_URL
         check_btn.setEnabled(False)
         _set_status(i18n.tr("upd_checking"), "accent")
 
         def _bg() -> None:
-            m = fetch_update_manifest(url_configured)
+            m = fetch_update_manifest(eff_url)
             found: dict[str, Any] | None = None
             kind = "err"
             msg = i18n.tr("upd_net_err")

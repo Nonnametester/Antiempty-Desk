@@ -44,6 +44,9 @@ def build_clean_config(update_url: str = "", fresh_install: bool = False) -> dic
     cfg["ui_theme"] = "follow"
     cfg["ui_lang"] = "zh_CN"
     cfg["onboarding_done"] = not fresh_install
+    cfg["browser_mix_word_phrase_sentence"] = False
+    cfg["deck_lang_overrides"] = {}
+    cfg["auto_enrich_cards"] = True
     if update_url:
         cfg["update_manifest_url"] = update_url.strip()
     elif "update_manifest_url" not in cfg:
@@ -534,6 +537,7 @@ Antiempty-Desk/
         "stats.json\n"
         "proficiency.json\n"
         "quiz_history.json\n"
+        "study_history.json\n"
         "_tts_cache/\n\n"
         "# Release outputs & archives\n"
         "release/\n"

@@ -239,6 +239,7 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   background: linear-gradient(90deg, #3b82f6, #10b981);
   transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
+:root.night-mode .sq-progress-fill,
 .nightMode .sq-progress-fill {
   background: linear-gradient(90deg, #c8863c, #7e9b76);
 }
@@ -407,9 +408,13 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
 .sq-shadow-syl-1 { color: #059669; }
 .sq-shadow-syl-2 { color: #d97706; }
 .sq-shadow-syl-3 { color: #7c3aed; }
+:root.night-mode .sq-shadow-syl-0,
 .nightMode .sq-shadow-syl-0 { color: #f0a94f; }
+:root.night-mode .sq-shadow-syl-1,
 .nightMode .sq-shadow-syl-1 { color: #7cb394; }
+:root.night-mode .sq-shadow-syl-2,
 .nightMode .sq-shadow-syl-2 { color: #dc8f82; }
+:root.night-mode .sq-shadow-syl-3,
 .nightMode .sq-shadow-syl-3 { color: #ad9dcf; }
 
 .sq-tiles-wrap {
@@ -450,9 +455,13 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
 .sq-syl-1 { background: #ecfdf5; border-bottom-color: #6ee7b7; }
 .sq-syl-2 { background: #fffbeb; border-bottom-color: #fcd34d; }
 .sq-syl-3 { background: #f5f3ff; border-bottom-color: #c4b5fd; }
+:root.night-mode .sq-syl-0,
 .nightMode .sq-syl-0 { background: #30261b; border-bottom-color: #cf8a3a; }
+:root.night-mode .sq-syl-1,
 .nightMode .sq-syl-1 { background: #202b25; border-bottom-color: #629478; }
+:root.night-mode .sq-syl-2,
 .nightMode .sq-syl-2 { background: #312220; border-bottom-color: #bf7164; }
+:root.night-mode .sq-syl-3,
 .nightMode .sq-syl-3 { background: #292433; border-bottom-color: #8f7db0; }
 
 .sq-syl-dot {
@@ -772,6 +781,18 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   color: #ffffff !important;
   box-shadow: 0 6px 22px rgba(37, 99, 235, 0.28) !important;
 }
+:root.night-mode .sq-listen-btn,
+:root.night-mode .fancy button.sq-listen-btn,
+.nightMode .sq-listen-btn,
+.nightMode.fancy button.sq-listen-btn {
+  box-shadow: 0 6px 18px rgba(240, 163, 59, 0.20) !important;
+}
+:root.night-mode .sq-listen-btn:hover,
+:root.night-mode .fancy button.sq-listen-btn:hover,
+.nightMode .sq-listen-btn:hover,
+.nightMode.fancy button.sq-listen-btn:hover {
+  box-shadow: 0 6px 22px rgba(240, 163, 59, 0.32) !important;
+}
 .sq-listen-title {
   font-size: 17px;
   font-weight: 700;
@@ -913,9 +934,13 @@ _BACK_CSS = r"""
 .sq-chip-1 { background: #ecfdf5; color: #047857; }
 .sq-chip-2 { background: #fffbeb; color: #b45309; }
 .sq-chip-3 { background: #f5f3ff; color: #6d28d9; }
+:root.night-mode .sq-chip-0,
 .nightMode .sq-chip-0 { background: #30261b; color: #f4c27f; }
+:root.night-mode .sq-chip-1,
 .nightMode .sq-chip-1 { background: #202b25; color: #8ec2a5; }
+:root.night-mode .sq-chip-2,
 .nightMode .sq-chip-2 { background: #312220; color: #e29a8d; }
+:root.night-mode .sq-chip-3,
 .nightMode .sq-chip-3 { background: #292433; color: #bfb1de; }
 
 .sq-res-badge {
@@ -1164,15 +1189,22 @@ def inject_front_ui(
     stats: dict,
     ahead_badge: str = "",
     lang: str = "en",
+    local_audio_file: str = "",
+    has_card_audio_override: bool | None = None,
 ) -> str:
     """Render unified single-stage Front card UI or upgraded off/listen mode card."""
     mode = cfg.get("mode", "syllable")
     if mode not in ("syllable", "blind", "shadow", "listen", "off"):
         mode = "syllable"
     eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
-    has_card_audio = "[anki:play:" in card_html
+    has_card_audio = has_card_audio_override if has_card_audio_override is not None else ("[anki:play:" in card_html)
     q_word = urllib.parse.quote(word.strip())
-    tts_cmd = f"sequoia:speak_sentence:{eff_lang}:{q_word}"
+    local_af = str(local_audio_file or "").strip()
+    tts_cmd = (
+        f"sequoia:play_media:{urllib.parse.quote(local_af)}"
+        if local_af
+        else f"sequoia:speak_sentence:{eff_lang}:{q_word}"
+    )
     lenient_accents = bool(cfg.get("lenient_accents", True))
 
     ahead_pill = f'<span class="sq-ahead-pill">{html.escape(ahead_badge)}</span>' if ahead_badge else ""
@@ -1282,7 +1314,7 @@ def inject_front_ui(
     )
     phon_str = " · ".join(phon_parts) or (
         html.escape(i18n.tr("wa_replay_tip"))
-        if has_card_audio
+        if (has_card_audio or bool(local_af))
         else html.escape(f"{lang_meta['name']} · {i18n.tr('wa_online_audio')}")
     )
 
@@ -1338,6 +1370,7 @@ def inject_front_ui(
             "mode": mode,
             "syllables": syllables,
             "hasCardAudio": has_card_audio,
+            "ttsCmd": tts_cmd,
             "lenientAccents": lenient_accents,
             "requireCorrection": bool(cfg.get("require_correction", True)),
             "autoFlipOnPass": bool(cfg.get("auto_flip_on_pass", True)),
@@ -1476,22 +1509,23 @@ def inject_front_ui(
     if (CFG.hasCardAudio) {{
       pycmd("sequoia:replay");
     }} else {{
-      pycmd("sequoia:speak_sentence:" + (CFG.lang || "en") + ":" + encodeURIComponent(CFG.word || ""));
+      pycmd(CFG.ttsCmd || ("sequoia:speak_sentence:" + (CFG.lang || "en") + ":" + encodeURIComponent(CFG.word || "")));
     }}
     input.focus();
   }};
 
   if (!CFG.hasCardAudio) {{
     setTimeout(() => {{
-      if (!isPassed) pycmd("sequoia:speak_sentence:" + (CFG.lang || "en") + ":" + encodeURIComponent(CFG.word || ""));
+      if (!isPassed) pycmd(CFG.ttsCmd || ("sequoia:speak_sentence:" + (CFG.lang || "en") + ":" + encodeURIComponent(CFG.word || "")));
     }}, 150);
   }}
 
   function stripToLetters(s) {{
+    const cleaned = (s || "").replace(/[\\u0300\\u0301]/g, "");
     try {{
-      return (s || "").replace(/[^\\p{{L}}]/gu, "");
+      return cleaned.replace(/[^\\p{{L}}]/gu, "");
     }} catch (err) {{
-      return (s || "").replace(/[^A-Za-zÀ-ÖØ-öø-ÿЀ-ӿ]/g, "");
+      return cleaned.replace(/[^A-Za-zÀ-ÖØ-öø-ÿЀ-ӿ]/g, "");
     }}
   }}
 
@@ -2135,6 +2169,8 @@ def inject_back_ui(
     example_en: str = "",
     ahead_badge: str = "",
     lang: str = "en",
+    local_audio_file: str = "",
+    has_card_audio_override: bool | None = None,
 ) -> str:
     """Render cohesive editorial Back card with colored syllable chips, natural TTS & highlights."""
     highlighted = highlight_word_in_back(card_html, word)
@@ -2154,7 +2190,9 @@ def inject_back_ui(
 
     show_syl = cfg.get("show_syllables_on_back", True)
     eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
-    needs_back_tts = bool(word and "[anki:play:" not in card_html)
+    has_back_card_audio = has_card_audio_override if has_card_audio_override is not None else ("[anki:play:" in card_html)
+    local_af_back = str(local_audio_file or "").strip()
+    needs_back_tts = bool((word or local_af_back) and not has_back_card_audio)
 
     bar = ""
     if show_syl or last_result or ahead_badge or needs_back_tts:
@@ -2178,7 +2216,12 @@ def inject_back_ui(
 
         badges: list[str] = []
         if needs_back_tts:
-            tts_word_btn = _make_speak_btn(word, "🔊", lang=eff_lang)
+            if local_af_back:
+                q_af = urllib.parse.quote(local_af_back)
+                btn_tip = html.escape(i18n.tr("wa_replay_tip"))
+                tts_word_btn = f'<button type="button" class="sq-tts-btn" title="{btn_tip}" onclick="pycmd(\'sequoia:play_media:{q_af}\')">🔊</button>'
+            else:
+                tts_word_btn = _make_speak_btn(word, "🔊", lang=eff_lang)
             if tts_word_btn:
                 badges.append(tts_word_btn)
         if ahead_badge:
@@ -2214,21 +2257,39 @@ def inject_phrase_card_ui(
     ahead_badge: str = "",
     mode: str = "off",
     lang: str = "en",
+    local_audio_file: str = "",
+    has_card_audio_override: bool | None = None,
 ) -> str:
-    """Unify phrase/sentence cards with Light/Dark theme, native TTS buttons, and blind-listening."""
+    """Unify phrase/sentence cards with Light/Dark theme, native audio/TTS buttons, and blind-listening."""
     out = card_html
     eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
+    has_card_audio = has_card_audio_override if has_card_audio_override is not None else ("[anki:play:" in card_html)
+    local_af = str(local_audio_file or "").strip()
+    q_en = urllib.parse.quote(english.strip()) if english else ""
+    play_cmd = (
+        f"sequoia:play_media:{urllib.parse.quote(local_af)}"
+        if local_af
+        else f"sequoia:speak_sentence:{eff_lang}:{q_en}"
+    )
     speak_lbl = i18n.tr("wa_tts_us") if eff_lang == "en" else i18n.tr("wa_tts_natural")
-    if english:
-        btn_en = _make_speak_btn(english, speak_lbl, lang=eff_lang)
+    btn_en_injected = False
+    if english or local_af:
+        if local_af:
+            btn_tip = html.escape(i18n.tr("wa_replay_tip"))
+            btn_en = f'<button type="button" class="sq-tts-btn" title="{btn_tip}" onclick="pycmd(\'{play_cmd}\')">{html.escape(speak_lbl)}</button>'
+        else:
+            btn_en = _make_speak_btn(english, speak_lbl, lang=eff_lang)
         if btn_en:
-            out = re.sub(
+            out_new, sub_n = re.subn(
                 r'(<div\s+class="en"[^>]*>.*?)(</div>)',
                 rf"\1 {btn_en}\2",
                 out,
                 count=1,
                 flags=re.I | re.S,
             )
+            if sub_n > 0:
+                out = out_new
+                btn_en_injected = True
     if is_answer and line_text:
         btn_line = _make_speak_btn(line_text, i18n.tr("wa_tts_natural"), lang=eff_lang)
         if btn_line:
@@ -2244,11 +2305,10 @@ def inject_phrase_card_ui(
         if ahead_badge
         else ""
     )
-    if mode == "listen" and not is_answer and english:
-        q_en = urllib.parse.quote(english)
-        tts_cmd = f"sequoia:speak_sentence:{eff_lang}:{q_en}"
-        replay_js = f"pycmd('{tts_cmd}')"
-        auto_play_line = f"setTimeout(function(){{ if(window.pycmd) pycmd('{tts_cmd}'); }}, 120);" if "[anki:play:" not in card_html else ""
+    if mode == "listen" and not is_answer and (english or local_af):
+        replay_js = "pycmd('sequoia:replay')" if has_card_audio else f"pycmd('{play_cmd}')"
+        auto_play_line = f"setTimeout(function(){{ if(window.pycmd) pycmd('{play_cmd}'); }}, 120);" if not has_card_audio else ""
+        key_cmd = "sequoia:replay" if has_card_audio else play_cmd
         key_js = (
             "<script>(function(){"
             "if(window._sqPhrKey){document.removeEventListener('keydown',window._sqPhrKey);}"
@@ -2259,7 +2319,7 @@ def inject_phrase_card_ui(
             "if(tag==='INPUT'||tag==='TEXTAREA')return;"
             "if(e.ctrlKey||e.altKey||e.metaKey)return;"
             "if(e.key==='r'||e.key==='R'){e.preventDefault();if(window.pycmd)pycmd('"
-            f"{tts_cmd}"
+            f"{key_cmd}"
             "');}"
             "};"
             "document.addEventListener('keydown',window._sqPhrKey);"
@@ -2282,4 +2342,30 @@ def inject_phrase_card_ui(
             f"{key_js}"
             '</div>'
         )
-    return f'{_SHARED_CARD_CSS}{_FRONT_CSS}{_BACK_CSS}<div class="sq-phrase-sheet">{ahead_html}{out}</div>'
+    # Third-party phrase cards lack <div class="en"> — guarantee a clean top audio chip + auto-play when card has no playable audio!
+    fallback_top_bar = ""
+    fallback_auto_js = ""
+    if not btn_en_injected and (english or local_af) and not has_card_audio:
+        btn_tip = html.escape(i18n.tr("wa_replay_tip") if local_af else i18n.tr("wa_online_audio"))
+        fallback_top_bar = (
+            '<div style="display:flex;justify-content:center;margin-bottom:10px;">'
+            f'<button id="sq-phr-audio" type="button" class="sq-audio-chip" title="{btn_tip}" onclick="pycmd(\'{play_cmd}\')">'
+            f'<span>🔊</span><span>{html.escape(speak_lbl)}</span>'
+            '</button></div>'
+        )
+    if not is_answer and not has_card_audio and (english or local_af):
+        fallback_auto_js = (
+            "<script>(function(){"
+            "if(window._sqPhrKey){document.removeEventListener('keydown',window._sqPhrKey);}"
+            f"var cmd='{play_cmd}';"
+            "window._sqPhrKey=function(e){"
+            "var tag=(e.target&&e.target.tagName)?e.target.tagName:'';"
+            "if(tag==='INPUT'||tag==='TEXTAREA')return;"
+            "if(e.ctrlKey||e.altKey||e.metaKey)return;"
+            "if(e.key==='r'||e.key==='R'){e.preventDefault();if(window.pycmd)pycmd(cmd);}"
+            "};"
+            "document.addEventListener('keydown',window._sqPhrKey);"
+            "setTimeout(function(){ if(window.pycmd) pycmd(cmd); }, 130);"
+            "})();</script>"
+        )
+    return f'{_SHARED_CARD_CSS}{_FRONT_CSS}{_BACK_CSS}<div class="sq-phrase-sheet">{ahead_html}{fallback_top_bar}{out}{fallback_auto_js}</div>'
