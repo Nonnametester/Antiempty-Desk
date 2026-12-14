@@ -23,6 +23,7 @@ Antiempty Desk（以下简称“本软件”）基于开源项目 Anki（GNU AGP
 1. 前往仓库页面 [https://github.com/Nonnametester/Antiempty-Desk](https://github.com/Nonnametester/Antiempty-Desk) 下载对应版本的安装包。
 2. 在 Windows 环境下完成安装或运行构建后的程序。注意：目前尚未测试Windows 11 26H2版本之前的运行兼容性。
 3. 如需从源码自行构建与运行修改版本，请参考仓库中的构建说明与依赖配置。
+4. 如果需要接收本软件更新，可通过在设置-系统与维护-更新源中配置自动更新链接实现：https://github.com/Nonnametester/Antiempty-Desk/releases/latest/download/version.json
 
 ---
 
