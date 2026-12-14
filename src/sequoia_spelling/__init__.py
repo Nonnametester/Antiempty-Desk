@@ -1,0 +1,4961 @@
+"""Syllable Spelling Trainer (音节拼写训练) add-on for Anki 26.11."""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import sys
+import threading
+import urllib.parse
+import weakref
+import webbrowser
+from typing import Any
+
+from aqt import dialogs, gui_hooks, mw
+from aqt.qt import (
+    QAction,
+    QActionGroup,
+    QApplication,
+    QCheckBox,
+    QColor,
+    QComboBox,
+    QCursor,
+    QDesktopServices,
+    QDialog,
+    QFont,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QIcon,
+    QKeySequence,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QPainter,
+    QProgressBar,
+    QPushButton,
+    QRadioButton,
+    QRectF,
+    QScrollArea,
+    QSize,
+    QSpinBox,
+    QStackedWidget,
+    QTabWidget,
+    QTextBrowser,
+    QTimer,
+    QUrl,
+    QVBoxLayout,
+    QWidget,
+    Qt,
+    qconnect,
+)
+
+if __package__:
+    from . import (
+        app_theme,
+        browser_ui,
+        data_store,
+        deck_registry,
+        free_practice,
+        heatmap,
+        i18n,
+        languages,
+        proficiency,
+        quick_add,
+        self_test,
+        syllabifier,
+        tts_player,
+        updater,
+        web_assets,
+    )
+else:
+    import app_theme
+    import browser_ui
+    import data_store
+    import deck_registry
+    import free_practice
+    import heatmap
+    import i18n
+    import languages
+    import proficiency
+    import quick_add
+    import self_test
+    import syllabifier
+    import tts_player
+    import updater
+    import web_assets
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "mode": "syllable",
+    "show_meaning_hint": True,
+    "require_correction": True,
+    "auto_flip_on_pass": True,
+    "sound_effects": True,
+    "auto_tag_mistakes": True,
+    "auto_clear_mastered_mistake": True,
+    "mistake_tag": "拼写易错",
+    "show_syllables_on_back": True,
+    "early_review_weight": 0.5,
+    "show_home_heatmap": True,
+    "lenient_accents": True,
+    "goal_name": "",
+    "cet4_exam_date": "",
+    "core_deck_id": 0,
+    "vocab_deck_id": 0,
+    "phrase_deck_id": 0,
+    "adv_deck_id": 0,
+    "hide_menubar": True,
+    "fold_back_details": True,
+    "direct_study_on_deck_click": True,
+    "block_official_updates": True,
+    "auto_check_updates": True,
+    "update_manifest_url": "",
+    "show_cloud_sync": True,
+    "auto_sync_on_startup": False,
+    "sync_server_url": "",
+    "ui_theme": "follow",
+    "ui_lang": "zh_CN",
+    "onboarding_done": True,
+}
+
+UI_INTERFACE_LANGS: tuple[tuple[str, str], ...] = i18n.UI_INTERFACE_LANGS
+
+_MODE_LABELS = {
+    "syllable": "音节拼写（推荐）",
+    "blind": "纯盲拼听写（进阶）",
+    "shadow": "看词音节跟打（入门）",
+    "listen": "纯盲听辨词（只听声音）",
+    "off": "关闭（极速听读）",
+}
+
+
+def _mode_opt_label(mode_key: str, lang: str | None = None) -> str:
+    return i18n.tr(f"mode_{mode_key}_opt", lang=lang)
+
+_DEFAULT_STATS_PATH = os.path.join(os.path.dirname(__file__), "stats.json")
+_STATS_PATH = _DEFAULT_STATS_PATH
+ANKIWEB_REGISTER_URL = "https://ankiweb.net/account/register"
+
+_ALL_MODES = ("syllable", "blind", "shadow", "listen", "off")
+_pending_update_info: dict[str, Any] | None = None
+_update_checked_this_session: bool = False
+_orig_on_prefs: Any = None
+_prefs_hooked: bool = False
+
+
+def _empty_daily_by_mode() -> dict[str, dict[str, Any]]:
+    return {m: {"total": 0, "first_try_pass": 0, "corrected": 0, "words": []} for m in _ALL_MODES}
+
+
+def _empty_all_by_mode() -> dict[str, dict[str, Any]]:
+    return {m: {"total": 0, "first_try_pass": 0, "corrected": 0, "words": []} for m in _ALL_MODES}
+
+
+_session_stats: dict[str, Any] = {
+    "date": datetime.date.today().isoformat(),
+    "total": 0,
+    "first_try_pass": 0,
+    "corrected": 0,
+    "mistakes": 0,
+    "today_by_mode": _empty_daily_by_mode(),
+    "by_mode": _empty_all_by_mode(),
+}
+_last_card_result: dict[int, str] = {}
+_pending_ahead_snapshot: dict[int, tuple[int, float]] = {}
+_picker_state: dict[str, Any] = {"deck_id": 0, "open": False}
+_mode_actions: dict[str, QAction] = {}
+_toggle_actions: dict[str, QAction] = {}
+_tools_menu: QMenu | None = None
+_menu_label_bindings: list[tuple[Any, str]] = []
+
+
+def _toast(msg: str, period: int = 2000, kind: str = "info") -> None:
+    app_theme.show_toast(msg, period=period, kind=kind, parent=mw)
+
+
+def _normalize_by_mode(raw: Any) -> dict[str, dict[str, Any]]:
+    out = _empty_all_by_mode()
+    if not isinstance(raw, dict):
+        return out
+    for m in _ALL_MODES:
+        src = raw.get(m)
+        if not isinstance(src, dict):
+            continue
+        words_raw = src.get("words")
+        words: list[str] = []
+        seen: set[str] = set()
+        if isinstance(words_raw, list):
+            for w in words_raw:
+                ws = str(w).strip().lower()
+                if ws and ws not in seen:
+                    seen.add(ws)
+                    words.append(ws)
+                    if len(words) >= 8000:
+                        break
+        out[m] = {
+            "total": int(src.get("total", 0)),
+            "first_try_pass": int(src.get("first_try_pass", 0)),
+            "corrected": int(src.get("corrected", 0)),
+            "words": words,
+        }
+    return out
+
+
+def _normalize_today_by_mode(raw: Any) -> dict[str, dict[str, Any]]:
+    out = _empty_daily_by_mode()
+    if not isinstance(raw, dict):
+        return out
+    for m in _ALL_MODES:
+        src = raw.get(m)
+        if not isinstance(src, dict):
+            continue
+        words_raw = src.get("words")
+        words: list[str] = []
+        seen: set[str] = set()
+        if isinstance(words_raw, list):
+            for w in words_raw:
+                ws = str(w).strip().lower()
+                if ws and ws not in seen:
+                    seen.add(ws)
+                    words.append(ws)
+                    if len(words) >= 8000:
+                        break
+        out[m] = {
+            "total": int(src.get("total", 0)),
+            "first_try_pass": int(src.get("first_try_pass", 0)),
+            "corrected": int(src.get("corrected", 0)),
+            "words": words,
+        }
+    return out
+
+
+def _active_stats_path() -> str:
+    return data_store.resolve_data_file("stats.json", _STATS_PATH, _DEFAULT_STATS_PATH, mw)
+
+
+def _load_stats() -> None:
+    today = datetime.date.today().isoformat()
+    by_mode = _empty_all_by_mode()
+    stats_path = _active_stats_path()
+    if os.path.exists(stats_path):
+        try:
+            with open(stats_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                by_mode = _normalize_by_mode(data.get("by_mode"))
+                if data.get("date") == today:
+                    for k in ("total", "first_try_pass", "corrected", "mistakes"):
+                        _session_stats[k] = int(data.get(k, 0))
+                    _session_stats["date"] = today
+                    _session_stats["today_by_mode"] = _normalize_today_by_mode(data.get("today_by_mode"))
+                    _session_stats["by_mode"] = by_mode
+                    return
+        except Exception:
+            pass
+    _session_stats.update(
+        {
+            "date": today,
+            "total": 0,
+            "first_try_pass": 0,
+            "corrected": 0,
+            "mistakes": 0,
+            "today_by_mode": _empty_daily_by_mode(),
+            "by_mode": by_mode,
+        }
+    )
+
+
+def _save_stats() -> None:
+    stats_path = _active_stats_path()
+    try:
+        os.makedirs(os.path.dirname(stats_path), exist_ok=True)
+        tmp_path = f"{stats_path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(_session_stats, fh, ensure_ascii=False)
+        os.replace(tmp_path, stats_path)
+    except Exception:
+        pass
+
+
+def _reset_stats_if_new_day() -> None:
+    today = datetime.date.today().isoformat()
+    if _session_stats["date"] != today:
+        by_mode = _normalize_by_mode(_session_stats.get("by_mode"))
+        _session_stats.update(
+            {
+                "date": today,
+                "total": 0,
+                "first_try_pass": 0,
+                "corrected": 0,
+                "mistakes": 0,
+                "today_by_mode": _empty_daily_by_mode(),
+                "by_mode": by_mode,
+            }
+        )
+        _save_stats()
+
+
+def _record_mode_progress(
+    mode: str,
+    word: str,
+    passed_first_try: bool,
+    is_corrected: bool = False,
+) -> None:
+    if mode not in _ALL_MODES:
+        return
+    _reset_stats_if_new_day()
+    norm_w = (word or "").strip().lower()
+    today_bm = _session_stats.setdefault("today_by_mode", _empty_daily_by_mode())
+    t_entry = today_bm.setdefault(mode, {"total": 0, "first_try_pass": 0, "corrected": 0, "words": []})
+    t_entry["total"] = int(t_entry.get("total", 0)) + 1
+    if passed_first_try:
+        t_entry["first_try_pass"] = int(t_entry.get("first_try_pass", 0)) + 1
+    elif is_corrected:
+        t_entry["corrected"] = int(t_entry.get("corrected", 0)) + 1
+    if norm_w:
+        t_words = t_entry.setdefault("words", [])
+        if norm_w not in t_words and len(t_words) < 8000:
+            t_words.append(norm_w)
+
+    all_bm = _session_stats.setdefault("by_mode", _empty_all_by_mode())
+    a_entry = all_bm.setdefault(mode, {"total": 0, "first_try_pass": 0, "corrected": 0, "words": []})
+    a_entry["total"] = int(a_entry.get("total", 0)) + 1
+    if passed_first_try:
+        a_entry["first_try_pass"] = int(a_entry.get("first_try_pass", 0)) + 1
+    elif is_corrected:
+        a_entry["corrected"] = int(a_entry.get("corrected", 0)) + 1
+
+    if norm_w:
+        words_list = a_entry.setdefault("words", [])
+        if norm_w not in words_list and len(words_list) < 8000:
+            words_list.append(norm_w)
+    _save_stats()
+
+
+def _get_mode_progress_summary() -> dict[str, dict[str, Any]]:
+    _reset_stats_if_new_day()
+    all_bm = _normalize_by_mode(_session_stats.get("by_mode"))
+    today_bm = _normalize_today_by_mode(_session_stats.get("today_by_mode"))
+    summary: dict[str, dict[str, Any]] = {}
+    for m in _ALL_MODES:
+        a = all_bm[m]
+        t = today_bm[m]
+        tot = int(a.get("total", 0))
+        acc = round(100 * int(a.get("first_try_pass", 0)) / tot) if tot > 0 else None
+        uniq = max(len(a.get("words") or []), 1 if tot > 0 else 0)
+        t_words = t.get("words") or []
+        t_tot = int(t.get("total", 0))
+        today_uniq = len(t_words) if t_words else min(uniq, t_tot)
+        summary[m] = {
+            "unique": uniq,
+            "total": tot,
+            "today": min(uniq, today_uniq),
+            "acc": acc,
+        }
+    return summary
+
+
+_load_stats()
+
+
+def get_cfg() -> dict[str, Any]:
+    cfg = dict(DEFAULT_CONFIG)
+    if mw is not None and getattr(mw, "addonManager", None) is not None:
+        user_cfg = mw.addonManager.getConfig(__name__)
+        if isinstance(user_cfg, dict):
+            cfg.update(user_cfg)
+    return cfg
+
+
+def save_cfg(cfg: dict[str, Any]) -> None:
+    if mw is not None and getattr(mw, "addonManager", None) is not None:
+        mw.addonManager.writeConfig(__name__, cfg)
+    _sync_menu_checks(cfg)
+
+
+def _sync_menu_checks(cfg: dict[str, Any]) -> None:
+    mode = cfg.get("mode", "syllable")
+    if mode in _mode_actions:
+        _mode_actions[mode].setChecked(True)
+    for key, act in _toggle_actions.items():
+        act.setChecked(bool(cfg.get(key, DEFAULT_CONFIG.get(key, False))))
+
+
+def _refresh_active_view() -> None:
+    if mw is None:
+        return
+    state = getattr(mw, "state", None)
+    if (
+        state == "review"
+        and getattr(mw, "reviewer", None) is not None
+        and getattr(mw.reviewer, "state", None) == "question"
+    ):
+        mw.reviewer._showQuestion()
+    elif state == "overview" and getattr(mw, "overview", None) is not None:
+        mw.overview.refresh()
+        try:
+            if getattr(mw.overview, "bottom", None) is not None and hasattr(mw.overview.bottom, "draw"):
+                mw.overview.bottom.draw()
+        except Exception:
+            pass
+    elif state == "deckBrowser" and getattr(mw, "deckBrowser", None) is not None:
+        mw.deckBrowser.refresh()
+        try:
+            if getattr(mw.deckBrowser, "bottom", None) is not None and hasattr(mw.deckBrowser.bottom, "draw"):
+                mw.deckBrowser.bottom.draw()
+        except Exception:
+            pass
+
+
+def _set_mode(mode: str, notify: bool = False, refresh: bool = True) -> None:
+    if mode not in _MODE_LABELS:
+        return
+    cfg = get_cfg()
+    cfg["mode"] = mode
+    save_cfg(cfg)
+    if notify:
+        meta = app_theme.get_mode_meta(mode)
+        name = meta.get("name", _mode_opt_label(mode))
+        desc = meta.get("desc", "")
+        msg = f"{i18n.tr('toast_mode_switched', name=name)} · {desc}" if desc else i18n.tr("toast_mode_switched", name=name)
+        _toast(msg, period=2200, kind="info")
+    if refresh:
+        _refresh_active_view()
+
+
+def _toggle_mode_hotkey() -> None:
+    cfg = get_cfg()
+    new_mode = "off" if cfg.get("mode", "syllable") != "off" else "syllable"
+    _set_mode(new_mode, notify=True)
+
+
+def _toggle_bool_setting(key: str) -> None:
+    cfg = get_cfg()
+    cfg[key] = not bool(cfg.get(key, DEFAULT_CONFIG.get(key, False)))
+    save_cfg(cfg)
+    if key in ("show_meaning_hint", "require_correction", "auto_flip_on_pass"):
+        _refresh_active_view()
+
+
+def _start_mistake_drill(tag: str) -> None:
+    if mw is None or getattr(mw, "col", None) is None:
+        return
+    did, cnt = free_practice.start_mistake_drill(mw.col, tag)
+    if cnt <= 0:
+        _toast(i18n.tr("err_empty_toast"), period=2200, kind="success")
+        return
+    mw.col.decks.select(did)
+    mw.moveToState("review")
+
+
+def _open_browser_mistakes(tag: str) -> None:
+    if mw is None:
+        return
+    browser = dialogs.open("Browser", mw)
+    if browser is not None and hasattr(browser, "search_for"):
+        browser.search_for(f"tag:{tag}")
+
+
+def _build_mistake_dialog(card_count: int, tag: str, parent: Any = None) -> tuple[QDialog, dict[str, str]]:
+    dlg = QDialog(parent or mw)
+    dlg.setWindowTitle(i18n.tr("err_title"))
+    dlg.setMinimumWidth(420)
+    if i18n.is_rtl():
+        dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    app_theme.apply_dialog_theme(dlg)
+
+    root = QVBoxLayout(dlg)
+    root.setContentsMargins(16, 16, 16, 14)
+    root.setSpacing(12)
+
+    head = QHBoxLayout()
+    title_lbl = QLabel(i18n.tr("err_title"), dlg)
+    title_lbl.setObjectName("sqDlgTitle")
+    badge = QLabel(i18n.tr("err_cnt_badge", n=int(card_count)), dlg)
+    badge.setObjectName("sqPillBadge")
+    head.addWidget(title_lbl)
+    head.addStretch(1)
+    head.addWidget(badge)
+    root.addLayout(head)
+
+    card = QFrame(dlg)
+    card.setObjectName("sqCard")
+    c_layout = QVBoxLayout(card)
+    c_layout.setContentsMargins(14, 12, 14, 12)
+    desc = QLabel(
+        i18n.tr("err_desc", n=int(card_count), tag=tag),
+        card,
+    )
+    desc.setWordWrap(True)
+    c_layout.addWidget(desc)
+    root.addWidget(card)
+
+    choice = {"action": ""}
+    btn_row = QHBoxLayout()
+    browse_btn = QPushButton(i18n.tr("err_btn_browse"), dlg)
+    browse_btn.setObjectName("sqGhostBtn")
+    cancel_btn = QPushButton(i18n.tr("common_cancel"), dlg)
+    cancel_btn.setObjectName("sqGhostBtn")
+    drill_btn = QPushButton(i18n.tr("err_btn_drill"), dlg)
+    drill_btn.setObjectName("sqPrimaryBtn")
+    drill_btn.setDefault(True)
+
+    qconnect(browse_btn.clicked, lambda: (choice.__setitem__("action", "browse"), dlg.accept()))
+    qconnect(cancel_btn.clicked, dlg.reject)
+    qconnect(drill_btn.clicked, lambda: (choice.__setitem__("action", "drill"), dlg.accept()))
+
+    btn_row.addWidget(browse_btn)
+    btn_row.addStretch(1)
+    btn_row.addWidget(cancel_btn)
+    btn_row.addWidget(drill_btn)
+    root.addLayout(btn_row)
+    return dlg, choice
+
+
+def _count_mistake_cards(col_override: Any = None) -> int:
+    col = col_override if col_override is not None else (getattr(mw, "col", None) if mw is not None else None)
+    if col is None:
+        return 0
+    tag = (get_cfg().get("mistake_tag") or "拼写易错").strip()
+    if not tag:
+        return 0
+    try:
+        return len(col.find_cards(f"tag:{tag}"))
+    except Exception:
+        return 0
+
+
+def _open_mistake_book_from_dialog(
+    dlg: QDialog,
+    accept_on_open: bool = True,
+    col_override: Any = None,
+) -> None:
+    if _count_mistake_cards(col_override) <= 0:
+        app_theme.show_toast(i18n.tr("err_empty_toast"), period=1800, kind="success", parent=dlg)
+        return
+    col = col_override if col_override is not None else (getattr(mw, "col", None) if mw is not None else None)
+    if col is None:
+        return
+    cfg = get_cfg()
+    tag = (cfg.get("mistake_tag") or "拼写易错").strip()
+    card_ids = col.find_cards(f"tag:{tag}") if tag else []
+    if not card_ids:
+        app_theme.show_toast(i18n.tr("err_empty_toast"), period=1800, kind="success", parent=dlg)
+        return
+    m_dlg, choice = _build_mistake_dialog(len(card_ids), tag, parent=dlg)
+    if not m_dlg.exec():
+        return
+    if choice["action"] == "browse":
+        _open_browser_mistakes(tag)
+    elif choice["action"] == "drill":
+        if accept_on_open:
+            dlg.accept()
+        else:
+            dlg.reject()
+        _start_mistake_drill(tag)
+
+
+def _open_mistake_book() -> None:
+    if mw is None or getattr(mw, "col", None) is None:
+        return
+    cfg = get_cfg()
+    tag = (cfg.get("mistake_tag") or "拼写易错").strip()
+    card_ids = mw.col.find_cards(f"tag:{tag}")
+    if not card_ids:
+        _toast(i18n.tr("err_empty_toast"), period=2200, kind="success")
+        return
+
+    dlg, choice = _build_mistake_dialog(len(card_ids), tag, parent=mw)
+    if dlg.exec():
+        if choice["action"] == "drill":
+            _start_mistake_drill(tag)
+        elif choice["action"] == "browse":
+            _open_browser_mistakes(tag)
+
+
+def _build_stats_dialog(parent: Any = None) -> QDialog:
+    _reset_stats_if_new_day()
+    total = _session_stats["total"]
+    first = _session_stats["first_try_pass"]
+    corr = _session_stats["corrected"]
+    mistakes = _session_stats["mistakes"]
+    acc = f"{round(100 * first / total)}%" if total > 0 else i18n.tr("ov_na")
+    cfg = get_cfg()
+    tag = (cfg.get("mistake_tag") or "拼写易错").strip()
+    mode_lbl = _mode_opt_label(cfg.get("mode", "syllable"))
+
+    dlg = QDialog(parent or mw)
+    dlg.setWindowTitle(i18n.tr("today_stats_win"))
+    dlg.setMinimumWidth(420)
+    if i18n.is_rtl():
+        dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    app_theme.apply_dialog_theme(dlg)
+
+    root = QVBoxLayout(dlg)
+    root.setContentsMargins(16, 16, 16, 14)
+    root.setSpacing(12)
+
+    title_lbl = QLabel(i18n.tr("today_stats_hdr"), dlg)
+    title_lbl.setObjectName("sqDlgTitle")
+    sub_lbl = QLabel(i18n.tr("today_stats_sub", date=_session_stats["date"], mode=mode_lbl), dlg)
+    sub_lbl.setObjectName("sqDlgSub")
+    root.addWidget(title_lbl)
+    root.addWidget(sub_lbl)
+
+    grid = QGridLayout()
+    grid.setSpacing(10)
+    tiles = [
+        (i18n.tr("today_stats_done"), i18n.tr("ov_val_words", n=total)),
+        (i18n.tr("today_stats_pass"), i18n.tr("ov_val_words", n=first)),
+        (i18n.tr("ov_kpi_acc"), acc),
+        (i18n.tr("today_stats_corr", tag=tag), f"{corr} / {mistakes}"),
+    ]
+    for idx, (lbl_txt, val_txt) in enumerate(tiles):
+        tile = QFrame(dlg)
+        tile.setObjectName("sqStatTile")
+        tl = QVBoxLayout(tile)
+        tl.setContentsMargins(14, 12, 14, 12)
+        tl.setSpacing(4)
+        v_lbl = QLabel(val_txt, tile)
+        v_lbl.setObjectName("sqStatVal")
+        k_lbl = QLabel(lbl_txt, tile)
+        k_lbl.setObjectName("sqStatLbl")
+        tl.addWidget(v_lbl)
+        tl.addWidget(k_lbl)
+        grid.addWidget(tile, idx // 2, idx % 2)
+    root.addLayout(grid)
+
+    m_cnt = _count_mistake_cards()
+    btn_row = QHBoxLayout()
+    mistake_btn = QPushButton(
+        i18n.tr("set_mistake_book_n", n=m_cnt) if m_cnt > 0 else i18n.tr("set_mistake_book"),
+        dlg,
+    )
+    mistake_btn.setObjectName("sqSoftBtn")
+    ok_btn = QPushButton(i18n.tr("today_stats_ok"), dlg)
+    ok_btn.setObjectName("sqPrimaryBtn")
+    ok_btn.setDefault(True)
+    qconnect(mistake_btn.clicked, lambda: _open_mistake_book_from_dialog(dlg, accept_on_open=True))
+    qconnect(ok_btn.clicked, dlg.accept)
+    btn_row.addWidget(mistake_btn)
+    btn_row.addStretch(1)
+    btn_row.addWidget(ok_btn)
+    root.addLayout(btn_row)
+    return dlg
+
+
+def _show_stats_dialog() -> None:
+    dlg = _build_stats_dialog(parent=mw)
+    dlg.exec()
+
+
+_overview_stats_dlg: QDialog | None = None
+_settings_dlg: QDialog | None = None
+_fsrs_helper_dlg: QDialog | None = None
+
+
+def _close_modeless_dialogs(*_args: Any) -> None:
+    """Safely close any open non-modal top-level tool dialogs (e.g., on profile unload)."""
+    global _overview_stats_dlg, _settings_dlg, _fsrs_helper_dlg
+    for attr_name in ("_fsrs_helper_dlg", "_settings_dlg", "_overview_stats_dlg"):
+        dlg_obj = globals().get(attr_name)
+        globals()[attr_name] = None
+        if dlg_obj is not None:
+            try:
+                dlg_obj.close()
+            except Exception:
+                pass
+
+
+def _on_sync_did_finish(*_args: Any, **_kwargs: Any) -> None:
+    """Refresh Settings sync status row when a sync completes while Settings is open."""
+    if _settings_dlg is None:
+        return
+    try:
+        sq = getattr(_settings_dlg, "_sq_settings", None)
+        if isinstance(sq, dict) and callable(sq.get("refresh_sync_row")):
+            sq["refresh_sync_row"]()
+    except Exception:
+        pass
+
+
+class _MiniBarChartWidget(QWidget):
+    """Lightweight Light/Dark-aware native rounded bar chart for overview Detailed Charts tab."""
+
+    def __init__(
+        self,
+        items: list[tuple[str, int]],
+        accent_hex: str,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._items = items
+        self._accent_hex = accent_hex
+        self.setMinimumHeight(136)
+
+    def paintEvent(self, event: Any) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        night = app_theme.is_night_mode()
+        track_col = QColor("#2e3035" if night else "#eef2f6")
+        base_col = QColor("#3a3d44" if night else "#e2e8f0")
+        txt_col = QColor("#9599a3" if night else "#64748b")
+        val_col = QColor("#eceef1" if night else "#334155")
+        bar_col = QColor(self._accent_hex)
+
+        w = float(self.width())
+        h = float(self.height())
+        n = max(1, len(self._items))
+        pad_x = 6.0
+        top_pad = 18.0
+        bot_pad = 22.0
+        usable_w = max(40.0, w - pad_x * 2.0)
+        usable_h = max(30.0, h - top_pad - bot_pad)
+        max_v = max([int(v) for _lbl, v in self._items] + [1])
+
+        painter.setPen(base_col)
+        base_y = top_pad + usable_h
+        painter.drawLine(int(pad_x), int(base_y), int(w - pad_x), int(base_y))
+
+        slot_w = usable_w / n
+        bar_w = max(8.0, min(26.0, slot_w * 0.56))
+        f_lbl = QFont(self.font())
+        f_lbl.setPixelSize(10)
+        f_val = QFont(self.font())
+        f_val.setPixelSize(10)
+        f_val.setBold(True)
+
+        for idx, (lbl, val) in enumerate(self._items):
+            cx = pad_x + (idx + 0.5) * slot_w
+            bx = cx - bar_w / 2.0
+            # Subtle background slot track
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(track_col)
+            painter.drawRoundedRect(QRectF(bx, top_pad, bar_w, usable_h - 1.0), 4.0, 4.0)
+
+            iv = max(0, int(val))
+            if iv > 0:
+                bh = max(6.0, (iv / max_v) * (usable_h - 4.0))
+                by = base_y - bh - 1.0
+                painter.setBrush(bar_col)
+                painter.drawRoundedRect(QRectF(bx, by, bar_w, bh), 4.0, 4.0)
+                painter.setPen(val_col)
+                painter.setFont(f_val)
+                painter.drawText(
+                    QRectF(cx - slot_w / 2.0, by - 16.0, slot_w, 14.0),
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
+                    str(iv),
+                )
+
+            if n <= 10 or idx % 2 == 0 or idx == n - 1:
+                painter.setPen(txt_col)
+                painter.setFont(f_lbl)
+                painter.drawText(
+                    QRectF(cx - slot_w / 2.0, base_y + 3.0, slot_w, 16.0),
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                    str(lbl),
+                )
+        painter.end()
+
+
+def _inject_stats_web_css(web: Any) -> None:
+    """Inject Antiempty Desk Light/Dark styles directly into Anki's SvelteKit graphs WebView."""
+    if web is None or not hasattr(web, "eval"):
+        return
+    css_json = json.dumps(app_theme.get_stats_web_raw_css())
+    js = (
+        "(function(){"
+        "var id='sequoia-stats-web-css';"
+        "var el=document.getElementById(id);"
+        "if(!el){el=document.createElement('style');el.id=id;}"
+        f"el.textContent={css_json};"
+        "if(document.head){document.head.appendChild(el);}"
+        "})();"
+    )
+    try:
+        web.eval(js)
+    except Exception:
+        pass
+
+
+def _on_stats_dialog_will_show(st_win: Any) -> None:
+    """Apply cohesive Light/Dark Qt frame, background, and SvelteKit CSS to Anki's stats window."""
+    if st_win is None:
+        return
+    try:
+        night = app_theme.is_night_mode()
+        app_theme.apply_dialog_theme(st_win)
+        if hasattr(st_win, "setWindowTitle"):
+            st_win.setWindowTitle(i18n.tr("stats_native_btn"))
+        bg_hex = "#1c1d1f" if night else "#f3f5f9"
+        qbg = QColor(bg_hex)
+        form = getattr(st_win, "form", None)
+        web = getattr(form, "web", None) if form is not None else getattr(st_win, "web", None)
+        if web is not None:
+            if hasattr(web, "setStyleSheet"):
+                web.setStyleSheet(f"background-color: {bg_hex}; border: none;")
+            if hasattr(web, "page") and web.page() is not None and hasattr(web.page(), "setBackgroundColor"):
+                web.page().setBackgroundColor(qbg)
+            if not getattr(web, "_sq_stats_css_hooked", False) and hasattr(web, "loadFinished"):
+                web._sq_stats_css_hooked = True  # type: ignore[attr-defined]
+                web.loadFinished.connect(lambda _ok=True, w=web: _inject_stats_web_css(w))
+            _inject_stats_web_css(web)
+            QTimer.singleShot(250, lambda w=web: _inject_stats_web_css(w))
+            QTimer.singleShot(700, lambda w=web: _inject_stats_web_css(w))
+    except Exception:
+        pass
+
+
+def _open_raw_stats_window() -> None:
+    """Open Anki's advanced stats window independently without closing the learning dashboard."""
+    if mw is None or not hasattr(mw, "onStats"):
+        return
+    mw.onStats()
+    try:
+        for key in ("NewDeckStats", "DeckStats"):
+            entry = dialogs._dialogs.get(key)
+            if entry and len(entry) > 1 and entry[1] is not None:
+                st_win = entry[1]
+                _on_stats_dialog_will_show(st_win)
+                st_win.raise_()
+                st_win.activateWindow()
+                break
+    except Exception:
+        pass
+
+
+def _build_overview_stats_dialog(parent: Any = None, col_override: Any = None) -> QDialog:
+    """Build cohesive collection-wide learning dashboard with Overview + Detailed Charts tabs."""
+    _reset_stats_if_new_day()
+    cfg = get_cfg()
+    goal_name, exam_date_str = deck_registry.get_goal_meta(cfg)
+    col = col_override if col_override is not None else (getattr(mw, "col", None) if mw is not None else None)
+    hstats = heatmap.compute_study_stats(col, exam_date_str, cfg=cfg)
+    charts_data = heatmap.compute_detailed_charts_data(col, cfg=cfg)
+    total_sp = int(_session_stats["total"])
+    first_sp = int(_session_stats["first_try_pass"])
+    acc_txt = f"{round(100 * first_sp / total_sp)}%" if total_sp > 0 else i18n.tr("ov_na")
+    mode_lbl = _mode_opt_label(cfg.get("mode", "syllable"))
+    mode_summary = _get_mode_progress_summary()
+
+    dlg = QDialog(parent or mw)
+    dlg.setWindowTitle(i18n.tr("stats_title"))
+    dlg.setMinimumSize(560, 560)
+    dlg.resize(620, 660)
+    if i18n.is_rtl():
+        dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    app_theme.apply_dialog_theme(dlg)
+
+    root = QVBoxLayout(dlg)
+    root.setContentsMargins(16, 15, 16, 14)
+    root.setSpacing(10)
+
+    head = QHBoxLayout()
+    title_lbl = QLabel(i18n.tr("stats_title"), dlg)
+    title_lbl.setObjectName("sqDlgTitle")
+    badge_txt = (
+        i18n.tr("ov_badge_exam", goal=(goal_name or i18n.tr("heat_goal_default")), d=int(hstats.get("cet4_days_left", 0)))
+        if hstats.get("has_exam_date")
+        else (goal_name or i18n.tr("heat_goal_default"))
+    )
+    cet_badge = QLabel(badge_txt, dlg)
+    cet_badge.setObjectName("sqPillBadge")
+    head.addWidget(title_lbl)
+    head.addStretch(1)
+    head.addWidget(cet_badge)
+    root.addLayout(head)
+
+    sub_lbl = QLabel(
+        i18n.tr(
+            "ov_sub_line",
+            days=int(hstats.get("total_active_days", 0)),
+            words=int(hstats.get("total_unique_words", 0)),
+            revs=int(hstats.get("total_reviews", 0)),
+            hrs=hstats.get("total_hours", 0.0),
+            mode=mode_lbl,
+        ),
+        dlg,
+    )
+    sub_lbl.setObjectName("sqDlgSub")
+    root.addWidget(sub_lbl)
+
+    tabs = QTabWidget(dlg)
+    tabs.setObjectName("sqFlatTabs")
+    if tabs.tabBar() is not None:
+        tabs.tabBar().setDrawBase(False)
+
+    # ==========================================================
+    # Tab 1: 学习总览
+    # ==========================================================
+    tab1_scroll = QScrollArea(dlg)
+    tab1_scroll.setWidgetResizable(True)
+    tab1_scroll.setFrameShape(QFrame.Shape.NoFrame)
+    tab1_inner = QWidget(tab1_scroll)
+    t1_lay = QVBoxLayout(tab1_inner)
+    t1_lay.setContentsMargins(2, 10, 2, 4)
+    t1_lay.setSpacing(10)
+
+    kpi_row = QHBoxLayout()
+    kpi_row.setSpacing(8)
+    kpis = [
+        (i18n.tr("ov_kpi_today"), i18n.tr("ov_val_words", n=int(hstats.get("today_words", 0)))),
+        (i18n.tr("ov_kpi_time"), i18n.tr("ov_val_min", m=hstats.get("today_minutes", 0.0))),
+        (i18n.tr("ov_kpi_streak"), i18n.tr("ov_val_days", d=int(hstats.get("streak", 0)))),
+        (i18n.tr("ov_kpi_acc"), acc_txt),
+    ]
+    for lbl_txt, val_txt in kpis:
+        tile = QFrame(tab1_inner)
+        tile.setObjectName("sqStatTile")
+        tl = QVBoxLayout(tile)
+        tl.setContentsMargins(12, 10, 12, 10)
+        tl.setSpacing(3)
+        v_lbl = QLabel(val_txt, tile)
+        v_lbl.setObjectName("sqStatVal")
+        k_lbl = QLabel(lbl_txt, tile)
+        k_lbl.setObjectName("sqStatLbl")
+        tl.addWidget(v_lbl)
+        tl.addWidget(k_lbl)
+        kpi_row.addWidget(tile, 1)
+    t1_lay.addLayout(kpi_row)
+
+    _ov_tag = (cfg.get("mistake_tag") or "拼写易错").strip() or "拼写易错"
+    _ov_nudge = self_test.compute_checkup_nudge(col, _ov_tag, cfg=cfg) if col is not None else None
+    lp = proficiency.compute_learner_profile(col, hstats=hstats, checkup_nudge=_ov_nudge)
+    if int(lp.get("studied_words", 0)) > 0:
+        prof_card = QFrame(tab1_inner)
+        prof_card.setObjectName("sqCard")
+        pf_lay = QVBoxLayout(prof_card)
+        pf_lay.setContentsMargins(14, 11, 14, 11)
+        pf_lay.setSpacing(7)
+        pf_head = QHBoxLayout()
+        pf_title = QLabel(i18n.tr("ov_3d_title"), prof_card)
+        pf_title.setObjectName("sqSecTitle")
+        pf_sub = QLabel(i18n.tr("ov_3d_cover", n=int(lp["studied_words"])), prof_card)
+        pf_sub.setObjectName("sqDlgSub")
+        pf_head.addWidget(pf_title)
+        pf_head.addStretch(1)
+        pf_head.addWidget(pf_sub)
+        pf_lay.addLayout(pf_head)
+
+        pf_grid = QGridLayout()
+        pf_grid.setHorizontalSpacing(12)
+        pf_grid.setVerticalSpacing(6)
+        dim_specs = (
+            (i18n.tr("prof_comp"), int(lp.get("composite_pct", 0))),
+            (i18n.tr("prof_read"), int(lp.get("reading_pct", 0))),
+            (i18n.tr("prof_spell"), int(lp.get("spelling_pct", 0))),
+            (i18n.tr("prof_listen"), int(lp.get("listening_pct", 0))),
+        )
+        for d_idx, (d_lbl, d_val) in enumerate(dim_specs):
+            cell_w = QVBoxLayout()
+            cell_w.setSpacing(3)
+            r_top = QHBoxLayout()
+            dl = QLabel(d_lbl, prof_card)
+            dv = QLabel(f"{d_val}%", prof_card)
+            dv.setObjectName("sqSecTitle")
+            r_top.addWidget(dl)
+            r_top.addStretch(1)
+            r_top.addWidget(dv)
+            pb = QProgressBar(prof_card)
+            pb.setRange(0, 100)
+            pb.setValue(d_val)
+            pb.setTextVisible(False)
+            pb.setMaximumHeight(6)
+            cell_w.addLayout(r_top)
+            cell_w.addWidget(pb)
+            pf_grid.addLayout(cell_w, d_idx // 2, d_idx % 2)
+        pf_lay.addLayout(pf_grid)
+
+        weak_list = list(lp.get("weak_words") or [])[:4]
+        if weak_list:
+            weak_str = "  ·  ".join(
+                f"{w['word']} ({i18n.tr('ov_3d_obs_fmt', r=w['reading'], s=w['spelling'], l=w['listening'])})"
+                for w in weak_list
+            )
+            wk_lbl = QLabel(f"{i18n.tr('ov_3d_weak')}{weak_str}", prof_card)
+            wk_lbl.setObjectName("sqDlgSub")
+            wk_lbl.setWordWrap(True)
+            pf_lay.addWidget(wk_lbl)
+
+        summary_txt = str(lp.get("summary") or "").strip()
+        if summary_txt:
+            sum_lbl = QLabel(summary_txt, prof_card)
+            sum_lbl.setObjectName("sqDlgSub")
+            sum_lbl.setWordWrap(True)
+            pf_lay.addWidget(sum_lbl)
+
+        adv = lp.get("advice") or {}
+        if adv.get("needed") and adv.get("text"):
+            adv_lbl = QLabel(f"{i18n.tr('ov_3d_advice')}{adv['text']}", prof_card)
+            adv_lbl.setWordWrap(True)
+            adv_lbl.setStyleSheet("font-size: 12px; font-weight: 600;")
+            pf_lay.addWidget(adv_lbl)
+        t1_lay.addWidget(prof_card)
+
+    mode_card = QFrame(tab1_inner)
+    mode_card.setObjectName("sqCard")
+    mc_lay = QVBoxLayout(mode_card)
+    mc_lay.setContentsMargins(14, 11, 14, 11)
+    mc_lay.setSpacing(7)
+    mc_title = QLabel(i18n.tr("ov_mode_title"), mode_card)
+    mc_title.setObjectName("sqSecTitle")
+    mc_lay.addWidget(mc_title)
+
+    mode_grid = QGridLayout()
+    mode_grid.setHorizontalSpacing(10)
+    mode_grid.setVerticalSpacing(6)
+    for idx, m in enumerate(_ALL_MODES):
+        ms = mode_summary.get(m, {})
+        meta = app_theme.get_mode_meta(m)
+        m_name = meta.get("name", m)
+        uniq = int(ms.get("unique", 0))
+        today_m = int(ms.get("today", 0))
+        acc_m = ms.get("acc")
+        if acc_m is not None:
+            acc_lbl = i18n.tr("ov_mode_fam") if m in ("listen", "off") else i18n.tr("ov_mode_first")
+            detail_txt = i18n.tr("ov_mode_row_acc", u=uniq, t=today_m, lbl=acc_lbl, acc=acc_m)
+        else:
+            detail_txt = i18n.tr("ov_mode_row", u=uniq, t=today_m)
+        row_lbl = QLabel(
+            f"<b>{m_name}</b>: {detail_txt}",
+            mode_card,
+        )
+        mode_grid.addWidget(row_lbl, idx // 2, idx % 2)
+    mc_lay.addLayout(mode_grid)
+    t1_lay.addWidget(mode_card)
+
+    prog_card = QFrame(tab1_inner)
+    prog_card.setObjectName("sqCard")
+    pc_layout = QVBoxLayout(prog_card)
+    pc_layout.setContentsMargins(14, 12, 14, 12)
+    pc_layout.setSpacing(9)
+    pc_title = QLabel(i18n.tr("ov_decks_title"), prog_card)
+    pc_title.setObjectName("sqSecTitle")
+    pc_layout.addWidget(pc_title)
+
+    decks = free_practice.list_practice_decks(col) if col is not None else []
+    if not decks:
+        empty_lbl = QLabel(i18n.tr("ov_decks_empty"), prog_card)
+        empty_lbl.setObjectName("sqDlgSub")
+        pc_layout.addWidget(empty_lbl)
+    else:
+        for d in decks:
+            studied, total, _ = free_practice.get_deck_progress(col, int(d["id"]))
+            pct = round(100 * studied / max(1, total)) if total > 0 else 0
+            row_w = QVBoxLayout()
+            row_w.setSpacing(4)
+            txt_row = QHBoxLayout()
+            name_lbl = QLabel(free_practice.short_deck_label(d["name"]), prog_card)
+            cnt_lbl = QLabel(i18n.tr("ov_deck_stat", s=studied, t=total, p=pct), prog_card)
+            cnt_lbl.setObjectName("sqDlgSub")
+            txt_row.addWidget(name_lbl)
+            txt_row.addStretch(1)
+            txt_row.addWidget(cnt_lbl)
+            pbar = QProgressBar(prog_card)
+            pbar.setRange(0, max(1, total))
+            pbar.setValue(studied)
+            pbar.setTextVisible(False)
+            row_w.addLayout(txt_row)
+            row_w.addWidget(pbar)
+            pc_layout.addLayout(row_w)
+    t1_lay.addWidget(prog_card)
+    t1_lay.addStretch(1)
+    tab1_scroll.setWidget(tab1_inner)
+    tabs.addTab(tab1_scroll, i18n.tr("stats_tab_ov"))
+
+    # ==========================================================
+    # Tab 2: 详细图表 (主题统一的原生矢量图表，无需跳转割裂窗口)
+    # ==========================================================
+    tab2_scroll = QScrollArea(dlg)
+    tab2_scroll.setWidgetResizable(True)
+    tab2_scroll.setFrameShape(QFrame.Shape.NoFrame)
+    tab2_inner = QWidget(tab2_scroll)
+    t2_lay = QVBoxLayout(tab2_inner)
+    t2_lay.setContentsMargins(2, 10, 2, 4)
+    t2_lay.setSpacing(10)
+
+    night = app_theme.is_night_mode()
+    c_accent = "#f0a33b" if night else "#2563eb"
+    c_green = "#6ea586" if night else "#16a34a"
+
+    # Chart 1: 14-day review forecast
+    fc_card = QFrame(tab2_inner)
+    fc_card.setObjectName("sqCard")
+    fc_lay = QVBoxLayout(fc_card)
+    fc_lay.setContentsMargins(14, 11, 14, 11)
+    fc_lay.setSpacing(6)
+    fc_head = QHBoxLayout()
+    fc_title = QLabel(i18n.tr("ov_fc14_title"), fc_card)
+    fc_title.setObjectName("sqSecTitle")
+    fc_meta = QLabel(
+        i18n.tr("ov_fc14_sub", tot=int(charts_data["forecast_total_14"]), avg=charts_data["forecast_avg_14"]),
+        fc_card,
+    )
+    fc_meta.setObjectName("sqDlgSub")
+    fc_head.addWidget(fc_title)
+    fc_head.addStretch(1)
+    fc_head.addWidget(fc_meta)
+    fc_lay.addLayout(fc_head)
+    fc_items = [(x["label"], int(x["count"])) for x in charts_data["forecast_14"]]
+    fc_lay.addWidget(_MiniBarChartWidget(fc_items, c_accent, fc_card))
+    t2_lay.addWidget(fc_card)
+
+    # Chart 2: Recent 14-day learning trend
+    tr_card = QFrame(tab2_inner)
+    tr_card.setObjectName("sqCard")
+    tr_lay = QVBoxLayout(tr_card)
+    tr_lay.setContentsMargins(14, 11, 14, 11)
+    tr_lay.setSpacing(6)
+    tr_head = QHBoxLayout()
+    tr_title = QLabel(i18n.tr("ov_tr14_title"), tr_card)
+    tr_title.setObjectName("sqSecTitle")
+    tr_meta = QLabel(
+        i18n.tr("ov_tr14_sub", act=int(charts_data["recent_active_days"]), tot=int(charts_data["recent_total_words"])),
+        tr_card,
+    )
+    tr_meta.setObjectName("sqDlgSub")
+    tr_head.addWidget(tr_title)
+    tr_head.addStretch(1)
+    tr_head.addWidget(tr_meta)
+    tr_lay.addLayout(tr_head)
+    tr_items = [(x["label"], int(x["words"])) for x in charts_data["recent_14"]]
+    tr_lay.addWidget(_MiniBarChartWidget(tr_items, c_green, tr_card))
+    t2_lay.addWidget(tr_card)
+
+    # Card 3: Maturity distribution
+    mat = charts_data["maturity"]
+    mat_total = max(1, int(mat.get("total", 0)))
+    mat_card = QFrame(tab2_inner)
+    mat_card.setObjectName("sqCard")
+    mat_lay = QVBoxLayout(mat_card)
+    mat_lay.setContentsMargins(14, 11, 14, 11)
+    mat_lay.setSpacing(7)
+    mat_head = QHBoxLayout()
+    mat_title = QLabel(i18n.tr("ov_stage_title"), mat_card)
+    mat_title.setObjectName("sqSecTitle")
+    mat_tot_lbl = QLabel(i18n.tr("ov_stage_sub", tot=int(mat.get("total", 0))), mat_card)
+    mat_tot_lbl.setObjectName("sqDlgSub")
+    mat_head.addWidget(mat_title)
+    mat_head.addStretch(1)
+    mat_head.addWidget(mat_tot_lbl)
+    mat_lay.addLayout(mat_head)
+
+    mat_grid = QGridLayout()
+    mat_grid.setHorizontalSpacing(14)
+    mat_grid.setVerticalSpacing(6)
+    for m_i, (m_lbl, m_key) in enumerate(
+        (
+            (i18n.tr("ov_stage_new"), "new"),
+            (i18n.tr("ov_stage_learn"), "learn"),
+            (i18n.tr("ov_stage_young"), "young"),
+            (i18n.tr("ov_stage_mature"), "mature"),
+        )
+    ):
+        cnt_m = int(mat.get(m_key, 0))
+        pct_m = round(100 * cnt_m / mat_total) if int(mat.get("total", 0)) > 0 else 0
+        cell = QVBoxLayout()
+        cell.setSpacing(3)
+        r_m = QHBoxLayout()
+        ml = QLabel(m_lbl, mat_card)
+        mv = QLabel(f"{cnt_m} ({pct_m}%)", mat_card)
+        mv.setObjectName("sqDlgSub")
+        r_m.addWidget(ml)
+        r_m.addStretch(1)
+        r_m.addWidget(mv)
+        mpb = QProgressBar(mat_card)
+        mpb.setRange(0, 100)
+        mpb.setValue(pct_m)
+        mpb.setTextVisible(False)
+        mpb.setMaximumHeight(6)
+        cell.addLayout(r_m)
+        cell.addWidget(mpb)
+        mat_grid.addLayout(cell, m_i // 2, m_i % 2)
+    mat_lay.addLayout(mat_grid)
+    t2_lay.addWidget(mat_card)
+
+    # Card 4: Recent Quiz / Exam history
+    qz_card = QFrame(tab2_inner)
+    qz_card.setObjectName("sqCard")
+    qz_lay = QVBoxLayout(qz_card)
+    qz_lay.setContentsMargins(14, 11, 14, 11)
+    qz_lay.setSpacing(5)
+    qz_title = QLabel(i18n.tr("ov_hist_title"), qz_card)
+    qz_title.setObjectName("sqSecTitle")
+    qz_lay.addWidget(qz_title)
+    hist_recs = list(reversed(self_test.load_quiz_history()))[:5]
+    if not hist_recs:
+        q_empty = QLabel(i18n.tr("ov_hist_empty"), qz_card)
+        q_empty.setObjectName("sqDlgSub")
+        q_empty.setWordWrap(True)
+        qz_lay.addWidget(q_empty)
+    else:
+        for rec in hist_recs:
+            kind_txt = i18n.tr("home_exam") if rec.get("is_exam") else self_test.get_mode_label(str(rec.get("mode", "")))
+            row_h = QHBoxLayout()
+            l_txt = QLabel(f"{rec.get('date', '')} · {kind_txt}", qz_card)
+            if rec.get("est_vocab"):
+                r_str = i18n.tr(
+                    "ov_hist_row_vocab",
+                    v=int(rec.get("est_vocab", 0)),
+                    c=int(rec.get("correct", 0)),
+                    t=int(rec.get("total", 0)),
+                )
+            else:
+                r_str = i18n.tr(
+                    "ov_hist_row_score",
+                    s=int(rec.get("score", 0)),
+                    g=rec.get("grade", ""),
+                    c=int(rec.get("correct", 0)),
+                    t=int(rec.get("total", 0)),
+                )
+            r_txt = QLabel(r_str, qz_card)
+            r_txt.setObjectName("sqSecTitle")
+            row_h.addWidget(l_txt)
+            row_h.addStretch(1)
+            row_h.addWidget(r_txt)
+            qz_lay.addLayout(row_h)
+    t2_lay.addWidget(qz_card)
+    t2_lay.addStretch(1)
+    tab2_scroll.setWidget(tab2_inner)
+    tabs.addTab(tab2_scroll, i18n.tr("stats_tab_charts"))
+
+    root.addWidget(tabs, 1)
+
+    m_cnt = _count_mistake_cards(col)
+    btn_row = QHBoxLayout()
+    native_btn = QPushButton(i18n.tr("stats_native_btn"), dlg)
+    native_btn.setObjectName("sqGhostBtn")
+    native_btn.setToolTip(i18n.tr("ov_native_tip"))
+    mistake_btn = QPushButton(i18n.tr("set_mistake_book_n", n=m_cnt) if m_cnt > 0 else i18n.tr("set_mistake_book"), dlg)
+    mistake_btn.setObjectName("sqSoftBtn")
+    close_btn = QPushButton(i18n.tr("common_close"), dlg)
+    close_btn.setObjectName("sqPrimaryBtn")
+    close_btn.setDefault(True)
+
+    qconnect(native_btn.clicked, _open_raw_stats_window)
+    qconnect(mistake_btn.clicked, lambda: _open_mistake_book_from_dialog(dlg, accept_on_open=True, col_override=col))
+    qconnect(close_btn.clicked, dlg.accept)
+
+    btn_row.addWidget(native_btn)
+    btn_row.addWidget(mistake_btn)
+    btn_row.addStretch(1)
+    btn_row.addWidget(close_btn)
+    root.addLayout(btn_row)
+    dlg._sq_overview = {  # type: ignore[attr-defined]
+        "tabs": tabs,
+        "mistake_btn": mistake_btn,
+        "native_btn": native_btn,
+        "close_btn": close_btn,
+    }
+    return dlg
+
+
+def _show_overview_stats_dialog() -> None:
+    global _overview_stats_dlg
+    if _overview_stats_dlg is not None:
+        try:
+            _overview_stats_dlg.close()
+        except Exception:
+            pass
+        _overview_stats_dlg = None
+    dlg = _build_overview_stats_dialog(parent=mw)
+    _overview_stats_dlg = dlg
+    dlg.setModal(False)
+    dlg.show()
+    dlg.raise_()
+    dlg.activateWindow()
+
+
+def _get_fsrs_helper_module() -> Any:
+    """Return the loaded FSRS Helper add-on module (759844606) if available."""
+    return sys.modules.get("759844606")
+
+
+def _build_fsrs_helper_dialog(parent: Any = None) -> QDialog:
+    """Build a unified Light/Dark dialog consolidating FSRS Helper tools."""
+    fsrs_mod = _get_fsrs_helper_module()
+    cfg_obj = getattr(fsrs_mod, "config", None) if fsrs_mod is not None else None
+    days_count = int(getattr(cfg_obj, "days_to_reschedule", 7) or 7) if cfg_obj is not None else 7
+
+    dlg = QDialog(parent or mw)
+    dlg.setWindowTitle(i18n.tr("tool_fsrs"))
+    dlg.setMinimumWidth(480)
+    if i18n.is_rtl():
+        dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    app_theme.apply_dialog_theme(dlg)
+
+    root = QVBoxLayout(dlg)
+    root.setContentsMargins(18, 16, 18, 14)
+    root.setSpacing(10)
+
+    title_lbl = QLabel(i18n.tr("tool_fsrs"), dlg)
+    title_lbl.setObjectName("sqDlgTitle")
+    sub_lbl = QLabel(i18n.tr("fsrs_sub"), dlg)
+    sub_lbl.setObjectName("sqDlgSub")
+    sub_lbl.setWordWrap(True)
+    root.addWidget(title_lbl)
+    root.addWidget(sub_lbl)
+
+    action_btns: dict[str, QPushButton] = {}
+
+    def _run_fsrs_action(attr_name: str, label: str) -> None:
+        mod = _get_fsrs_helper_module()
+        fn = getattr(mod, attr_name, None) if mod is not None else None
+        if not callable(fn):
+            _toast(i18n.tr("fsrs_missing", name=label), period=2400, kind="info")
+            return
+        try:
+            fn(None)
+        except Exception as exc:
+            _toast(i18n.tr("fsrs_op_fail", err=exc), period=2600, kind="error")
+
+    sched_card = QFrame(dlg)
+    sched_card.setObjectName("sqCard")
+    sc_lay = QVBoxLayout(sched_card)
+    sc_lay.setContentsMargins(14, 12, 14, 12)
+    sc_lay.setSpacing(8)
+    sc_title = QLabel(i18n.tr("fsrs_sec_batch"), sched_card)
+    sc_title.setObjectName("sqSecTitle")
+    sc_lay.addWidget(sc_title)
+
+    sched_grid = QGridLayout()
+    sched_grid.setHorizontalSpacing(8)
+    sched_grid.setVerticalSpacing(6)
+    sched_specs = [
+        (i18n.tr("fsrs_btn_resched_all"), "reschedule"),
+        (i18n.tr("fsrs_btn_resched_rec", d=days_count), "reschedule_recent"),
+        (i18n.tr("fsrs_btn_free_days"), "schedule_break"),
+        (i18n.tr("fsrs_btn_postpone"), "postpone"),
+        (i18n.tr("fsrs_btn_advance"), "advance"),
+        (i18n.tr("fsrs_btn_flatten"), "flatten"),
+        (i18n.tr("fsrs_btn_disperse"), "disperse_siblings"),
+        (i18n.tr("fsrs_btn_easy_days"), "easy_days"),
+    ]
+    for idx, (lbl, attr_name) in enumerate(sched_specs):
+        btn = QPushButton(lbl, sched_card)
+        btn.setObjectName("sqGhostBtn")
+        btn.setEnabled(callable(getattr(fsrs_mod, attr_name, None)) if fsrs_mod is not None else False)
+        qconnect(btn.clicked, lambda _=False, a=attr_name, t=lbl: _run_fsrs_action(a, t))
+        sched_grid.addWidget(btn, idx // 2, idx % 2)
+        action_btns[lbl] = btn
+    sc_lay.addLayout(sched_grid)
+    root.addWidget(sched_card)
+
+    fix_card = QFrame(dlg)
+    fix_card.setObjectName("sqCard")
+    fx_lay = QVBoxLayout(fix_card)
+    fx_lay.setContentsMargins(14, 12, 14, 12)
+    fx_lay.setSpacing(8)
+    fx_title = QLabel(i18n.tr("fsrs_sec_fix"), fix_card)
+    fx_title.setObjectName("sqSecTitle")
+    fx_lay.addWidget(fx_title)
+
+    fix_grid = QGridLayout()
+    fix_grid.setHorizontalSpacing(8)
+    fix_grid.setVerticalSpacing(6)
+    fix_specs = [
+        (i18n.tr("fsrs_btn_fix_hard"), "remedy_hard_misuse"),
+        (i18n.tr("fsrs_btn_undo_hard"), "undo_remedy"),
+        (i18n.tr("fsrs_btn_del_red"), "clear_manual_rescheduling"),
+        (i18n.tr("fsrs_btn_clear_custom"), "clear_custom_data"),
+    ]
+    for idx, (lbl, attr_name) in enumerate(fix_specs):
+        btn = QPushButton(lbl, fix_card)
+        btn.setObjectName("sqGhostBtn")
+        btn.setEnabled(callable(getattr(fsrs_mod, attr_name, None)) if fsrs_mod is not None else False)
+        qconnect(btn.clicked, lambda _=False, a=attr_name, t=lbl: _run_fsrs_action(a, t))
+        fix_grid.addWidget(btn, idx // 2, idx % 2)
+        action_btns[lbl] = btn
+    fx_lay.addLayout(fix_grid)
+    root.addWidget(fix_card)
+
+    opt_card = QFrame(dlg)
+    opt_card.setObjectName("sqCard")
+    op_lay = QVBoxLayout(opt_card)
+    op_lay.setContentsMargins(14, 12, 14, 12)
+    op_lay.setSpacing(6)
+    op_title = QLabel(i18n.tr("fsrs_sec_auto"), opt_card)
+    op_title.setObjectName("sqSecTitle")
+    op_lay.addWidget(op_title)
+
+    cbs: dict[str, QCheckBox] = {}
+    opt_specs = [
+        ("auto_reschedule_after_sync", i18n.tr("fsrs_chk_sync")),
+        ("auto_disperse_when_review", i18n.tr("fsrs_chk_disperse")),
+        ("show_true_retention", i18n.tr("fsrs_chk_true_ret")),
+        ("display_memory_state", i18n.tr("fsrs_chk_dsr")),
+    ]
+    for cfg_key, lbl in opt_specs:
+        cb = QCheckBox(lbl, opt_card)
+        cb.setEnabled(cfg_obj is not None)
+        if cfg_obj is not None:
+            cb.setChecked(bool(getattr(cfg_obj, cfg_key, False)))
+
+            def _on_opt_toggled(checked: bool, key: str = cfg_key) -> None:
+                mod = _get_fsrs_helper_module()
+                c_obj = getattr(mod, "config", None) if mod is not None else None
+                if c_obj is None:
+                    return
+                try:
+                    setattr(c_obj, key, bool(checked))
+                    adj = getattr(mod, "adjust_menu", None)
+                    if callable(adj):
+                        adj()
+                except Exception:
+                    pass
+
+            qconnect(cb.toggled, _on_opt_toggled)
+        op_lay.addWidget(cb)
+        cbs[cfg_key] = cb
+    root.addWidget(opt_card)
+
+    btn_row = QHBoxLayout()
+    btn_row.addStretch(1)
+    close_btn = QPushButton(i18n.tr("common_close"), dlg)
+    close_btn.setObjectName("sqPrimaryBtn")
+    close_btn.setDefault(True)
+    qconnect(close_btn.clicked, dlg.accept)
+    btn_row.addWidget(close_btn)
+    root.addLayout(btn_row)
+
+    dlg._sq_fsrs_helper = {  # type: ignore[attr-defined]
+        "action_btns": action_btns,
+        "cbs": cbs,
+        "close_btn": close_btn,
+    }
+    return dlg
+
+
+def _open_fsrs_helper_dialog(parent: Any = None) -> None:
+    global _fsrs_helper_dlg
+    if _get_fsrs_helper_module() is None:
+        _toast(i18n.tr("fsrs_addon_missing"), period=2400, kind="info")
+        return
+    if _fsrs_helper_dlg is not None:
+        try:
+            if _fsrs_helper_dlg.isVisible():
+                _fsrs_helper_dlg.raise_()
+                _fsrs_helper_dlg.activateWindow()
+                return
+            _fsrs_helper_dlg.close()
+        except Exception:
+            pass
+        _fsrs_helper_dlg = None
+    dlg = _build_fsrs_helper_dialog(parent=parent or mw)
+    _fsrs_helper_dlg = dlg
+    qconnect(dlg.finished, lambda _r=0: globals().__setitem__("_fsrs_helper_dlg", None))
+    dlg.setModal(False)
+    dlg.show()
+    dlg.raise_()
+    dlg.activateWindow()
+
+
+def _build_settings_dialog(parent: Any = None) -> tuple[QDialog, dict[str, QRadioButton], dict[str, QCheckBox]]:
+    cfg = get_cfg()
+    col = getattr(mw, "col", None) if mw is not None else None
+    dlg = QDialog(parent or mw)
+    dlg.setWindowTitle(i18n.tr("set_win_title"))
+    dlg.setMinimumWidth(600)
+    dlg.setMinimumHeight(540)
+    if i18n.is_rtl():
+        dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    app_theme.apply_dialog_theme(dlg)
+
+    root = QVBoxLayout(dlg)
+    root.setContentsMargins(16, 16, 16, 14)
+    root.setSpacing(12)
+
+    title_lbl = QLabel(i18n.tr("set_title"), dlg)
+    title_lbl.setObjectName("sqDlgTitle")
+    root.addWidget(title_lbl)
+
+    tabs = QTabWidget(dlg)
+
+    # ---- Tab 1: Training Mode & Preferences ----
+    tab_train = QWidget(dlg)
+    t1_lay = QVBoxLayout(tab_train)
+    t1_lay.setContentsMargins(4, 10, 4, 4)
+    t1_lay.setSpacing(10)
+
+    mode_card = QFrame(tab_train)
+    mode_card.setObjectName("sqCard")
+    mc_layout = QVBoxLayout(mode_card)
+    mc_layout.setContentsMargins(14, 12, 14, 12)
+    mc_layout.setSpacing(8)
+    mc_title = QLabel(i18n.tr("set_mode_sec"), mode_card)
+    mc_title.setObjectName("sqSecTitle")
+    mc_layout.addWidget(mc_title)
+
+    mode_grid = QGridLayout()
+    mode_grid.setHorizontalSpacing(16)
+    mode_grid.setVerticalSpacing(6)
+    radios: dict[str, QRadioButton] = {}
+    mode_keys = ("syllable", "blind", "shadow", "listen", "off")
+    for idx, key in enumerate(mode_keys):
+        rb = QRadioButton(_mode_opt_label(key), mode_card)
+        rb.setChecked(cfg.get("mode", "syllable") == key)
+        mode_grid.addWidget(rb, idx // 2, idx % 2)
+        radios[key] = rb
+    mc_layout.addLayout(mode_grid)
+    t1_lay.addWidget(mode_card)
+
+    opt_card = QFrame(tab_train)
+    opt_card.setObjectName("sqCard")
+    oc_layout = QVBoxLayout(opt_card)
+    oc_layout.setContentsMargins(14, 12, 14, 12)
+    oc_layout.setSpacing(6)
+    oc_title = QLabel(i18n.tr("set_pref_sec"), opt_card)
+    oc_title.setObjectName("sqSecTitle")
+    oc_layout.addWidget(oc_title)
+
+    opt_grid = QGridLayout()
+    opt_grid.setHorizontalSpacing(14)
+    opt_grid.setVerticalSpacing(6)
+    checks: dict[str, QCheckBox] = {}
+    opt_items = [
+        ("show_meaning_hint", i18n.tr("set_opt_meaning")),
+        ("require_correction", i18n.tr("set_opt_correct")),
+        ("auto_flip_on_pass", i18n.tr("set_opt_flip")),
+        ("sound_effects", i18n.tr("set_opt_sound")),
+        ("auto_tag_mistakes", i18n.tr("set_opt_tag_err")),
+        ("auto_clear_mastered_mistake", i18n.tr("set_opt_clear_err")),
+        ("show_syllables_on_back", i18n.tr("set_opt_syl_back")),
+        ("fold_back_details", i18n.tr("set_opt_fold_back")),
+        ("lenient_accents", i18n.tr("set_opt_accents")),
+        ("show_home_heatmap", i18n.tr("set_opt_heatmap")),
+    ]
+    for idx, (key, label) in enumerate(opt_items):
+        cb = QCheckBox(label, opt_card)
+        cb.setChecked(bool(cfg.get(key, DEFAULT_CONFIG.get(key, False))))
+        opt_grid.addWidget(cb, idx // 2, idx % 2)
+        checks[key] = cb
+    oc_layout.addLayout(opt_grid)
+    t1_lay.addWidget(opt_card)
+
+    weight_card = QFrame(tab_train)
+    weight_card.setObjectName("sqCard")
+    wc_layout = QVBoxLayout(weight_card)
+    wc_layout.setContentsMargins(14, 12, 14, 12)
+    wc_layout.setSpacing(8)
+    wc_title = QLabel(i18n.tr("set_weight_sec"), weight_card)
+    wc_title.setObjectName("sqSecTitle")
+    wc_layout.addWidget(wc_title)
+
+    weight_row = QHBoxLayout()
+    weight_row.addWidget(QLabel(i18n.tr("set_weight_lbl"), weight_card))
+    weight_combo = QComboBox(weight_card)
+    cur_w = float(cfg.get("early_review_weight", 0.5))
+    w_idx = 1
+    for idx, (wv, wlbl) in enumerate(free_practice.get_early_weight_choices()):
+        weight_combo.addItem(wlbl, wv)
+        if abs(wv - cur_w) < 0.05:
+            w_idx = idx
+    weight_combo.setCurrentIndex(w_idx)
+    weight_row.addWidget(weight_combo, 1)
+    wc_layout.addLayout(weight_row)
+    t1_lay.addWidget(weight_card)
+    t1_lay.addStretch(1)
+    tabs.addTab(tab_train, i18n.tr("set_tab_train"))
+
+    # ---- Tab 2: Learning Goal & Rename-Safe Deck Bindings ----
+    tab_goal = QWidget(dlg)
+    t2_lay = QVBoxLayout(tab_goal)
+    t2_lay.setContentsMargins(4, 10, 4, 4)
+    t2_lay.setSpacing(10)
+
+    goal_card = QFrame(tab_goal)
+    goal_card.setObjectName("sqCard")
+    gc_lay = QVBoxLayout(goal_card)
+    gc_lay.setContentsMargins(14, 12, 14, 12)
+    gc_lay.setSpacing(8)
+    gc_title = QLabel(i18n.tr("set_goal_sec"), goal_card)
+    gc_title.setObjectName("sqSecTitle")
+    gc_lay.addWidget(gc_title)
+
+    g_form = QFormLayout()
+    g_form.setVerticalSpacing(8)
+    g_name, g_date = deck_registry.get_goal_meta(cfg)
+    goal_name_edit = QLineEdit(g_name, goal_card)
+    goal_name_edit.setPlaceholderText(i18n.tr("set_goal_ph"))
+    exam_date_edit = QLineEdit(g_date, goal_card)
+    exam_date_edit.setPlaceholderText(i18n.tr("set_date_ph"))
+    g_form.addRow(i18n.tr("set_goal_name"), goal_name_edit)
+    g_form.addRow(i18n.tr("set_goal_date"), exam_date_edit)
+    gc_lay.addLayout(g_form)
+    t2_lay.addWidget(goal_card)
+
+    bind_card = QFrame(tab_goal)
+    bind_card.setObjectName("sqCard")
+    bc_lay = QVBoxLayout(bind_card)
+    bc_lay.setContentsMargins(14, 12, 14, 12)
+    bc_lay.setSpacing(8)
+    bc_title = QLabel(i18n.tr("set_bind_sec"), bind_card)
+    bc_title.setObjectName("sqSecTitle")
+    bc_lay.addWidget(bc_title)
+
+    roles = deck_registry.resolve_roles(col, cfg) if col is not None else {"all_decks": []}
+    all_decks = list(roles.get("all_decks") or [])
+    b_form = QFormLayout()
+    b_form.setVerticalSpacing(8)
+    role_specs = (
+        ("core_deck_id", i18n.tr("set_role_core"), "core_short"),
+        ("vocab_deck_id", i18n.tr("set_role_vocab"), "vocab_short"),
+        ("phrase_deck_id", i18n.tr("set_role_phrase"), "phrase_short"),
+        ("adv_deck_id", i18n.tr("set_role_adv"), "adv_short"),
+    )
+    role_combos: dict[str, QComboBox] = {}
+    for cfg_k, lbl_txt, auto_k in role_specs:
+        cb = QComboBox(bind_card)
+        auto_hint = str(roles.get(auto_k) or "")
+        cb.addItem(
+            i18n.tr("set_auto_detect", name=auto_hint) if auto_hint else i18n.tr("set_auto_detect_none"),
+            0,
+        )
+        saved_did = int(cfg.get(cfg_k) or 0)
+        sel_idx = 0
+        for d in all_decks:
+            d_id = int(d["id"])
+            cb.addItem(f"{d['short_name']}  ({int(d['count'])})", d_id)
+            if saved_did and d_id == saved_did:
+                sel_idx = cb.count() - 1
+        cb.setCurrentIndex(sel_idx)
+        b_form.addRow(lbl_txt, cb)
+        role_combos[cfg_k] = cb
+    bc_lay.addLayout(b_form)
+    t2_lay.addWidget(bind_card)
+    t2_lay.addStretch(1)
+    tabs.addTab(tab_goal, i18n.tr("set_tab_goal"))
+
+    # ---- Tab 3: System, Updates, Sync Interface, Maintenance & AGPLv3 About ----
+    tab_sys_scroll = QScrollArea(dlg)
+    tab_sys_scroll.setWidgetResizable(True)
+    tab_sys_scroll.setFrameShape(QFrame.Shape.NoFrame)
+    tab_sys = QWidget(tab_sys_scroll)
+    t3_lay = QVBoxLayout(tab_sys)
+    t3_lay.setContentsMargins(4, 10, 6, 6)
+    t3_lay.setSpacing(10)
+
+    # 3.1 Appearance & OTA Updates
+    ota_card = QFrame(tab_sys)
+    ota_card.setObjectName("sqCard")
+    ota_lay = QVBoxLayout(ota_card)
+    ota_lay.setContentsMargins(14, 12, 14, 12)
+    ota_lay.setSpacing(8)
+    ota_title = QLabel(i18n.tr("set_ota_sec"), ota_card)
+    ota_title.setObjectName("sqSecTitle")
+    ota_lay.addWidget(ota_title)
+
+    theme_row = QHBoxLayout()
+    theme_row.addWidget(QLabel(i18n.tr("set_theme_lbl"), ota_card))
+    theme_combo = QComboBox(ota_card)
+    theme_combo.addItem(i18n.tr("set_theme_follow"), "follow")
+    theme_combo.addItem(i18n.tr("set_theme_light"), "light")
+    theme_combo.addItem(i18n.tr("set_theme_dark"), "dark")
+    cur_theme_key = str(cfg.get("ui_theme") or "follow").strip().lower()
+    if cur_theme_key not in ("follow", "light", "dark"):
+        cur_theme_key = "follow"
+    t_idx = theme_combo.findData(cur_theme_key)
+    theme_combo.setCurrentIndex(max(0, t_idx))
+    theme_row.addWidget(theme_combo, 1)
+    ota_lay.addLayout(theme_row)
+
+    lang_row = QHBoxLayout()
+    lang_row.addWidget(QLabel(i18n.tr("set_lang_lbl"), ota_card))
+    lang_combo = QComboBox(ota_card)
+    for l_code, l_label in UI_INTERFACE_LANGS:
+        lang_combo.addItem(l_label, l_code)
+    cur_ui_lang = _get_current_interface_lang()
+    l_idx = lang_combo.findData(cur_ui_lang)
+    lang_combo.setCurrentIndex(max(0, l_idx))
+    lang_row.addWidget(lang_combo, 1)
+    ota_lay.addLayout(lang_row)
+
+    u_form = QFormLayout()
+    update_url_edit = QLineEdit(str(cfg.get("update_manifest_url") or ""), ota_card)
+    update_url_edit.setPlaceholderText(i18n.tr("set_upd_url_ph"))
+
+    local_ver = updater.get_local_version()
+    ver_row = QHBoxLayout()
+    local_ver_lbl = QLabel(i18n.tr("set_cur_ver", v=local_ver), ota_card)
+    open_upd_btn = QPushButton(i18n.tr("set_btn_upd"), ota_card)
+    open_upd_btn.setObjectName("sqSoftBtn")
+    qconnect(open_upd_btn.clicked, lambda: _open_update_dialog(dlg, override_url=update_url_edit.text().strip()))
+    ver_row.addWidget(local_ver_lbl)
+    ver_row.addStretch(1)
+    ver_row.addWidget(open_upd_btn)
+    ota_lay.addLayout(ver_row)
+
+    auto_update_cb = QCheckBox(i18n.tr("set_auto_chk_upd"), ota_card)
+    auto_update_cb.setChecked(bool(cfg.get("auto_check_updates", True)))
+    ota_lay.addWidget(auto_update_cb)
+
+    u_form.addRow(i18n.tr("set_upd_url_lbl"), update_url_edit)
+    ota_lay.addLayout(u_form)
+    t3_lay.addWidget(ota_card)
+
+    # 3.2 Local-First Policy & Cloud Sync Interface (Option A)
+    pol_card = QFrame(tab_sys)
+    pol_card.setObjectName("sqCard")
+    pol_lay = QVBoxLayout(pol_card)
+    pol_lay.setContentsMargins(14, 12, 14, 12)
+    pol_lay.setSpacing(6)
+    pol_title = QLabel(i18n.tr("set_pol_sec"), pol_card)
+    pol_title.setObjectName("sqSecTitle")
+    pol_lay.addWidget(pol_title)
+
+    block_official_cb = QCheckBox(i18n.tr("set_block_off"), pol_card)
+    block_official_cb.setChecked(bool(cfg.get("block_official_updates", True)))
+    pol_lay.addWidget(block_official_cb)
+
+    show_cloud_sync_cb = QCheckBox(i18n.tr("set_show_sync"), pol_card)
+    show_cloud_sync_cb.setChecked(bool(cfg.get("show_cloud_sync", True)))
+    pol_lay.addWidget(show_cloud_sync_cb)
+
+    auto_sync_cb = QCheckBox(i18n.tr("set_auto_sync"), pol_card)
+    auto_sync_cb.setChecked(bool(cfg.get("auto_sync_on_startup", False)))
+    pol_lay.addWidget(auto_sync_cb)
+
+    cur_sync_url = str(cfg.get("sync_server_url") or "")
+    try:
+        pm_obj = getattr(mw, "pm", None) if mw is not None else None
+        if pm_obj is not None and hasattr(pm_obj, "custom_sync_url"):
+            pm_url = str(pm_obj.custom_sync_url() or "").strip()
+            if pm_url:
+                cur_sync_url = pm_url
+    except Exception:
+        pass
+    sync_form = QFormLayout()
+    sync_url_edit = QLineEdit(cur_sync_url, pol_card)
+    sync_url_edit.setPlaceholderText(i18n.tr("set_sync_url_ph"))
+    sync_form.addRow(i18n.tr("set_sync_url_lbl"), sync_url_edit)
+    pol_lay.addLayout(sync_form)
+
+    sync_act_row = QHBoxLayout()
+    sync_act_row.setSpacing(8)
+    sync_status_lbl = QLabel("", pol_card)
+    sync_status_lbl.setObjectName("sqDlgSub")
+    sync_action_btn = QPushButton(i18n.tr("set_sync_do_login"), pol_card)
+    sync_action_btn.setObjectName("sqSoftBtn")
+    sync_register_btn = QPushButton(i18n.tr("set_sync_do_reg"), pol_card)
+    sync_register_btn.setObjectName("sqGhostBtn")
+    sync_logout_btn = QPushButton(i18n.tr("set_sync_do_logout"), pol_card)
+    sync_logout_btn.setObjectName("sqGhostBtn")
+    sync_act_row.addWidget(sync_status_lbl, 1)
+    sync_act_row.addWidget(sync_action_btn)
+    sync_act_row.addWidget(sync_register_btn)
+    sync_act_row.addWidget(sync_logout_btn)
+    pol_lay.addLayout(sync_act_row)
+
+    def _refresh_sync_account_row() -> None:
+        logged_in, uname = _get_sync_account_status()
+        if logged_in:
+            sync_status_lbl.setText(
+                i18n.tr("set_sync_logged_in", uname=uname) if uname else i18n.tr("set_sync_logged_in_noname")
+            )
+            sync_action_btn.setText(i18n.tr("set_sync_do_sync"))
+        else:
+            sync_status_lbl.setText(i18n.tr("set_sync_logged_out"))
+            sync_action_btn.setText(i18n.tr("set_sync_do_login"))
+        sync_register_btn.setVisible(not logged_in)
+        sync_register_btn.setEnabled(not logged_in)
+        sync_logout_btn.setVisible(logged_in)
+        sync_logout_btn.setEnabled(logged_in)
+
+    _refresh_sync_account_row()
+    t3_lay.addWidget(pol_card)
+
+    # 3.3 Import/Backup & Maintenance Tools
+    tools_card = QFrame(tab_sys)
+    tools_card.setObjectName("sqCard")
+    tl_lay = QVBoxLayout(tools_card)
+    tl_lay.setContentsMargins(14, 12, 14, 12)
+    tl_lay.setSpacing(8)
+    tl_title = QLabel(i18n.tr("set_tools_sec"), tools_card)
+    tl_title.setObjectName("sqSecTitle")
+    tl_lay.addWidget(tl_title)
+
+    def _run_tool_keep_open(fn_callable: Any) -> None:
+        try:
+            fn_callable()
+        except Exception:
+            pass
+
+    def _switch_profile_and_close() -> None:
+        _close_modeless_dialogs()
+        if mw and hasattr(mw, "unloadProfileAndShowProfileManager"):
+            try:
+                mw.unloadProfileAndShowProfileManager()
+            except Exception:
+                pass
+
+    def _open_reopen_onboarding() -> None:
+        prev_lang_before = _get_current_interface_lang()
+        wiz = _build_onboarding_wizard(parent=dlg, reopen_mode=True)
+        if wiz.exec():
+            new_cfg_onb = get_cfg()
+            new_lang_after = _get_current_interface_lang()
+            try:
+                _sync_all_main_ui()
+                tb_obj = getattr(mw, "toolbar", None)
+                if tb_obj is not None and hasattr(tb_obj, "draw"):
+                    tb_obj.draw()
+                _refresh_active_view()
+            except Exception:
+                pass
+            if new_lang_after != prev_lang_before:
+                dlg.close()
+                QTimer.singleShot(30, _open_settings_dialog)
+                return
+            try:
+                t_i = theme_combo.findData(str(new_cfg_onb.get("ui_theme") or "follow"))
+                if t_i >= 0:
+                    theme_combo.setCurrentIndex(t_i)
+                l_i = lang_combo.findData(new_lang_after)
+                if l_i >= 0:
+                    lang_combo.setCurrentIndex(l_i)
+                goal_name_edit.setText(str(new_cfg_onb.get("goal_name") or ""))
+                exam_date_edit.setText(str(new_cfg_onb.get("cet4_exam_date") or ""))
+                m_k = str(new_cfg_onb.get("mode") or "syllable")
+                if m_k in radios:
+                    radios[m_k].setChecked(True)
+                app_theme.apply_dialog_theme(dlg)
+            except RuntimeError:
+                pass
+
+    tools_grid = QGridLayout()
+    tools_grid.setHorizontalSpacing(8)
+    tools_grid.setVerticalSpacing(6)
+    tool_specs = [
+        (i18n.tr("tool_import"), lambda: _run_tool_keep_open(lambda: mw.onImport() if mw and hasattr(mw, "onImport") else None)),
+        (i18n.tr("tool_export"), lambda: _run_tool_keep_open(lambda: mw.onExport() if mw and hasattr(mw, "onExport") else None)),
+        (i18n.tr("tool_backup_now"), _create_local_backup_now),
+        (i18n.tr("tool_open_data"), _open_data_folder),
+        (i18n.tr("tool_fsrs"), lambda: _open_fsrs_helper_dialog(dlg)),
+        (i18n.tr("tool_check_db"), lambda: _run_tool_keep_open(lambda: mw.onCheckDB() if mw and hasattr(mw, "onCheckDB") else None)),
+        (i18n.tr("tool_check_media"), lambda: _run_tool_keep_open(lambda: mw.on_check_media_db() if mw and hasattr(mw, "on_check_media_db") else None)),
+        (i18n.tr("tool_note_types"), lambda: _run_tool_keep_open(lambda: mw.onNoteTypes() if mw and hasattr(mw, "onNoteTypes") else None)),
+        (i18n.tr("tool_switch_profile"), _switch_profile_and_close),
+        (i18n.tr("tool_engine_prefs"), lambda: _run_tool_keep_open(_open_native_engine_prefs)),
+        (i18n.tr("tool_onboarding"), _open_reopen_onboarding),
+    ]
+    tool_btns: dict[str, QPushButton] = {}
+    for idx, (lbl, handler) in enumerate(tool_specs):
+        tb = QPushButton(lbl, tools_card)
+        tb.setObjectName("sqGhostBtn")
+        qconnect(tb.clicked, handler)
+        tools_grid.addWidget(tb, idx // 4, idx % 4)
+        tool_btns[lbl] = tb
+    tl_lay.addLayout(tools_grid)
+
+    show_menubar_cb = QCheckBox(i18n.tr("set_show_menubar"), tools_card)
+    show_menubar_cb.setChecked(not bool(cfg.get("hide_menubar", True)))
+    tl_lay.addWidget(show_menubar_cb)
+    t3_lay.addWidget(tools_card)
+
+    # 3.4 Data Directory & AGPLv3 Attribution
+    about_card = QFrame(tab_sys)
+    about_card.setObjectName("sqCard")
+    ab_lay = QVBoxLayout(about_card)
+    ab_lay.setContentsMargins(14, 10, 14, 10)
+    ab_lay.setSpacing(4)
+    data_dir_path = data_store.get_data_dir(mw)
+    data_dir_lbl = QLabel(i18n.tr("set_data_dir_lbl", path=data_dir_path), about_card)
+    data_dir_lbl.setObjectName("sqDlgSub")
+    data_dir_lbl.setWordWrap(True)
+    ab_lay.addWidget(data_dir_lbl)
+    agpl_lbl = QLabel(i18n.tr("set_agpl_lbl"), about_card)
+    agpl_lbl.setObjectName("sqDlgSub")
+    agpl_lbl.setWordWrap(True)
+    ab_lay.addWidget(agpl_lbl)
+    t3_lay.addWidget(about_card)
+    t3_lay.addStretch(1)
+
+    tab_sys_scroll.setWidget(tab_sys)
+    tabs.addTab(tab_sys_scroll, i18n.tr("set_tab_sys"))
+
+    root.addWidget(tabs, 1)
+
+    m_cnt = _count_mistake_cards(col)
+    btn_row = QHBoxLayout()
+    mistake_btn = QPushButton(
+        i18n.tr("set_mistake_book_n", n=m_cnt) if m_cnt > 0 else i18n.tr("set_mistake_book"),
+        dlg,
+    )
+    mistake_btn.setObjectName("sqSoftBtn")
+    qconnect(mistake_btn.clicked, lambda: _open_mistake_book_from_dialog(dlg, accept_on_open=False, col_override=col))
+    cancel_btn = QPushButton(i18n.tr("common_cancel"), dlg)
+    cancel_btn.setObjectName("sqGhostBtn")
+    qconnect(cancel_btn.clicked, dlg.reject)
+    save_btn = QPushButton(i18n.tr("common_save"), dlg)
+    save_btn.setObjectName("sqPrimaryBtn")
+    save_btn.setDefault(True)
+    btn_row.addWidget(mistake_btn)
+    btn_row.addStretch(1)
+    btn_row.addWidget(cancel_btn)
+    btn_row.addWidget(save_btn)
+    root.addLayout(btn_row)
+
+    def _on_sync_action() -> None:
+        _sync_custom_sync_server(sync_url_edit.text().strip())
+        logged_in, _uname = _get_sync_account_status()
+        if logged_in:
+            if mw is not None and hasattr(mw, "onSync"):
+                _run_tool_keep_open(mw.onSync)
+                _refresh_sync_account_row()
+        else:
+            login_dlg = _build_sync_login_dialog(parent=dlg, on_logged_in=_refresh_sync_account_row)
+            login_dlg.exec()
+
+    def _on_logout_clicked() -> None:
+        if _logout_sync_account():
+            _refresh_sync_account_row()
+            app_theme.show_toast(i18n.tr("sync_logout_toast"), period=2200, kind="info", parent=dlg)
+
+    qconnect(sync_action_btn.clicked, _on_sync_action)
+    qconnect(sync_register_btn.clicked, _open_anki_register_page)
+    qconnect(sync_logout_btn.clicked, _on_logout_clicked)
+
+    def _on_save() -> None:
+        raw_date = exam_date_edit.text().strip()
+        if raw_date:
+            try:
+                datetime.date.fromisoformat(raw_date)
+            except Exception:
+                tabs.setCurrentIndex(1)
+                exam_date_edit.setFocus()
+                app_theme.show_toast(i18n.tr("set_date_err"), period=2400, kind="warn", parent=dlg)
+                return
+        new_cfg = get_cfg()
+        for k, rb in radios.items():
+            if rb.isChecked():
+                new_cfg["mode"] = k
+                break
+        for k, cb in checks.items():
+            new_cfg[k] = cb.isChecked()
+        new_cfg["early_review_weight"] = float(weight_combo.currentData() or 0.5)
+        new_cfg["goal_name"] = goal_name_edit.text().strip()
+        new_cfg["cet4_exam_date"] = raw_date
+        for cfg_k, rcb in role_combos.items():
+            new_cfg[cfg_k] = int(rcb.currentData() or 0)
+        new_cfg["auto_check_updates"] = auto_update_cb.isChecked()
+        new_cfg["update_manifest_url"] = update_url_edit.text().strip()
+        new_cfg["block_official_updates"] = block_official_cb.isChecked()
+        new_cfg["show_cloud_sync"] = show_cloud_sync_cb.isChecked()
+        new_cfg["auto_sync_on_startup"] = auto_sync_cb.isChecked()
+        new_cfg["sync_server_url"] = sync_url_edit.text().strip()
+        new_cfg["hide_menubar"] = not show_menubar_cb.isChecked()
+        new_cfg["ui_theme"] = str(theme_combo.currentData() or "follow")
+        prev_ui_lang = _get_current_interface_lang()
+        new_cfg["ui_lang"] = str(lang_combo.currentData() or "zh_CN")
+        save_cfg(new_cfg)
+        updater.sync_official_update_policy(mw, bool(new_cfg["block_official_updates"]))
+        _sync_custom_sync_server(new_cfg["sync_server_url"])
+        _sync_auto_sync_policy(bool(new_cfg["auto_sync_on_startup"]))
+        _apply_theme_choice(new_cfg["ui_theme"])
+        if new_cfg["ui_lang"] != prev_ui_lang:
+            _apply_interface_lang(new_cfg["ui_lang"], notify_if_changed=True)
+        dlg.accept()
+        _apply_main_chrome()
+        try:
+            tb_obj = getattr(mw, "toolbar", None)
+            if tb_obj is not None and hasattr(tb_obj, "draw"):
+                tb_obj.draw()
+        except Exception:
+            pass
+        _refresh_active_view()
+
+    qconnect(save_btn.clicked, _on_save)
+    dlg._sq_settings = {  # type: ignore[attr-defined]
+        "tabs": tabs,
+        "goal_name_edit": goal_name_edit,
+        "exam_date_edit": exam_date_edit,
+        "role_combos": role_combos,
+        "weight_combo": weight_combo,
+        "theme_combo": theme_combo,
+        "lang_combo": lang_combo,
+        "block_official_cb": block_official_cb,
+        "show_cloud_sync_cb": show_cloud_sync_cb,
+        "auto_sync_cb": auto_sync_cb,
+        "sync_status_lbl": sync_status_lbl,
+        "sync_action_btn": sync_action_btn,
+        "manual_sync_btn": sync_action_btn,
+        "sync_register_btn": sync_register_btn,
+        "sync_logout_btn": sync_logout_btn,
+        "refresh_sync_row": _refresh_sync_account_row,
+        "sync_url_edit": sync_url_edit,
+        "show_menubar_cb": show_menubar_cb,
+        "auto_update_cb": auto_update_cb,
+        "update_url_edit": update_url_edit,
+        "tool_btns": tool_btns,
+        "agpl_lbl": agpl_lbl,
+        "save_btn": save_btn,
+        "on_save": _on_save,
+    }
+    return dlg, radios, checks
+
+
+def _restrict_anki_interface_langs() -> None:
+    """Restrict Anki's built-in language list to the exact 10 curated interface languages in order."""
+    try:
+        import anki.lang
+
+        anki.lang.langs[:] = [(label, code) for code, label in UI_INTERFACE_LANGS]
+    except Exception:
+        pass
+
+
+def _get_current_interface_lang() -> str:
+    """Return active interface language code normalized to UI_INTERFACE_LANGS."""
+    raw = ""
+    pm = getattr(mw, "pm", None) if mw is not None else None
+    if pm is not None:
+        try:
+            meta = getattr(pm, "meta", None)
+            if isinstance(meta, dict):
+                raw = str(meta.get("defaultLang") or "").strip()
+        except Exception:
+            pass
+    if not raw:
+        raw = str(get_cfg().get("ui_lang") or "zh_CN").strip()
+    return i18n.normalize_lang(raw)
+
+
+def _apply_interface_lang(code: str, notify_if_changed: bool = False) -> bool:
+    """Apply and persist interface language selection cleanly across addon i18n, RTL & Anki."""
+    lang_map = dict(UI_INTERFACE_LANGS)
+    eff = i18n.normalize_lang(code)
+    prev = _get_current_interface_lang()
+    i18n.set_lang(eff)
+    try:
+        qapp = QApplication.instance()
+        if qapp is not None and hasattr(qapp, "setLayoutDirection"):
+            qapp.setLayoutDirection(
+                Qt.LayoutDirection.RightToLeft if i18n.is_rtl(eff) else Qt.LayoutDirection.LeftToRight
+            )
+    except Exception:
+        pass
+    pm = getattr(mw, "pm", None) if mw is not None else None
+    try:
+        if pm is not None and hasattr(pm, "setLang"):
+            pm.setLang(eff)
+        else:
+            import anki.lang
+
+            anki.lang.set_lang(eff)
+    except Exception:
+        try:
+            import anki.lang
+
+            anki.lang.set_lang(eff)
+        except Exception:
+            pass
+    try:
+        import anki.lang
+
+        col_obj = getattr(mw, "col", None) if mw is not None else None
+        if col_obj is not None and hasattr(col_obj, "tr") and getattr(anki.lang, "current_i18n", None) is not None:
+            col_obj.tr.backend = weakref.ref(anki.lang.current_i18n)
+    except Exception:
+        pass
+    _refresh_menu_labels()
+    try:
+        br_entry = dialogs._dialogs.get("Browser") if hasattr(dialogs, "_dialogs") else None
+        if br_entry and len(br_entry) > 1 and br_entry[1] is not None:
+            br_win = br_entry[1]
+            if hasattr(br_win, "table") and br_win.table is not None:
+                if hasattr(br_win.table, "reset"):
+                    br_win.table.reset()
+                elif hasattr(br_win, "search"):
+                    br_win.search()
+    except Exception:
+        pass
+    if notify_if_changed and eff != prev:
+        _toast(f"{lang_map[eff]} ✓", period=2200, kind="success")
+    return True
+
+
+def _quit_app_immediately() -> None:
+    """Close main window cleanly when user declines usage notice."""
+    try:
+        if mw is not None and hasattr(mw, "close"):
+            mw.close()
+    except Exception:
+        pass
+    try:
+        qapp = QApplication.instance()
+        if qapp is not None:
+            qapp.quit()
+    except Exception:
+        pass
+
+
+class _OnboardingDialog(QDialog):
+    """QDialog subclass supporting 2-step close interception on unaccepted Terms."""
+
+    def __init__(self, parent: Any, guard_fn: Any) -> None:
+        super().__init__(parent)
+        self._guard_fn = guard_fn
+        self._on_close_cb: Any = None
+
+    def closeEvent(self, event: Any) -> None:
+        if callable(self._guard_fn) and not self._guard_fn():
+            event.ignore()
+            return
+        if callable(self._on_close_cb):
+            self._on_close_cb()
+        super().closeEvent(event)
+
+    def reject(self) -> None:
+        if callable(self._guard_fn) and not self._guard_fn():
+            return
+        if callable(self._on_close_cb):
+            self._on_close_cb()
+        super().reject()
+
+
+def _build_onboarding_wizard(
+    parent: Any = None,
+    reopen_mode: bool = False,
+    on_quit_cb: Any = None,
+) -> QDialog:
+    """Build 4-step Light/Dark Onboarding Wizard: Language -> Scroll Terms -> Personalize -> Overview."""
+    cfg0 = get_cfg()
+    cur_lang = i18n.normalize_lang(str(cfg0.get("ui_lang") or _get_current_interface_lang()))
+    i18n.set_lang(cur_lang)
+
+    state: dict[str, Any] = {
+        "lang": cur_lang,
+        "scrolled_bottom": False,
+        "terms_accepted": bool(reopen_mode),
+        "force_close": False,
+        "close_warn_count": 0,
+        "import_after": False,
+        "completed": False,
+    }
+
+    def _can_close() -> bool:
+        if state["force_close"] or state["terms_accepted"] or reopen_mode:
+            return True
+        state["close_warn_count"] = int(state["close_warn_count"]) + 1
+        if int(state["close_warn_count"]) == 1:
+            if stack.currentIndex() == 0:
+                _go_step(1)
+            app_theme.show_toast(
+                i18n.tr("onb_close_warn", lang=state["lang"]),
+                period=2800,
+                kind="warn",
+                parent=dlg,
+            )
+            return False
+        return True
+
+    dlg = _OnboardingDialog(parent or mw, _can_close)
+    dlg.setWindowTitle("Antiempty Desk")
+    dlg.setMinimumWidth(560)
+    dlg.resize(610, 625)
+    if i18n.is_rtl(cur_lang):
+        dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    app_theme.apply_dialog_theme(dlg)
+
+    root = QVBoxLayout(dlg)
+    root.setContentsMargins(18, 16, 18, 15)
+    root.setSpacing(10)
+
+    # Top step indicator bar
+    step_row = QHBoxLayout()
+    step_row.setSpacing(6)
+    step_pills: list[QPushButton] = []
+    for i in range(4):
+        sp = QPushButton("", dlg)
+        sp.setObjectName("sqChipBtn")
+        sp.setCheckable(True)
+        sp.setEnabled(False)
+        sp.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        step_row.addWidget(sp, 1)
+        step_pills.append(sp)
+    root.addLayout(step_row)
+
+    stack = QStackedWidget(dlg)
+    root.addWidget(stack, 1)
+
+    # ---- Page 0: Step 1 Language ----
+    p0 = QWidget(stack)
+    p0_lay = QVBoxLayout(p0)
+    p0_lay.setContentsMargins(0, 4, 0, 0)
+    p0_lay.setSpacing(10)
+    p0_title = QLabel("", p0)
+    p0_title.setObjectName("sqDlgTitle")
+    p0_sub = QLabel("", p0)
+    p0_sub.setObjectName("sqDlgSub")
+    p0_sub.setWordWrap(True)
+    p0_lay.addWidget(p0_title)
+    p0_lay.addWidget(p0_sub)
+
+    lang_card = QFrame(p0)
+    lang_card.setObjectName("sqCard")
+    lc_lay = QVBoxLayout(lang_card)
+    lc_lay.setContentsMargins(8, 8, 8, 8)
+    lang_list = QListWidget(lang_card)
+    lang_list.setFrameShape(QFrame.Shape.NoFrame)
+    lang_list.setStyleSheet("background: transparent; border: none;")
+    lang_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    lang_list.setSpacing(2)
+    sel_row = 0
+    for idx, (l_code, l_label) in enumerate(UI_INTERFACE_LANGS):
+        it = QListWidgetItem(l_label, lang_list)
+        it.setData(Qt.ItemDataRole.UserRole, l_code)
+        it.setSizeHint(QSize(0, 36))
+        if l_code == cur_lang:
+            sel_row = idx
+    lang_list.setCurrentRow(sel_row)
+    lc_lay.addWidget(lang_list)
+    p0_lay.addWidget(lang_card, 1)
+
+    p0_btns = QHBoxLayout()
+    p0_btns.addStretch(1)
+    p0_next_btn = QPushButton("", p0)
+    p0_next_btn.setObjectName("sqPrimaryBtn")
+    p0_next_btn.setDefault(True)
+    p0_btns.addWidget(p0_next_btn)
+    p0_lay.addLayout(p0_btns)
+    stack.addWidget(p0)
+
+    # ---- Page 1: Step 2 Usage Notice & Guidelines (Scroll-to-Bottom Gate) ----
+    p1 = QWidget(stack)
+    p1_lay = QVBoxLayout(p1)
+    p1_lay.setContentsMargins(0, 4, 0, 0)
+    p1_lay.setSpacing(8)
+    p1_title = QLabel("", p1)
+    p1_title.setObjectName("sqDlgTitle")
+    p1_sub = QLabel("", p1)
+    p1_sub.setObjectName("sqDlgSub")
+    p1_sub.setWordWrap(True)
+    p1_lay.addWidget(p1_title)
+    p1_lay.addWidget(p1_sub)
+
+    terms_card = QFrame(p1)
+    terms_card.setObjectName("sqCard")
+    tc_lay = QVBoxLayout(terms_card)
+    tc_lay.setContentsMargins(10, 10, 10, 8)
+    tc_lay.setSpacing(6)
+    terms_view = QTextBrowser(terms_card)
+    terms_view.setOpenExternalLinks(True)
+    terms_view.setReadOnly(True)
+    terms_view.setFrameShape(QFrame.Shape.NoFrame)
+    tc_lay.addWidget(terms_view, 1)
+
+    scroll_hint_lbl = QLabel("", terms_card)
+    scroll_hint_lbl.setWordWrap(True)
+    tc_lay.addWidget(scroll_hint_lbl)
+    p1_lay.addWidget(terms_card, 1)
+
+    p1_btns = QHBoxLayout()
+    p1_btns.setSpacing(8)
+    p1_back_btn = QPushButton("", p1)
+    p1_back_btn.setObjectName("sqGhostBtn")
+    disagree_btn = QPushButton("", p1)
+    disagree_btn.setObjectName("sqGhostBtn" if reopen_mode else "sqWarnBtn")
+    accept_terms_btn = QPushButton("", p1)
+    accept_terms_btn.setObjectName("sqPrimaryBtn")
+    accept_terms_btn.setEnabled(False)
+    p1_btns.addWidget(p1_back_btn)
+    p1_btns.addWidget(disagree_btn)
+    p1_btns.addStretch(1)
+    p1_btns.addWidget(accept_terms_btn)
+    p1_lay.addLayout(p1_btns)
+    stack.addWidget(p1)
+
+    # ---- Page 2: Step 3 Personalize Setup (Skippable) ----
+    p2 = QWidget(stack)
+    p2_lay = QVBoxLayout(p2)
+    p2_lay.setContentsMargins(0, 4, 0, 0)
+    p2_lay.setSpacing(10)
+    p2_title = QLabel("", p2)
+    p2_title.setObjectName("sqDlgTitle")
+    p2_sub = QLabel("", p2)
+    p2_sub.setObjectName("sqDlgSub")
+    p2_sub.setWordWrap(True)
+    p2_lay.addWidget(p2_title)
+    p2_lay.addWidget(p2_sub)
+
+    p2_card = QFrame(p2)
+    p2_card.setObjectName("sqCard")
+    p2_form = QFormLayout(p2_card)
+    p2_form.setContentsMargins(14, 14, 14, 14)
+    p2_form.setVerticalSpacing(10)
+
+    theme_lbl = QLabel("", p2_card)
+    theme_combo = QComboBox(p2_card)
+    cur_t = str(cfg0.get("ui_theme") or "follow").strip().lower()
+    if cur_t not in ("follow", "light", "dark"):
+        cur_t = "follow"
+
+    goal_lbl = QLabel("", p2_card)
+    goal_edit = QLineEdit(str(cfg0.get("goal_name") or ""), p2_card)
+
+    date_lbl = QLabel("", p2_card)
+    date_edit = QLineEdit(str(cfg0.get("cet4_exam_date") or ""), p2_card)
+
+    mode_lbl = QLabel("", p2_card)
+    mode_combo = QComboBox(p2_card)
+    cur_m = str(cfg0.get("mode") or "syllable")
+
+    p2_form.addRow(theme_lbl, theme_combo)
+    p2_form.addRow(goal_lbl, goal_edit)
+    p2_form.addRow(date_lbl, date_edit)
+    p2_form.addRow(mode_lbl, mode_combo)
+    p2_lay.addWidget(p2_card)
+
+    sync_card = QFrame(p2)
+    sync_card.setObjectName("sqCard")
+    sc_lay = QVBoxLayout(sync_card)
+    sc_lay.setContentsMargins(14, 12, 14, 12)
+    sc_lay.setSpacing(8)
+    cloud_note_lbl = QLabel("", sync_card)
+    cloud_note_lbl.setObjectName("sqDlgSub")
+    cloud_note_lbl.setWordWrap(True)
+    sc_lay.addWidget(cloud_note_lbl)
+    sync_btn_row = QHBoxLayout()
+    onb_sync_btn = QPushButton("", sync_card)
+    onb_sync_btn.setObjectName("sqSoftBtn")
+    sync_btn_row.addWidget(onb_sync_btn)
+    sync_btn_row.addStretch(1)
+    sc_lay.addLayout(sync_btn_row)
+    p2_lay.addWidget(sync_card)
+    p2_lay.addStretch(1)
+
+    p2_btns = QHBoxLayout()
+    p2_btns.setSpacing(8)
+    p2_back_btn = QPushButton("", p2)
+    p2_back_btn.setObjectName("sqGhostBtn")
+    p2_skip_btn = QPushButton("", p2)
+    p2_skip_btn.setObjectName("sqGhostBtn")
+    p2_next_btn = QPushButton("", p2)
+    p2_next_btn.setObjectName("sqPrimaryBtn")
+    p2_btns.addWidget(p2_back_btn)
+    p2_btns.addStretch(1)
+    p2_btns.addWidget(p2_skip_btn)
+    p2_btns.addWidget(p2_next_btn)
+    p2_lay.addLayout(p2_btns)
+    stack.addWidget(p2)
+
+    # ---- Page 3: Step 4 Core Features Overview & Quick Start ----
+    p3 = QWidget(stack)
+    p3_lay = QVBoxLayout(p3)
+    p3_lay.setContentsMargins(0, 4, 0, 0)
+    p3_lay.setSpacing(12)
+    p3_title = QLabel("", p3)
+    p3_title.setObjectName("sqDlgTitle")
+    p3_sub = QLabel("", p3)
+    p3_sub.setObjectName("sqDlgSub")
+    p3_sub.setWordWrap(True)
+    p3_lay.addWidget(p3_title)
+    p3_lay.addWidget(p3_sub)
+
+    # Prominent upper-middle Import CTA hero card
+    import_hero_card = QFrame(p3)
+    import_hero_card.setObjectName("sqImportHero")
+    ih_lay = QVBoxLayout(import_hero_card)
+    ih_lay.setContentsMargins(20, 18, 20, 18)
+    ih_lay.setSpacing(8)
+    import_banner_t = QLabel("", import_hero_card)
+    import_banner_t.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    import_banner_t.setWordWrap(True)
+    import_banner_t.setStyleSheet("font-size: 15px; font-weight: 700;")
+    import_banner_d = QLabel("", import_hero_card)
+    import_banner_d.setObjectName("sqDlgSub")
+    import_banner_d.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    import_banner_d.setWordWrap(True)
+    import_btn_row = QHBoxLayout()
+    import_btn_row.addStretch(1)
+    import_btn = QPushButton("", import_hero_card)
+    import_btn.setObjectName("sqPrimaryBtn")
+    import_btn.setMinimumHeight(42)
+    import_btn.setMinimumWidth(250)
+    import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    import_btn_row.addWidget(import_btn)
+    import_btn_row.addStretch(1)
+    ih_lay.addWidget(import_banner_t)
+    ih_lay.addWidget(import_banner_d)
+    ih_lay.addSpacing(4)
+    ih_lay.addLayout(import_btn_row)
+    p3_lay.addWidget(import_hero_card)
+
+    def _sync_import_hero_style() -> None:
+        night = app_theme.is_night_mode()
+        if night:
+            import_hero_card.setStyleSheet(
+                "QFrame#sqImportHero {"
+                "  background: #28241e; border: 1.5px solid #c78b36; border-radius: 12px;"
+                "}"
+            )
+            import_btn.setStyleSheet(
+                "QPushButton { font-size: 14px; font-weight: 700; padding: 10px 28px; border-radius: 9px; }"
+            )
+        else:
+            import_hero_card.setStyleSheet(
+                "QFrame#sqImportHero {"
+                "  background: #eff6ff; border: 1.5px solid #93c5fd; border-radius: 12px;"
+                "}"
+            )
+            import_btn.setStyleSheet(
+                "QPushButton { font-size: 14px; font-weight: 700; padding: 10px 28px; border-radius: 9px; }"
+            )
+
+    _sync_import_hero_style()
+
+    # Four core feature cards neatly arranged in a compact, balanced 2x2 grid below
+    feat_grid = QGridLayout()
+    feat_grid.setHorizontalSpacing(10)
+    feat_grid.setVerticalSpacing(10)
+    feat_widgets: list[tuple[QLabel, QLabel]] = []
+    for f_i in range(4):
+        tile = QFrame(p3)
+        tile.setObjectName("sqStatTile")
+        tl = QVBoxLayout(tile)
+        tl.setContentsMargins(14, 12, 14, 12)
+        tl.setSpacing(6)
+        tl.setAlignment(Qt.AlignmentFlag.AlignTop)
+        ft = QLabel("", tile)
+        ft.setObjectName("sqSecTitle")
+        ft.setWordWrap(True)
+        fd = QLabel("", tile)
+        fd.setObjectName("sqDlgSub")
+        fd.setWordWrap(True)
+        fd.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeading)
+        tl.addWidget(ft)
+        tl.addWidget(fd)
+        tl.addStretch(1)
+        feat_grid.addWidget(tile, f_i // 2, f_i % 2)
+        feat_widgets.append((ft, fd))
+    p3_lay.addLayout(feat_grid)
+    p3_lay.addStretch(1)
+
+    p3_btns = QHBoxLayout()
+    p3_btns.setSpacing(8)
+    p3_back_btn = QPushButton("", p3)
+    p3_back_btn.setObjectName("sqGhostBtn")
+    finish_btn = QPushButton("", p3)
+    finish_btn.setObjectName("sqPrimaryBtn")
+    p3_btns.addWidget(p3_back_btn)
+    p3_btns.addStretch(1)
+    p3_btns.addWidget(finish_btn)
+    p3_lay.addLayout(p3_btns)
+    stack.addWidget(p3)
+
+    def _sync_scroll_hint() -> None:
+        unlocked = bool(state["scrolled_bottom"])
+        accept_terms_btn.setEnabled(unlocked)
+        if unlocked:
+            scroll_hint_lbl.setStyleSheet(f"color: {app_theme.status_color('ok')}; font-size: 12px; font-weight: 600;")
+            scroll_hint_lbl.setText(i18n.tr("onb_scroll_ready", lang=state["lang"]))
+        else:
+            scroll_hint_lbl.setStyleSheet(f"color: {app_theme.status_color('warn')}; font-size: 12px; font-weight: 600;")
+            scroll_hint_lbl.setText(i18n.tr("onb_scroll_pending", lang=state["lang"]))
+
+    def _check_scroll_bottom(*_args: Any) -> bool:
+        if stack.currentIndex() != 1:
+            _sync_scroll_hint()
+            return bool(state["scrolled_bottom"])
+        sb = terms_view.verticalScrollBar()
+        if sb is None:
+            _sync_scroll_hint()
+            return bool(state["scrolled_bottom"])
+        if int(sb.maximum()) > 0:
+            at_bottom = int(sb.value()) >= max(0, int(sb.maximum()) - 4)
+        else:
+            vp = terms_view.viewport()
+            doc = terms_view.document()
+            vp_h = int(vp.height()) if vp is not None else 0
+            doc_h = float(doc.size().height()) if doc is not None else 0.0
+            at_bottom = bool(terms_view.isVisible() and vp_h > 100 and doc_h > 0 and doc_h <= vp_h + 4)
+        if at_bottom and not state["scrolled_bottom"]:
+            state["scrolled_bottom"] = True
+        _sync_scroll_hint()
+        return bool(state["scrolled_bottom"])
+
+    def _retranslate_wizard(target_lang: str | None = None) -> None:
+        lc = i18n.normalize_lang(target_lang if target_lang is not None else state["lang"])
+        state["lang"] = lc
+        i18n.set_lang(lc)
+        dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft if i18n.is_rtl(lc) else Qt.LayoutDirection.LeftToRight)
+
+        step_keys = ("onb_step_1", "onb_step_2", "onb_step_3", "onb_step_4")
+        for idx, sp in enumerate(step_pills):
+            sp.setText(i18n.tr(step_keys[idx], lang=lc))
+
+        # Page 0
+        p0_title.setText(i18n.tr("onb_p0_title", lang=lc))
+        p0_sub.setText(i18n.tr("onb_p0_sub", lang=lc))
+        p0_next_btn.setText(i18n.tr("common_next", lang=lc))
+
+        # Page 1
+        p1_title.setText(i18n.tr("onb_p1_title", lang=lc))
+        p1_sub.setText(i18n.tr("onb_p1_sub", lang=lc))
+        p1_back_btn.setText(i18n.tr("common_back", lang=lc))
+        disagree_btn.setText(i18n.tr("common_close", lang=lc) if reopen_mode else i18n.tr("onb_disagree_quit", lang=lc))
+        accept_terms_btn.setText(i18n.tr("onb_agree_continue", lang=lc))
+        terms_view.setHtml(i18n.get_terms_html(lc, night=app_theme.is_night_mode()))
+        _sync_scroll_hint()
+
+        # Page 2
+        p2_title.setText(i18n.tr("onb_p2_title", lang=lc))
+        p2_sub.setText(i18n.tr("onb_p2_sub", lang=lc))
+        theme_lbl.setText(i18n.tr("set_theme_lbl", lang=lc))
+        saved_theme = str(theme_combo.currentData() or cur_t)
+        theme_combo.blockSignals(True)
+        theme_combo.clear()
+        theme_combo.addItem(i18n.tr("set_theme_follow", lang=lc), "follow")
+        theme_combo.addItem(i18n.tr("set_theme_light", lang=lc), "light")
+        theme_combo.addItem(i18n.tr("set_theme_dark", lang=lc), "dark")
+        theme_combo.setCurrentIndex(max(0, theme_combo.findData(saved_theme)))
+        theme_combo.blockSignals(False)
+
+        goal_lbl.setText(i18n.tr("set_goal_name", lang=lc))
+        goal_edit.setPlaceholderText(i18n.tr("set_goal_ph", lang=lc))
+        date_lbl.setText(i18n.tr("set_goal_date", lang=lc))
+        date_edit.setPlaceholderText(i18n.tr("set_date_ph", lang=lc))
+
+        mode_lbl.setText(i18n.tr("set_mode_sec", lang=lc))
+        saved_mode = str(mode_combo.currentData() or cur_m)
+        mode_combo.blockSignals(True)
+        mode_combo.clear()
+        for mk in ("syllable", "blind", "shadow", "listen", "off"):
+            mode_combo.addItem(_mode_opt_label(mk, lang=lc), mk)
+        mode_combo.setCurrentIndex(max(0, mode_combo.findData(saved_mode)))
+        mode_combo.blockSignals(False)
+
+        cloud_note_lbl.setText(i18n.tr("onb_cloud_note", lang=lc))
+        onb_sync_btn.setText(i18n.tr("onb_sync_btn", lang=lc))
+        p2_back_btn.setText(i18n.tr("common_back", lang=lc))
+        p2_skip_btn.setText(i18n.tr("onb_skip_cfg", lang=lc))
+        p2_next_btn.setText(i18n.tr("common_next", lang=lc))
+
+        # Page 3
+        p3_title.setText(i18n.tr("onb_p3_title", lang=lc))
+        p3_sub.setText(i18n.tr("onb_p3_sub", lang=lc))
+        import_banner_t.setText(i18n.tr("onb_import_banner_t", lang=lc))
+        import_banner_d.setText(i18n.tr("onb_import_banner_d", lang=lc))
+        for f_idx, (ft_lbl, fd_lbl) in enumerate(feat_widgets, start=1):
+            ft_lbl.setText(i18n.tr(f"onb_feat{f_idx}_t", lang=lc))
+            fd_lbl.setText(i18n.tr(f"onb_feat{f_idx}_d", lang=lc))
+        p3_back_btn.setText(i18n.tr("common_back", lang=lc))
+        import_btn.setText(i18n.tr("onb_import_cta", lang=lc))
+        finish_btn.setText(i18n.tr("onb_finish_cta", lang=lc))
+
+    def _go_step(idx: int) -> None:
+        clamped = max(0, min(3, int(idx)))
+        stack.setCurrentIndex(clamped)
+        for p_i, sp in enumerate(step_pills):
+            sp.setChecked(p_i == clamped)
+        if clamped == 1:
+            if not state["scrolled_bottom"]:
+                terms_view.verticalScrollBar().setValue(0)
+            QTimer.singleShot(0, _check_scroll_bottom)
+
+    def _on_lang_row_changed(row: int) -> None:
+        it = lang_list.item(row)
+        if it is None:
+            return
+        chosen = i18n.normalize_lang(str(it.data(Qt.ItemDataRole.UserRole) or "zh_CN"))
+        if chosen != state["lang"]:
+            _retranslate_wizard(chosen)
+
+    def _on_theme_preview(_idx: int) -> None:
+        chosen_t = str(theme_combo.currentData() or "follow")
+        _apply_theme_choice(chosen_t)
+        app_theme.apply_dialog_theme(dlg)
+        _sync_import_hero_style()
+        terms_view.setHtml(i18n.get_terms_html(state["lang"], night=app_theme.is_night_mode()))
+        _sync_scroll_hint()
+
+    def _on_disagree() -> None:
+        if reopen_mode:
+            state["force_close"] = True
+            dlg.close()
+            return
+        state["force_close"] = True
+        dlg.close()
+        if callable(on_quit_cb):
+            on_quit_cb()
+        else:
+            _quit_app_immediately()
+
+    def _on_accept_terms() -> None:
+        if not _check_scroll_bottom():
+            app_theme.show_toast(
+                i18n.tr("onb_scroll_pending", lang=state["lang"]),
+                period=2200,
+                kind="warn",
+                parent=dlg,
+            )
+            return
+        state["terms_accepted"] = True
+        _go_step(2)
+
+    def _on_p2_next() -> None:
+        raw_date = date_edit.text().strip()
+        if raw_date:
+            try:
+                datetime.date.fromisoformat(raw_date)
+            except Exception:
+                date_edit.setFocus()
+                app_theme.show_toast(
+                    i18n.tr("set_date_err", lang=state["lang"]),
+                    period=2400,
+                    kind="warn",
+                    parent=dlg,
+                )
+                return
+        _go_step(3)
+
+    def _finish_wizard(import_after: bool = False, save_personal: bool = True) -> None:
+        chosen_lang = state["lang"]
+        prev_lang = _get_current_interface_lang()
+        cfg = get_cfg()
+        cfg["onboarding_done"] = True
+        cfg["ui_lang"] = chosen_lang
+        if save_personal:
+            cfg["ui_theme"] = str(theme_combo.currentData() or "follow")
+            cfg["mode"] = str(mode_combo.currentData() or "syllable")
+            cfg["goal_name"] = goal_edit.text().strip()
+            raw_d = date_edit.text().strip()
+            if raw_d:
+                try:
+                    datetime.date.fromisoformat(raw_d)
+                    cfg["cet4_exam_date"] = raw_d
+                except Exception:
+                    pass
+            else:
+                cfg["cet4_exam_date"] = ""
+        save_cfg(cfg)
+        _apply_theme_choice(str(cfg.get("ui_theme") or "follow"))
+        _apply_interface_lang(chosen_lang, notify_if_changed=(chosen_lang != prev_lang))
+        state["completed"] = True
+        state["import_after"] = bool(import_after)
+        state["terms_accepted"] = True
+        dlg.accept()
+        if import_after and mw is not None and hasattr(mw, "onImport"):
+            QTimer.singleShot(80, mw.onImport)
+
+    def _on_sync_btn_clicked() -> None:
+        login_dlg = _build_sync_login_dialog(parent=dlg)
+        login_dlg.exec()
+
+    sb = terms_view.verticalScrollBar()
+    if sb is not None:
+        qconnect(sb.valueChanged, _check_scroll_bottom)
+        qconnect(sb.rangeChanged, _check_scroll_bottom)
+    def _on_wizard_finished(_res: int = 0) -> None:
+        if not state["completed"]:
+            i18n.set_lang(cur_lang)
+            _apply_theme_choice(cur_t)
+
+    dlg._on_close_cb = _on_wizard_finished
+    qconnect(dlg.finished, _on_wizard_finished)
+    qconnect(lang_list.currentRowChanged, _on_lang_row_changed)
+    qconnect(lang_list.itemDoubleClicked, lambda _it: _go_step(1))
+    qconnect(p0_next_btn.clicked, lambda: _go_step(1))
+    qconnect(p1_back_btn.clicked, lambda: _go_step(0))
+    qconnect(disagree_btn.clicked, _on_disagree)
+    qconnect(accept_terms_btn.clicked, _on_accept_terms)
+    qconnect(theme_combo.currentIndexChanged, _on_theme_preview)
+    qconnect(onb_sync_btn.clicked, _on_sync_btn_clicked)
+    qconnect(p2_back_btn.clicked, lambda: _go_step(1))
+    qconnect(p2_skip_btn.clicked, lambda: _go_step(3))
+    qconnect(p2_next_btn.clicked, _on_p2_next)
+    qconnect(p3_back_btn.clicked, lambda: _go_step(2))
+    qconnect(import_btn.clicked, lambda: _finish_wizard(import_after=True, save_personal=True))
+    qconnect(finish_btn.clicked, lambda: _finish_wizard(import_after=False, save_personal=True))
+
+    _retranslate_wizard(cur_lang)
+    _go_step(0)
+
+    for b in dlg.findChildren(QPushButton):
+        b.setAutoDefault(False)
+        b.setDefault(False)
+
+    dlg._sq_onboarding = {  # type: ignore[attr-defined]
+        "stack": stack,
+        "lang_list": lang_list,
+        "terms_view": terms_view,
+        "scroll_hint_lbl": scroll_hint_lbl,
+        "accept_terms_btn": accept_terms_btn,
+        "disagree_btn": disagree_btn,
+        "theme_combo": theme_combo,
+        "goal_edit": goal_edit,
+        "date_edit": date_edit,
+        "mode_combo": mode_combo,
+        "import_hero_card": import_hero_card,
+        "import_btn": import_btn,
+        "finish_btn": finish_btn,
+        "state": state,
+        "check_scroll_bottom": _check_scroll_bottom,
+        "go_step": _go_step,
+        "retranslate": _retranslate_wizard,
+        "finish": _finish_wizard,
+    }
+    dlg._sq_first_run = {  # type: ignore[attr-defined]
+        "lang_list": lang_list,
+        "start_btn": finish_btn,
+        "confirm": lambda: _finish_wizard(import_after=False, save_personal=True),
+    }
+    return dlg
+
+
+def _build_first_run_lang_dialog(parent: Any = None) -> QDialog:
+    """Backwards-compatible entrypoint returning the 4-step Onboarding Wizard."""
+    return _build_onboarding_wizard(parent=parent, reopen_mode=False)
+
+
+def _maybe_show_first_run_lang_dialog() -> None:
+    if mw is None or getattr(mw, "col", None) is None:
+        return
+    cfg = get_cfg()
+    if bool(cfg.get("onboarding_done", True)):
+        return
+    dlg = _build_onboarding_wizard(parent=mw, reopen_mode=False)
+    res = dlg.exec()
+    if res:
+        _sync_all_main_ui()
+        try:
+            tb_obj = getattr(mw, "toolbar", None)
+            if tb_obj is not None and hasattr(tb_obj, "draw"):
+                tb_obj.draw()
+        except Exception:
+            pass
+        _refresh_active_view()
+
+
+def _open_update_dialog(parent: Any = None, override_url: str | None = None) -> None:
+    dlg = updater.build_update_dialog(
+        parent or mw,
+        get_cfg(),
+        pending_update=_pending_update_info,
+        mw_ref=mw,
+        override_url=override_url,
+    )
+    dlg.exec()
+
+
+def _open_data_folder() -> None:
+    folder = data_store.get_data_dir(mw)
+    try:
+        if os.name == "nt" and hasattr(os, "startfile"):
+            os.startfile(folder)
+    except Exception:
+        pass
+
+
+def _open_native_engine_prefs() -> None:
+    if callable(_orig_on_prefs):
+        _orig_on_prefs()
+    elif mw is not None and hasattr(mw, "onPrefs") and mw.onPrefs is not _open_settings_dialog:
+        mw.onPrefs()
+
+
+def _get_sync_account_status() -> tuple[bool, str]:
+    """Return (is_logged_in, username) from mw.pm without touching network."""
+    if mw is None:
+        return False, ""
+    pm = getattr(mw, "pm", None)
+    if pm is None:
+        return False, ""
+    try:
+        prof = getattr(pm, "profile", None)
+        uname = str(prof.get("syncUser") or "").strip() if isinstance(prof, dict) else ""
+        skey = str(prof.get("syncKey") or "").strip() if isinstance(prof, dict) else ""
+        auth_obj = pm.sync_auth() if hasattr(pm, "sync_auth") else None
+        has_auth = bool(skey) or (auth_obj is not None and bool(getattr(auth_obj, "hkey", "")))
+        return has_auth, uname
+    except Exception:
+        return False, ""
+
+
+def _logout_sync_account() -> bool:
+    """Clear saved cloud sync auth locally while preserving all decks and study history."""
+    if mw is None:
+        return False
+    pm = getattr(mw, "pm", None)
+    if pm is None:
+        return False
+    try:
+        if hasattr(pm, "clear_sync_auth"):
+            pm.clear_sync_auth()
+        prof = getattr(pm, "profile", None)
+        if isinstance(prof, dict):
+            prof.pop("syncKey", None)
+            prof.pop("syncUser", None)
+            prof.pop("currentSyncUrl", None)
+        if hasattr(pm, "save"):
+            pm.save()
+        return True
+    except Exception:
+        return False
+
+
+def _open_anki_register_page() -> None:
+    """Open AnkiWeb official registration page in the user's browser."""
+    try:
+        if webbrowser.open(ANKIWEB_REGISTER_URL):
+            return
+    except Exception:
+        pass
+    try:
+        QDesktopServices.openUrl(QUrl(ANKIWEB_REGISTER_URL))
+    except Exception:
+        pass
+
+
+def _build_sync_login_dialog(parent: Any = None, on_logged_in: Any = None) -> QDialog:
+    """Build unified Light/Dark AnkiWeb / custom-server login dialog with registration link."""
+    dlg = QDialog(parent or mw)
+    dlg.setWindowTitle(i18n.tr("sync_dlg_title"))
+    dlg.setMinimumWidth(420)
+    if i18n.is_rtl():
+        dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    app_theme.apply_dialog_theme(dlg)
+
+    root = QVBoxLayout(dlg)
+    root.setContentsMargins(16, 15, 16, 14)
+    root.setSpacing(10)
+
+    title_lbl = QLabel(i18n.tr("sync_dlg_title"), dlg)
+    title_lbl.setObjectName("sqDlgTitle")
+    sub_lbl = QLabel(i18n.tr("sync_dlg_sub"), dlg)
+    sub_lbl.setObjectName("sqDlgSub")
+    sub_lbl.setWordWrap(True)
+    root.addWidget(title_lbl)
+    root.addWidget(sub_lbl)
+
+    card = QFrame(dlg)
+    card.setObjectName("sqCard")
+    form = QFormLayout(card)
+    form.setContentsMargins(14, 12, 14, 12)
+    form.setSpacing(8)
+    user_edit = QLineEdit(card)
+    user_edit.setPlaceholderText(i18n.tr("sync_user_ph"))
+    pass_edit = QLineEdit(card)
+    pass_edit.setEchoMode(QLineEdit.EchoMode.Password)
+    pass_edit.setPlaceholderText(i18n.tr("sync_pass_ph"))
+    form.addRow(i18n.tr("sync_user_lbl"), user_edit)
+    form.addRow(i18n.tr("sync_pass_lbl"), pass_edit)
+    root.addWidget(card)
+
+    status_lbl = QLabel("", dlg)
+    status_lbl.setObjectName("sqDlgSub")
+    status_lbl.setWordWrap(True)
+    status_lbl.setVisible(False)
+    root.addWidget(status_lbl)
+
+    btn_row = QHBoxLayout()
+    btn_row.setSpacing(8)
+    register_btn = QPushButton(i18n.tr("sync_reg_btn"), dlg)
+    register_btn.setObjectName("sqGhostBtn")
+    register_btn.setAutoDefault(False)
+    register_btn.setDefault(False)
+    cancel_btn = QPushButton(i18n.tr("common_cancel"), dlg)
+    cancel_btn.setObjectName("sqGhostBtn")
+    cancel_btn.setAutoDefault(False)
+    cancel_btn.setDefault(False)
+    login_btn = QPushButton(i18n.tr("set_sync_do_login"), dlg)
+    login_btn.setObjectName("sqPrimaryBtn")
+    login_btn.setAutoDefault(False)
+    login_btn.setDefault(True)
+    btn_row.addWidget(register_btn)
+    btn_row.addStretch(1)
+    btn_row.addWidget(cancel_btn)
+    btn_row.addWidget(login_btn)
+    root.addLayout(btn_row)
+
+    login_state = {"closed": False}
+    qconnect(dlg.finished, lambda _r=0: login_state.__setitem__("closed", True))
+
+    def _finish_login_ok(uname: str, auth: Any) -> None:
+        if login_state["closed"]:
+            return
+        pm = getattr(mw, "pm", None) if mw is not None else None
+        if pm is not None:
+            try:
+                hkey = str(getattr(auth, "hkey", "") or "").strip()
+                endpoint = str(getattr(auth, "endpoint", "") or "").strip()
+                if hkey and hasattr(pm, "set_sync_key"):
+                    pm.set_sync_key(hkey)
+                if hasattr(pm, "set_sync_username"):
+                    pm.set_sync_username(uname)
+                if endpoint and hasattr(pm, "set_current_sync_url"):
+                    pm.set_current_sync_url(endpoint)
+                prof = getattr(pm, "profile", None)
+                if isinstance(prof, dict):
+                    if hkey:
+                        prof["syncKey"] = hkey
+                    prof["syncUser"] = uname
+                    if endpoint:
+                        prof["currentSyncUrl"] = endpoint
+                if hasattr(pm, "save"):
+                    pm.save()
+            except Exception:
+                pass
+        try:
+            login_btn.setEnabled(True)
+            login_btn.setText(i18n.tr("sync_btn_login"))
+        except RuntimeError:
+            return
+        if callable(on_logged_in):
+            try:
+                on_logged_in()
+            except Exception:
+                pass
+        try:
+            dlg.accept()
+        except RuntimeError:
+            pass
+        app_theme.show_toast(i18n.tr("sync_ok_toast", u=uname), period=2400, kind="success", parent=parent or mw)
+
+    def _finish_login_err(err_msg: str) -> None:
+        if login_state["closed"]:
+            return
+        try:
+            login_btn.setEnabled(True)
+            login_btn.setText(i18n.tr("sync_btn_login"))
+            status_lbl.setStyleSheet(f"color: {app_theme.status_color('err')}; font-size: 12px;")
+            status_lbl.setText(err_msg)
+            status_lbl.setVisible(True)
+        except RuntimeError:
+            return
+
+    def _on_login() -> None:
+        uname = user_edit.text().strip()
+        pwd = pass_edit.text()
+        if not uname or not pwd:
+            status_lbl.setStyleSheet(f"color: {app_theme.status_color('warn')}; font-size: 12px;")
+            status_lbl.setText(i18n.tr("sync_need_cred"))
+            status_lbl.setVisible(True)
+            (user_edit if not uname else pass_edit).setFocus()
+            return
+        col = getattr(mw, "col", None) if mw is not None else None
+        if col is None or not hasattr(col, "sync_login"):
+            _finish_login_err(i18n.tr("sync_no_col"))
+            return
+        pm = getattr(mw, "pm", None) if mw is not None else None
+        endpoint = None
+        if pm is not None and hasattr(pm, "sync_endpoint"):
+            try:
+                endpoint = pm.sync_endpoint()
+            except Exception:
+                endpoint = None
+        login_btn.setEnabled(False)
+        login_btn.setText(i18n.tr("sync_logging_in"))
+        status_lbl.setStyleSheet(f"color: {app_theme.status_color('muted')}; font-size: 12px;")
+        status_lbl.setText(i18n.tr("sync_checking"))
+        status_lbl.setVisible(True)
+
+        taskman = getattr(mw, "taskman", None) if mw is not None else None
+        if taskman is not None and hasattr(taskman, "run_on_main"):
+            def _worker() -> None:
+                try:
+                    auth = col.sync_login(uname, pwd, endpoint)
+                    taskman.run_on_main(lambda a=auth: _finish_login_ok(uname, a))
+                except Exception as exc:
+                    msg = str(exc).strip() or i18n.tr("sync_fail_cred")
+                    taskman.run_on_main(lambda m=msg: _finish_login_err(i18n.tr("sync_fail_prefix", msg=m)))
+
+            threading.Thread(target=_worker, daemon=True).start()
+        else:
+            try:
+                auth = col.sync_login(uname, pwd, endpoint)
+                _finish_login_ok(uname, auth)
+            except Exception as exc:
+                msg = str(exc).strip() or i18n.tr("sync_fail_cred")
+                _finish_login_err(i18n.tr("sync_fail_prefix", msg=msg))
+
+    user_edit.returnPressed.connect(lambda: pass_edit.setFocus())
+    pass_edit.returnPressed.connect(_on_login)
+    qconnect(register_btn.clicked, _open_anki_register_page)
+    qconnect(cancel_btn.clicked, dlg.reject)
+    qconnect(login_btn.clicked, _on_login)
+    dlg._sq_sync_login = {  # type: ignore[attr-defined]
+        "user_edit": user_edit,
+        "pass_edit": pass_edit,
+        "status_lbl": status_lbl,
+        "register_btn": register_btn,
+        "login_btn": login_btn,
+        "on_login": _on_login,
+    }
+    return dlg
+
+
+def _sync_auto_sync_policy(enabled: bool) -> None:
+    """Keep AnkiWeb account credentials intact while controlling auto-sync on open/close."""
+    if mw is None:
+        return
+    pm = getattr(mw, "pm", None)
+    if pm is None:
+        return
+    try:
+        prof = getattr(pm, "profile", None)
+        if isinstance(prof, dict):
+            prof["autoSync"] = bool(enabled)
+            prof["autoSyncMediaMinutes"] = 15 if enabled else 0
+            if hasattr(pm, "save"):
+                pm.save()
+    except Exception:
+        pass
+
+
+def _sync_custom_sync_server(url: str) -> None:
+    if mw is None:
+        return
+    pm = getattr(mw, "pm", None)
+    if pm is not None and hasattr(pm, "set_custom_sync_url"):
+        try:
+            clean = str(url or "").strip()
+            if clean:
+                pm.set_custom_sync_url(clean)
+            elif getattr(pm, "custom_sync_url", None) and pm.custom_sync_url():
+                pm.set_custom_sync_url("")
+        except Exception:
+            pass
+
+
+def _apply_theme_choice(choice: str) -> None:
+    if mw is None:
+        return
+    try:
+        from aqt.theme import Theme
+
+        t_map = {
+            "follow": Theme.FOLLOW_SYSTEM,
+            "light": Theme.LIGHT,
+            "dark": Theme.DARK,
+        }
+        target_t = t_map.get(str(choice or "follow").strip().lower(), Theme.FOLLOW_SYSTEM)
+        pm = getattr(mw, "pm", None)
+        if pm is not None and hasattr(pm, "theme") and pm.theme() == target_t:
+            return
+        if hasattr(mw, "set_theme"):
+            mw.set_theme(target_t)
+        elif pm is not None and hasattr(pm, "set_theme"):
+            pm.set_theme(target_t)
+    except Exception:
+        pass
+
+
+def _create_local_backup_now() -> None:
+    """Create a local collection backup immediately and show a non-intrusive toast."""
+    if mw is not None and hasattr(mw, "create_backup_now"):
+        try:
+            mw.create_backup_now()
+            _toast(i18n.tr("bak_done_toast"), period=2000, kind="success")
+        except Exception:
+            pass
+
+
+def _open_local_backup_menu() -> None:
+    menu = QMenu(mw)
+    act_imp = QAction(i18n.tr("bak_import"), menu)
+    qconnect(act_imp.triggered, lambda: mw.onImport() if mw and hasattr(mw, "onImport") else None)
+    menu.addAction(act_imp)
+
+    act_exp = QAction(i18n.tr("bak_export"), menu)
+    qconnect(act_exp.triggered, lambda: mw.onExport() if mw and hasattr(mw, "onExport") else None)
+    menu.addAction(act_exp)
+
+    act_bk = QAction(i18n.tr("bak_now"), menu)
+    qconnect(act_bk.triggered, _create_local_backup_now)
+    menu.addAction(act_bk)
+
+    menu.addSeparator()
+    act_dir = QAction(i18n.tr("bak_open_dir"), menu)
+    qconnect(act_dir.triggered, _open_data_folder)
+    menu.addAction(act_dir)
+    app_theme.apply_popup_menu_theme(menu)
+    menu.exec(QCursor.pos())
+
+
+def _open_settings_dialog() -> None:
+    global _settings_dlg
+    if _settings_dlg is not None:
+        try:
+            if _settings_dlg.isVisible():
+                _settings_dlg.raise_()
+                _settings_dlg.activateWindow()
+                return
+            _settings_dlg.close()
+        except Exception:
+            pass
+        _settings_dlg = None
+    dlg, _, _ = _build_settings_dialog(parent=mw)
+    _settings_dlg = dlg
+    qconnect(dlg.finished, lambda _r=0: globals().__setitem__("_settings_dlg", None))
+    dlg.setModal(False)
+    dlg.show()
+    dlg.raise_()
+    dlg.activateWindow()
+
+
+_RETENTION_CHOICES: tuple[tuple[float, str], ...] = (
+    (0.85, "85% · 轻松省力（复习量少）"),
+    (0.90, "90% · 平衡推荐（记忆与负担最佳）"),
+    (0.93, "93% · 考前冲刺（更扎实，复习略多）"),
+)
+
+
+def _get_retention_choices() -> tuple[tuple[float, str], ...]:
+    return (
+        (0.85, i18n.tr("plan_ret_85")),
+        (0.90, i18n.tr("plan_ret_90")),
+        (0.93, i18n.tr("plan_ret_93")),
+    )
+
+
+_DEFAULT_DECK_NAMES = frozenset({
+    "default", "系统默认", "系統預設", "默认", "預設",
+    "standard", "par défaut", "по умолчанию", "デフォルト", "기본값", "predeterminado", "افتراضي",
+})
+
+
+def _describe_conf_sharing(col: Any, conf: dict[str, Any], target_did: int) -> str:
+    try:
+        used_dids = col.decks.decks_using_config(conf)
+    except Exception:
+        return i18n.tr("plan_share_default")
+
+    seen_roots: list[str] = []
+    seen_set: set[str] = set()
+    for did in used_dids:
+        d = col.decks.get(int(did))
+        if not d or col.decks.is_filtered(int(did)):
+            continue
+        name = str(d.get("name", "")).strip()
+        if not name or (name.lower() in _DEFAULT_DECK_NAMES and int(did) != int(target_did)):
+            continue
+        root_name = name.split("::", 1)[0]
+        if root_name not in seen_set:
+            seen_set.add(root_name)
+            seen_roots.append(free_practice.short_deck_label(root_name))
+
+    if len(seen_roots) <= 1:
+        return i18n.tr("plan_share_only")
+    preview = ", ".join(seen_roots[:3])
+    if len(seen_roots) > 3:
+        preview += " …"
+    return i18n.tr("plan_share_multi", n=len(seen_roots), names=preview)
+
+
+def _build_deck_plan_dialog(
+    deck_id: int,
+    parent: Any = None,
+    col_override: Any = None,
+) -> QDialog | None:
+    col = col_override if col_override is not None else (getattr(mw, "col", None) if mw is not None else None)
+    if col is None:
+        return None
+    did = int(deck_id)
+    deck = col.decks.get(did)
+    if not deck or col.decks.is_filtered(did):
+        return None
+
+    all_confs = list(col.decks.all_config())
+    if not all_confs:
+        return None
+    orig_conf_id = int(deck.get("conf", all_confs[0]["id"]))
+    deck_title = free_practice.short_deck_label(str(deck.get("name", i18n.tr("plan_cur_deck"))))
+
+    dlg = QDialog(parent)
+    dlg.setWindowTitle(i18n.tr("plan_title", name=deck_title))
+    dlg.setMinimumWidth(470)
+    dlg.setMaximumWidth(540)
+    if i18n.is_rtl():
+        dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    app_theme.apply_dialog_theme(dlg)
+
+    root = QVBoxLayout(dlg)
+    root.setContentsMargins(16, 16, 16, 16)
+    root.setSpacing(12)
+
+    title_lbl = QLabel(deck_title, dlg)
+    title_lbl.setObjectName("sqDlgTitle")
+    sub_lbl = QLabel("", dlg)
+    sub_lbl.setObjectName("sqDlgSub")
+    sub_lbl.setWordWrap(True)
+    root.addWidget(title_lbl)
+    root.addWidget(sub_lbl)
+
+    # Card 1: Preset selector
+    preset_card = QFrame(dlg)
+    preset_card.setObjectName("sqCard")
+    pc_layout = QVBoxLayout(preset_card)
+    pc_layout.setContentsMargins(14, 12, 14, 12)
+    pc_layout.setSpacing(8)
+    pc_title = QLabel(i18n.tr("plan_preset_sec"), preset_card)
+    pc_title.setObjectName("sqSecTitle")
+    pc_layout.addWidget(pc_title)
+
+    _DEFAULT_PRESET_NAMES = {
+        "default", "系统默认", "系統預設", "默认", "預設", "standard",
+        "par défaut", "по умолчанию", "デフォルト", "기본값", "predeterminado", "افتراضي",
+    }
+    preset_combo = QComboBox(preset_card)
+    cur_idx = 0
+    for idx, c in enumerate(all_confs):
+        cid = int(c["id"])
+        raw_cname = str(c.get("name", i18n.tr("plan_preset_fmt", id=cid)))
+        disp_cname = i18n.tr("plan_preset_default") if (cid == 1 and raw_cname.strip().lower() in _DEFAULT_PRESET_NAMES) else raw_cname
+        preset_combo.addItem(disp_cname, cid)
+        if cid == orig_conf_id:
+            cur_idx = idx
+    preset_combo.setCurrentIndex(cur_idx)
+    pc_layout.addWidget(preset_combo)
+    root.addWidget(preset_card)
+
+    # Card 2: Daily quota & FSRS retention
+    quota_card = QFrame(dlg)
+    quota_card.setObjectName("sqCard")
+    qc_layout = QVBoxLayout(quota_card)
+    qc_layout.setContentsMargins(14, 12, 14, 12)
+    qc_layout.setSpacing(10)
+    qc_title = QLabel(i18n.tr("plan_pace_sec"), quota_card)
+    qc_title.setObjectName("sqSecTitle")
+    qc_layout.addWidget(qc_title)
+
+    new_row = QHBoxLayout()
+    new_row.setSpacing(8)
+    new_lbl = QLabel(i18n.tr("plan_new_limit"), quota_card)
+    new_lbl.setMinimumWidth(96)
+    new_row.addWidget(new_lbl)
+    new_spin = QSpinBox(quota_card)
+    new_spin.setRange(0, 200)
+    new_spin.setSingleStep(5)
+    new_spin.setSuffix(i18n.tr("plan_new_sfx"))
+    new_spin.setFixedWidth(116)
+    new_row.addWidget(new_spin)
+    new_row.addStretch(1)
+    chip_btns: dict[int, QPushButton] = {}
+    for val in (0, 5, 10, 20, 30):
+        chip = QPushButton(str(val), quota_card)
+        chip.setObjectName("sqChipBtn")
+        chip.setCheckable(True)
+        qconnect(chip.clicked, lambda _chk=False, v=val: new_spin.setValue(v))
+        new_row.addWidget(chip)
+        chip_btns[val] = chip
+    qc_layout.addLayout(new_row)
+
+    def _sync_chips(val: int) -> None:
+        for cv, cb in chip_btns.items():
+            cb.blockSignals(True)
+            cb.setChecked(cv == val)
+            cb.blockSignals(False)
+
+    qconnect(new_spin.valueChanged, _sync_chips)
+
+    rev_row = QHBoxLayout()
+    rev_row.setSpacing(8)
+    rev_lbl = QLabel(i18n.tr("plan_rev_limit"), quota_card)
+    rev_lbl.setMinimumWidth(96)
+    rev_row.addWidget(rev_lbl)
+    rev_spin = QSpinBox(quota_card)
+    rev_spin.setRange(20, 999)
+    rev_spin.setSingleStep(20)
+    rev_spin.setSuffix(i18n.tr("plan_rev_sfx"))
+    rev_spin.setFixedWidth(116)
+    rev_row.addWidget(rev_spin)
+    rev_hint = QLabel(i18n.tr("plan_rev_hint"), quota_card)
+    rev_hint.setObjectName("sqDlgSub")
+    rev_row.addWidget(rev_hint, 1)
+    qc_layout.addLayout(rev_row)
+
+    ret_row = QHBoxLayout()
+    ret_row.setSpacing(8)
+    ret_lbl = QLabel(i18n.tr("plan_ret_lbl"), quota_card)
+    ret_lbl.setMinimumWidth(96)
+    ret_row.addWidget(ret_lbl)
+    ret_combo = QComboBox(quota_card)
+    ret_row.addWidget(ret_combo, 1)
+    qc_layout.addLayout(ret_row)
+    root.addWidget(quota_card)
+
+    # Card 3: Weekly easy days (FSRS easyDaysPercentages)
+    easy_card = QFrame(dlg)
+    easy_card.setObjectName("sqCard")
+    ec_layout = QVBoxLayout(easy_card)
+    ec_layout.setContentsMargins(14, 12, 14, 12)
+    ec_layout.setSpacing(8)
+    ec_title = QLabel(i18n.tr("plan_easy_sec"), easy_card)
+    ec_title.setObjectName("sqSecTitle")
+    ec_title.setWordWrap(True)
+    ec_layout.addWidget(ec_title)
+
+    days_row = QHBoxLayout()
+    days_row.setSpacing(6)
+    day_btns: list[QPushButton] = []
+    for dk in ("wk_mon", "wk_tue", "wk_wed", "wk_thu", "wk_fri", "wk_sat", "wk_sun"):
+        dbtn = QPushButton(i18n.tr(dk), easy_card)
+        dbtn.setObjectName("sqDayToggle")
+        dbtn.setCheckable(True)
+        days_row.addWidget(dbtn, 1)
+        day_btns.append(dbtn)
+    ec_layout.addLayout(days_row)
+    root.addWidget(easy_card)
+
+    loaded_easy: list[float] = [1.0] * 7
+
+    def _populate_ret_combo(target_ret: float) -> None:
+        ret_combo.clear()
+        matched_idx = -1
+        for i, (rv, rlabel) in enumerate(_get_retention_choices()):
+            ret_combo.addItem(rlabel, rv)
+            if abs(rv - target_ret) < 0.005:
+                matched_idx = i
+        if matched_idx < 0:
+            ret_combo.addItem(i18n.tr("plan_ret_custom", p=round(target_ret * 100)), round(target_ret, 2))
+            matched_idx = ret_combo.count() - 1
+        ret_combo.setCurrentIndex(matched_idx)
+
+    def _load_conf_into_ui(conf_id: int) -> None:
+        nonlocal loaded_easy
+        conf = col.decks.get_config(int(conf_id)) or all_confs[0]
+        new_val = int((conf.get("new") or {}).get("perDay", 20))
+        rev_val = int((conf.get("rev") or {}).get("perDay", 200))
+        ret_val = float(conf.get("desiredRetention", 0.90) or 0.90)
+        raw_easy = list(conf.get("easyDaysPercentages") or [1.0] * 7)
+        while len(raw_easy) < 7:
+            raw_easy.append(1.0)
+        loaded_easy = [float(x) for x in raw_easy[:7]]
+
+        new_spin.setValue(max(0, min(200, new_val)))
+        _sync_chips(new_spin.value())
+        rev_spin.setValue(max(20, min(999, rev_val)))
+        _populate_ret_combo(ret_val)
+        for i, dbtn in enumerate(day_btns):
+            dbtn.setChecked(loaded_easy[i] < 0.99)
+        sub_lbl.setText(_describe_conf_sharing(col, conf, did))
+
+    _load_conf_into_ui(int(preset_combo.currentData()))
+    qconnect(
+        preset_combo.currentIndexChanged,
+        lambda _i: _load_conf_into_ui(int(preset_combo.currentData())),
+    )
+
+    # Footer row
+    btn_row = QHBoxLayout()
+    btn_row.setSpacing(8)
+    native_btn = QPushButton(i18n.tr("plan_native_btn"), dlg)
+    native_btn.setObjectName("sqGhostBtn")
+    cancel_btn = QPushButton(i18n.tr("common_cancel"), dlg)
+    cancel_btn.setObjectName("sqGhostBtn")
+    save_btn = QPushButton(i18n.tr("common_save"), dlg)
+    save_btn.setObjectName("sqPrimaryBtn")
+    save_btn.setDefault(True)
+    btn_row.addWidget(native_btn)
+    btn_row.addStretch(1)
+    btn_row.addWidget(cancel_btn)
+    btn_row.addWidget(save_btn)
+    root.addLayout(btn_row)
+
+    def _open_native() -> None:
+        dlg.reject()
+        if mw is not None and hasattr(mw, "onDeckConf"):
+            mw.onDeckConf(deck)
+
+    def _on_save() -> None:
+        chosen_cid = int(preset_combo.currentData())
+        conf = col.decks.get_config(chosen_cid)
+        if conf is None:
+            dlg.reject()
+            return
+        conf.setdefault("new", {})["perDay"] = int(new_spin.value())
+        conf.setdefault("rev", {})["perDay"] = int(rev_spin.value())
+        conf["desiredRetention"] = round(float(ret_combo.currentData() or 0.90), 2)
+        new_easy: list[float] = []
+        for i, dbtn in enumerate(day_btns):
+            if dbtn.isChecked():
+                prev = loaded_easy[i] if i < len(loaded_easy) else 1.0
+                new_easy.append(prev if prev < 0.99 else 0.5)
+            else:
+                new_easy.append(1.0)
+        conf["easyDaysPercentages"] = new_easy
+        col.decks.update_config(conf)
+
+        if chosen_cid != orig_conf_id:
+            fresh_deck = col.decks.get(did)
+            if fresh_deck is not None:
+                col.decks.set_config_id_for_deck_dict(fresh_deck, chosen_cid)
+                col.decks.save(fresh_deck)
+                prefix = str(fresh_deck.get("name", "")) + "::"
+                for other in col.decks.all():
+                    if str(other.get("name", "")).startswith(prefix) and int(other.get("conf", 0)) == orig_conf_id:
+                        col.decks.set_config_id_for_deck_dict(other, chosen_cid)
+                        col.decks.save(other)
+
+        fresh_deck = col.decks.get(did)
+        if fresh_deck is not None and (
+            fresh_deck.get("newLimit") is not None or fresh_deck.get("reviewLimit") is not None
+        ):
+            fresh_deck["newLimit"] = None
+            fresh_deck["reviewLimit"] = None
+            col.decks.save(fresh_deck)
+
+        dlg.accept()
+        if col_override is None:
+            _refresh_active_view()
+        _toast(
+            i18n.tr("plan_saved_toast", n=int(new_spin.value()), r=int(rev_spin.value())),
+            period=2200,
+            kind="success",
+        )
+
+    qconnect(native_btn.clicked, _open_native)
+    qconnect(cancel_btn.clicked, dlg.reject)
+    qconnect(save_btn.clicked, _on_save)
+
+    # Expose widgets cleanly for automated offline tests
+    dlg._sq_controls = {  # type: ignore[attr-defined]
+        "preset_combo": preset_combo,
+        "new_spin": new_spin,
+        "rev_spin": rev_spin,
+        "ret_combo": ret_combo,
+        "day_btns": day_btns,
+        "sub_lbl": sub_lbl,
+        "save_btn": save_btn,
+        "on_save": _on_save,
+    }
+    return dlg
+
+
+def _open_deck_plan_dialog(deck_id: int | None = None) -> None:
+    col = getattr(mw, "col", None) if mw is not None else None
+    if col is None:
+        return
+    if deck_id is None:
+        cur = col.decks.current()
+        if cur is None:
+            return
+        did = int(cur["id"])
+    else:
+        did = int(deck_id)
+    deck = col.decks.get(did)
+    if deck is None:
+        return
+    if col.decks.is_filtered(did):
+        if mw is not None and hasattr(mw, "onDeckConf"):
+            mw.onDeckConf(deck)
+        return
+    dlg = _build_deck_plan_dialog(did, parent=mw)
+    if dlg is not None:
+        dlg.exec()
+
+
+def _get_ahead_badge(card: Any, cfg: dict[str, Any]) -> str:
+    if mw is None or getattr(mw, "col", None) is None or card is None:
+        return ""
+    try:
+        ahead_deck = mw.col.decks.by_name(free_practice.AHEAD_DECK_NAME)
+        if ahead_deck is not None and int(card.did) == int(ahead_deck["id"]):
+            pct = int(round(float(cfg.get("early_review_weight", 0.5)) * 100))
+            return i18n.tr("ahead_badge_fmt", w=pct)
+    except Exception:
+        pass
+    return ""
+
+
+def on_card_will_show(text: str, card: Any, kind: str) -> str:
+    if kind not in ("reviewQuestion", "reviewAnswer", "previewQuestion", "previewAnswer"):
+        return text
+
+    try:
+        note = card.note()
+    except Exception:
+        return text
+
+    cfg = get_cfg()
+    ahead_badge = _get_ahead_badge(card, cfg)
+    fields = deck_registry.extract_note_fields(note)
+    col = getattr(mw, "col", None) if mw is not None else None
+    primary_text = str(fields.get("english") or fields.get("word") or "")
+    lang = languages.resolve_card_language(col, card=card, note=note, primary_text=primary_text)
+
+    if fields["kind"] == "phrase":
+        english = str(fields.get("english") or "").strip()
+        if english:
+            return web_assets.inject_phrase_card_ui(
+                card_html=text,
+                english=english,
+                line_text=str(fields.get("line") or "").strip(),
+                is_answer=kind.endswith("Answer"),
+                ahead_badge=ahead_badge,
+                mode=str(cfg.get("mode", "syllable")),
+                lang=lang,
+            )
+        return text
+
+    if fields["kind"] != "word":
+        return text
+
+    word = str(fields.get("word") or "").strip()
+    if not word or len(word) > 40:
+        return text
+
+    _reset_stats_if_new_day()
+    syllables = syllabifier.syllabify(word, lang=lang)
+    example_en = str(fields.get("example_en") or "").strip()
+
+    if kind.endswith("Question"):
+        _last_card_result.pop(card.id, None)
+        phonetic_us = str(fields.get("phonetic_us") or "").strip()
+        phonetic_uk = str(fields.get("phonetic_uk") or "").strip()
+        meaning_cn = str(fields.get("meaning_cn") or "")
+        return web_assets.inject_front_ui(
+            card_html=text,
+            word=word,
+            phonetic_us=phonetic_us,
+            phonetic_uk=phonetic_uk,
+            meaning_cn_html=meaning_cn,
+            example_en=example_en,
+            syllables=syllables,
+            cfg=cfg,
+            stats=_session_stats,
+            ahead_badge=ahead_badge,
+            lang=lang,
+        )
+
+    last_res = _last_card_result.get(card.id)
+    return web_assets.inject_back_ui(
+        card_html=text,
+        word=word,
+        syllables=syllables,
+        last_result=last_res,
+        cfg=cfg,
+        example_en=example_en,
+        ahead_badge=ahead_badge,
+        lang=lang,
+    )
+
+
+def _start_deck_review(did: int) -> None:
+    if mw is None or getattr(mw, "col", None) is None or not did:
+        return
+    mw.col.decks.select(did)
+    if getattr(mw, "state", None) == "review":
+        mw.reset()
+    else:
+        mw.moveToState("review")
+
+
+def _cleanup_temp_decks() -> None:
+    if mw is None or getattr(mw, "col", None) is None:
+        return
+    n = free_practice.cleanup_free_decks(mw.col, get_cfg())
+    if getattr(mw, "state", None) == "deckBrowser" and getattr(mw, "deckBrowser", None) is not None:
+        mw.deckBrowser.refresh()
+    else:
+        mw.moveToState("deckBrowser")
+    if n > 0:
+        _toast(i18n.tr("toast_temp_cleared"), period=2000, kind="success")
+    else:
+        _toast(i18n.tr("toast_no_temp"), period=1800, kind="info")
+
+
+def _set_early_weight(weight: float) -> None:
+    cfg = get_cfg()
+    cfg["early_review_weight"] = float(weight)
+    save_cfg(cfg)
+
+
+def _open_free_picker(initial_deck_id: int | None = None, initial_tab: int = 0) -> None:
+    if mw is None or getattr(mw, "col", None) is None:
+        return
+    dlg = free_practice.build_free_practice_dialog(
+        parent=mw,
+        col=mw.col,
+        get_cfg_fn=get_cfg,
+        set_mode_fn=lambda m: _set_mode(m, notify=False, refresh=False),
+        on_start_did_cb=_start_deck_review,
+        on_cleanup_cb=_refresh_active_view,
+        initial_deck_id=initial_deck_id,
+        set_weight_fn=_set_early_weight,
+        initial_tab=initial_tab,
+    )
+    dlg.exec()
+
+
+def _open_self_test(initial_mode: str | None = None, exam_mode: bool = False) -> None:
+    if mw is None or getattr(mw, "col", None) is None:
+        return
+    cfg = get_cfg()
+    tag = (cfg.get("mistake_tag") or "拼写易错").strip()
+    dlg = self_test.build_self_test_dialog(
+        mw.col,
+        parent=mw,
+        initial_mode=initial_mode,
+        exam_mode=exam_mode,
+        mistake_tag=tag,
+        on_changed_cb=_refresh_active_view,
+        cfg=cfg,
+    )
+    dlg.exec()
+
+
+def on_reviewer_will_answer_card(
+    ease_tuple: tuple[bool, Any],
+    reviewer: Any,
+    card: Any,
+) -> tuple[bool, Any]:
+    if mw is None or getattr(mw, "col", None) is None or card is None:
+        return ease_tuple
+    try:
+        ahead_deck = mw.col.decks.by_name(free_practice.AHEAD_DECK_NAME)
+        if ahead_deck is not None and int(card.did) == int(ahead_deck["id"]):
+            orig_s = float(card.memory_state.stability) if card.memory_state is not None else 0.0
+            _pending_ahead_snapshot[int(card.id)] = (int(card.ivl), orig_s)
+    except Exception:
+        pass
+    return ease_tuple
+
+
+def on_reviewer_did_answer_card(reviewer: Any, card: Any, ease: int) -> None:
+    if card is None:
+        return
+    cfg = get_cfg()
+    mode = cfg.get("mode", "syllable")
+    snap = _pending_ahead_snapshot.pop(int(card.id), None)
+    eff_w = float(cfg.get("early_review_weight", 0.5)) if snap is not None else 1.0
+    try:
+        note = card.note()
+        fields = deck_registry.extract_note_fields(note)
+        if fields["kind"] == "word" and fields.get("word") and mode in ("listen", "off"):
+            word = str(fields["word"]).strip()
+            _record_mode_progress(
+                mode,
+                word,
+                passed_first_try=(ease in (3, 4)),
+                is_corrected=(ease in (1, 2)),
+            )
+            proficiency.record_study_event(word, mode=mode, ease=ease, card=card, weight=eff_w)
+        elif fields["kind"] == "phrase" and fields.get("english"):
+            proficiency.record_phrase_event(str(fields["english"]).strip(), ease=ease, weight=eff_w)
+    except Exception:
+        pass
+
+    if snap is None or ease not in (2, 3, 4):
+        return
+    if mw is None or getattr(mw, "col", None) is None:
+        return
+    weight = float(cfg.get("early_review_weight", 0.5))
+    try:
+        res = free_practice.apply_early_review_weight(mw.col, int(card.id), snap[0], snap[1], weight)
+        if res is not None and 0.0 < weight < 1.0:
+            _toast(
+                i18n.tr("toast_ahead_saved", w=int(round(weight * 100)), ivl=res[0]),
+                period=1500,
+                kind="info",
+            )
+    except Exception:
+        pass
+
+
+def _render_finished_overview(overview: Any) -> None:
+    """Render calm progress & next-step card in place of Anki's bare SvelteKit congrats page."""
+    col = getattr(mw, "col", None) if mw is not None else None
+    cur = col.decks.current() if col is not None else None
+    deck_name = cur["name"] if cur is not None else i18n.tr("plan_cur_deck")
+    did = int(cur["id"]) if cur is not None else 0
+    is_filtered = bool(col is not None and did and col.decks.is_filtered(did))
+
+    studied = total = unstudied = 0
+    ahead_count = 0
+    ahead_days = 7
+    if col is not None and did and not is_filtered:
+        studied, total, unstudied = free_practice.get_deck_progress(col, did)
+        escaped = deck_name.replace('"', '\\"')
+        ahead_count = len(col.find_cards(f'deck:"{escaped}" prop:due>=1 prop:due<=7'))
+        if ahead_count == 0:
+            ahead_days = 30
+            ahead_count = len(col.find_cards(f'deck:"{escaped}" prop:due>=1 prop:due<=30'))
+
+    cfg = get_cfg()
+    _, exam_date_str = deck_registry.get_goal_meta(cfg)
+    hstats = heatmap.compute_study_stats(col, exam_date_str, cfg=cfg)
+    _reset_stats_if_new_day()
+    spell_total = int(_session_stats.get("total", 0))
+    spell_acc = (
+        round(100 * int(_session_stats.get("first_try_pass", 0)) / spell_total)
+        if spell_total > 0
+        else None
+    )
+
+    body = app_theme.render_finished_overview(
+        deck_name=deck_name,
+        is_filtered=is_filtered,
+        studied=studied,
+        total=total,
+        unstudied=unstudied,
+        ahead_count=ahead_count,
+        ahead_days=ahead_days,
+        today_reviews=int(hstats.get("today_reviews", 0)),
+        streak=int(hstats.get("streak", 0)),
+        spell_total=spell_total,
+        spell_acc=spell_acc,
+    )
+    overview.web.stdHtml(body, css=["css/overview.css"], context=overview)
+
+
+def _install_overview_finished_patch() -> None:
+    try:
+        from aqt.overview import Overview
+    except Exception:
+        return
+    if getattr(Overview, "_sq_patched_finished", False):
+        return
+    orig_show_finished = Overview._show_finished_screen
+
+    def _sq_show_finished(self_ov: Any) -> None:
+        try:
+            _render_finished_overview(self_ov)
+        except Exception:
+            orig_show_finished(self_ov)
+
+    Overview._show_finished_screen = _sq_show_finished  # type: ignore[method-assign]
+    Overview._sq_patched_finished = True  # type: ignore[attr-defined]
+
+
+def on_webview_will_set_content(web_content: Any, context: Any) -> None:
+    try:
+        from aqt.deckbrowser import DeckBrowser, DeckBrowserBottomBar
+        from aqt.overview import Overview, OverviewBottomBar
+        from aqt.reviewer import ReviewerBottomBar
+        from aqt.toolbar import Toolbar, TopToolbar
+    except Exception:
+        return
+
+    if isinstance(context, DeckBrowser):
+        _reset_stats_if_new_day()
+        cfg = get_cfg()
+        web_content.head += app_theme.DECK_BROWSER_CSS
+        rated_today = 0
+        ahead_count = 0
+        ahead_days = 3
+        mistake_cnt = 0
+        total_due = 0
+        next_deck_label = ""
+        active_temp = None
+        picker_decks: list[dict[str, Any]] = []
+        active_picker_did = 0
+        picker_groups: list[dict[str, Any]] = []
+        deck_meta: dict[int, dict[str, Any]] = {}
+        heat_html = ""
+        is_empty_col = False
+        if mw is not None and getattr(mw, "col", None) is not None:
+            try:
+                is_empty_col = int(mw.col.card_count()) == 0
+                free_practice.cleanup_empty_temp_decks(mw.col, cfg)
+                roles = deck_registry.resolve_roles(mw.col, cfg)
+                total_due, _, next_name, _ = free_practice.find_next_due_deck(mw.col)
+                next_deck_label = free_practice.short_deck_label(next_name)
+                active_temp = free_practice.get_active_temp_deck(mw.col)
+                rated_today = len(mw.col.find_cards("rated:1"))
+                ahead_count = len(mw.col.find_cards("prop:due>=1 prop:due<=3"))
+                if ahead_count == 0:
+                    ahead_days = 7
+                    ahead_count = len(mw.col.find_cards("prop:due>=1 prop:due<=7"))
+                tag = (cfg.get("mistake_tag") or "拼写易错").strip()
+                if tag:
+                    mistake_cnt = len(mw.col.find_cards(f"tag:{tag}"))
+                raw_decks = free_practice.list_practice_decks(mw.col)
+                for d in raw_decks:
+                    d_lang = languages.detect_deck_language(mw.col, int(d["id"]), str(d["name"]))
+                    short_lbl = free_practice.short_deck_label(d["name"])
+                    if d_lang != "en":
+                        short_lbl = f"[{languages.get_lang_meta(d_lang)['short']}] {short_lbl}"
+                    picker_decks.append(
+                        {
+                            "id": int(d["id"]),
+                            "name": d["name"],
+                            "short_name": short_lbl,
+                            "count": int(d["count"]),
+                            "lang": d_lang,
+                        }
+                    )
+                valid_ids = {d["id"] for d in picker_decks}
+                chosen_did = int(_picker_state.get("deck_id") or 0)
+                if chosen_did not in valid_ids:
+                    core_did_r = int(roles.get("core_did") or 0)
+                    chosen_did = core_did_r if core_did_r in valid_ids else (picker_decks[0]["id"] if picker_decks else 0)
+                active_picker_did = chosen_did
+                if active_picker_did:
+                    picker_groups = free_practice.get_deck_groups(mw.col, active_picker_did, group_size=20)
+                for td in mw.col.decks.all():
+                    td_id = int(td["id"])
+                    td_name = str(td.get("name", ""))
+                    if "::" in td_name or td_name.strip().lower() in _DEFAULT_DECK_NAMES or mw.col.decks.is_filtered(td_id):
+                        continue
+                    studied_d, total_d, _ = free_practice.get_deck_progress(mw.col, td_id)
+                    d_conf = mw.col.decks.config_dict_for_deck_id(td_id)
+                    new_limit = int((d_conf.get("new") or {}).get("perDay", 20))
+                    d_lang = languages.detect_deck_language(mw.col, td_id, td_name)
+                    deck_meta[td_id] = {
+                        "studied": int(studied_d),
+                        "total": int(total_d),
+                        "paused": bool(new_limit == 0 and studied_d == 0),
+                        "lang": d_lang,
+                        "lang_short": languages.get_lang_meta(d_lang)["short"],
+                    }
+                has_non_en = any(m.get("lang", "en") != "en" for m in deck_meta.values())
+                if has_non_en:
+                    for m in deck_meta.values():
+                        m["show_lang"] = True
+                checkup_nudge: dict[str, Any] | None = None
+                tomorrow_due = 0
+                _, exam_date_str = deck_registry.get_goal_meta(cfg)
+                if (not is_empty_col) and cfg.get("show_home_heatmap", True):
+                    hstats = heatmap.compute_study_stats(mw.col, exam_date_str, cfg=cfg)
+                    tomorrow_due = int(hstats.get("tomorrow_due", 0))
+                    checkup_nudge = self_test.compute_checkup_nudge(mw.col, tag or "拼写易错", cfg=cfg)
+                    learner_profile = proficiency.compute_learner_profile(
+                        mw.col, hstats=hstats, checkup_nudge=checkup_nudge
+                    )
+                    heat_html = heatmap.render_heatmap_card(
+                        hstats,
+                        _session_stats,
+                        checkup_nudge=checkup_nudge,
+                        total_due=total_due,
+                        mistake_cnt=mistake_cnt,
+                        ahead_count=ahead_count,
+                        learner_profile=learner_profile,
+                    )
+                elif not is_empty_col:
+                    checkup_nudge = self_test.compute_checkup_nudge(mw.col, tag or "拼写易错", cfg=cfg)
+            except Exception:
+                checkup_nudge = None
+                tomorrow_due = 0
+        else:
+            checkup_nudge = None
+            tomorrow_due = 0
+        drawer_open = bool(_picker_state.pop("open", False))
+        weight_pct = int(round(float(cfg.get("early_review_weight", 0.5)) * 100))
+        hero_html = app_theme.render_hero_home_panel(
+            cfg=cfg,
+            total_due=total_due,
+            next_deck_label=next_deck_label,
+            active_temp=active_temp,
+            mistake_cnt=mistake_cnt,
+            rated_today=rated_today,
+            ahead_count=ahead_count,
+            ahead_days=ahead_days,
+            weight_pct=weight_pct,
+            picker_decks=picker_decks,
+            active_picker_did=active_picker_did,
+            picker_groups=picker_groups,
+            drawer_open=drawer_open,
+            mode_stats=_get_mode_progress_summary(),
+            checkup_nudge=checkup_nudge,
+            tomorrow_due=tomorrow_due,
+            is_empty_col=is_empty_col,
+            available_update=_pending_update_info,
+        )
+        hide_temp_js = app_theme.render_deck_enhancements_script(
+            (free_practice.FREE_DECK_NAME, free_practice.DRILL_DECK_NAME, free_practice.AHEAD_DECK_NAME),
+            deck_meta,
+            is_empty_col=is_empty_col,
+        )
+        body = hero_html + (web_content.body or "")
+        if heat_html:
+            body = body + heat_html
+        body = body + hide_temp_js
+        web_content.body = body
+    elif isinstance(context, (Toolbar, TopToolbar)):
+        web_content.head += app_theme.TOOLBAR_CSS
+    elif isinstance(context, DeckBrowserBottomBar):
+        web_content.head += app_theme.DECK_BOTTOM_CSS
+        web_content.body = app_theme.wrap_bottom_bar_html(web_content.body or "", i18n.tr("bottom_manage_decks"))
+    elif isinstance(context, OverviewBottomBar):
+        web_content.head += app_theme.DECK_BOTTOM_CSS
+        web_content.body = app_theme.wrap_bottom_bar_html(web_content.body or "", i18n.tr("bottom_deck_options"))
+    elif isinstance(context, Overview):
+        web_content.head += app_theme.OVERVIEW_CSS
+        if 'id="sq-finished-card"' not in (web_content.body or ""):
+            is_filtered = False
+            if mw is not None and getattr(mw, "col", None) is not None:
+                try:
+                    cur = mw.col.decks.current()
+                    if cur is not None:
+                        is_filtered = bool(mw.col.decks.is_filtered(cur["id"]))
+                except Exception:
+                    pass
+            web_content.body = (web_content.body or "") + app_theme.render_overview_actions(is_filtered)
+    elif isinstance(context, ReviewerBottomBar):
+        web_content.head += app_theme.BOTTOM_BAR_CSS
+    else:
+        try:
+            from aqt.editor import Editor
+            from aqt.stats import DeckStats, NewDeckStats
+
+            if isinstance(context, Editor):
+                web_content.head += app_theme.EDITOR_CSS
+            elif isinstance(context, (NewDeckStats, DeckStats)):
+                web_content.head += app_theme.STATS_WEB_CSS
+        except Exception:
+            pass
+
+
+def on_js_message(handled: tuple[bool, Any], message: str, context: Any) -> tuple[bool, Any]:
+    if not isinstance(message, str) or not message.startswith("sequoia:"):
+        return handled
+
+    if message.startswith("sequoia:speak_sentence:"):
+        encoded = message[len("sequoia:speak_sentence:") :]
+        lang = "en"
+        if len(encoded) > 3 and encoded[2] == ":" and encoded[:2] in languages.SUPPORTED_LANGS:
+            lang = encoded[:2]
+            encoded = encoded[3:]
+        tts_player.speak_sentence_async(mw, urllib.parse.unquote(encoded), lang=lang)
+        return (True, None)
+
+    parts = message.split(":")
+    cmd = parts[1] if len(parts) > 1 else ""
+
+    if cmd == "replay":
+        if mw is not None and getattr(mw, "reviewer", None) is not None:
+            mw.reviewer.replayAudio()
+        return (True, None)
+
+    if cmd == "ans":
+        if (
+            mw is not None
+            and getattr(mw, "reviewer", None) is not None
+            and getattr(mw.reviewer, "state", None) == "question"
+        ):
+            mw.reviewer._showAnswer()
+        return (True, None)
+
+    if cmd == "set_mode" and len(parts) >= 3:
+        _set_mode(parts[2], notify=False)
+        return (True, None)
+
+    if cmd == "toggle_hint":
+        _toggle_bool_setting("show_meaning_hint")
+        return (True, None)
+
+    if cmd == "toggle_sound":
+        _toggle_bool_setting("sound_effects")
+        return (True, None)
+
+    if cmd == "open_mistakes":
+        _open_mistake_book()
+        return (True, None)
+
+    if cmd == "open_stats":
+        _show_overview_stats_dialog()
+        return (True, None)
+
+    if cmd == "open_settings":
+        _open_settings_dialog()
+        return (True, None)
+
+    if cmd == "import_apkg":
+        if mw is not None and hasattr(mw, "onImport"):
+            mw.onImport()
+        return (True, None)
+
+    if cmd == "open_update":
+        _open_update_dialog()
+        return (True, None)
+
+    if cmd == "open_data_dir":
+        _open_data_folder()
+        return (True, None)
+
+    if cmd == "open_quiz":
+        mode_arg = parts[2] if len(parts) >= 3 else None
+        _open_self_test(mode_arg, exam_mode=False)
+        return (True, None)
+
+    if cmd == "open_exam":
+        mode_arg = parts[2] if len(parts) >= 3 else None
+        _open_self_test(mode_arg, exam_mode=True)
+        return (True, None)
+
+    if cmd == "guide" and len(parts) >= 3 and mw is not None and getattr(mw, "col", None) is not None:
+        g_action = parts[2]
+        tag = (get_cfg().get("mistake_tag") or "拼写易错").strip()
+        if g_action == "main_syllable":
+            _set_mode("syllable", notify=False, refresh=False)
+            total_due, next_did, _, _ = free_practice.find_next_due_deck(mw.col)
+            if total_due > 0 and next_did:
+                _start_deck_review(next_did)
+            else:
+                _refresh_active_view()
+                _toast(i18n.tr("toast_main_done"), period=1800, kind="success")
+        elif g_action == "phrase_listen":
+            _set_mode("listen", notify=False, refresh=False)
+            roles = deck_registry.resolve_roles(mw.col, get_cfg())
+            phr_did = int(roles.get("phrase_did") or 0)
+            phr_name = str(roles.get("phrase_name") or "")
+            if phr_did > 0 and phr_name:
+                did_p, cnt_p = free_practice.start_random_practice(mw.col, phr_name, "all", count=20, reschedule=False)
+                if cnt_p > 0:
+                    _start_deck_review(did_p)
+                else:
+                    _start_deck_review(phr_did)
+            else:
+                _refresh_active_view()
+                _toast(i18n.tr("toast_no_phrase"), period=2200, kind="warn")
+        elif g_action == "mistakes_blind":
+            _set_mode("blind", notify=False, refresh=False)
+            did_m, cnt_m = free_practice.start_mistake_drill(mw.col, tag)
+            if cnt_m > 0:
+                _start_deck_review(did_m)
+            else:
+                _refresh_active_view()
+                _toast(i18n.tr("err_empty_toast"), period=2200, kind="success")
+        elif g_action == "ahead_listen":
+            _set_mode("listen", notify=False, refresh=False)
+            for d in (3, 7, 30):
+                did_a, cnt_a = free_practice.start_review_ahead(mw.col, None, ahead_days=d, count=20)
+                if cnt_a > 0:
+                    _start_deck_review(did_a)
+                    return (True, None)
+            _refresh_active_view()
+            _toast(i18n.tr("toast_no_ahead_30"), period=2000, kind="info")
+        elif g_action == "today_listen":
+            _set_mode("listen", notify=False, refresh=False)
+            did_t, cnt_t = free_practice.start_random_practice(mw.col, None, "today", count=20, reschedule=False)
+            if cnt_t > 0:
+                _start_deck_review(did_t)
+            else:
+                _refresh_active_view()
+                _toast(i18n.tr("toast_no_today_words"), period=2000, kind="info")
+        return (True, None)
+
+    if cmd == "deck_plan":
+        _open_deck_plan_dialog(None)
+        return (True, None)
+
+    if cmd == "quick_add":
+        quick_add.open_quick_add_dialog(on_saved_cb=_refresh_active_view, cfg=get_cfg())
+        return (True, None)
+
+    if cmd == "open_free_picker":
+        initial_did = None
+        initial_tab = 0
+        if len(parts) >= 3:
+            if parts[2] == "ahead":
+                initial_tab = 2
+            elif parts[2] == "random":
+                initial_tab = 1
+        if mw is not None and getattr(mw, "state", None) == "overview" and getattr(mw, "col", None) is not None:
+            try:
+                cur = mw.col.decks.current()
+                if cur is not None:
+                    initial_did = int(cur["id"])
+            except Exception:
+                pass
+        _open_free_picker(initial_deck_id=initial_did, initial_tab=initial_tab)
+        return (True, None)
+
+    if cmd == "go_home":
+        if mw is not None:
+            mw.moveToState("deckBrowser")
+            if getattr(mw, "deckBrowser", None) is not None:
+                mw.deckBrowser.refresh()
+        return (True, None)
+
+    if cmd == "start_today_study":
+        if mw is not None and getattr(mw, "col", None) is not None:
+            total_due, next_did, _, _ = free_practice.find_next_due_deck(mw.col)
+            if total_due > 0 and next_did:
+                _start_deck_review(next_did)
+            else:
+                _toast(i18n.tr("toast_all_done"), period=2000, kind="success")
+        return (True, None)
+
+    if cmd == "resume_temp":
+        if mw is not None and getattr(mw, "col", None) is not None:
+            active = free_practice.get_active_temp_deck(mw.col)
+            if active is not None:
+                _start_deck_review(active[0])
+            else:
+                _toast(i18n.tr("toast_no_unfinished"), period=1800, kind="info")
+                if getattr(mw, "state", None) == "deckBrowser" and getattr(mw, "deckBrowser", None) is not None:
+                    mw.deckBrowser.refresh()
+                else:
+                    mw.moveToState("deckBrowser")
+        return (True, None)
+
+    if cmd == "select_picker_deck" and len(parts) >= 3 and parts[2].isdigit():
+        _picker_state["deck_id"] = int(parts[2])
+        _picker_state["open"] = True
+        if mw is not None and getattr(mw, "deckBrowser", None) is not None:
+            mw.deckBrowser.refresh()
+        return (True, None)
+
+    if cmd == "start_group" and len(parts) >= 4 and parts[2].isdigit() and parts[3].isdigit():
+        if mw is not None and getattr(mw, "col", None) is not None:
+            _picker_state["open"] = False
+            did_src = int(parts[2])
+            gidx = int(parts[3])
+            did_flt, cnt = free_practice.start_group_by_index(mw.col, did_src, gidx, group_size=20, reschedule=False)
+            if cnt <= 0:
+                _toast(i18n.tr("toast_group_empty"), period=2000, kind="warn")
+            else:
+                _start_deck_review(did_flt)
+        return (True, None)
+
+    if cmd == "review_ahead_smart":
+        if mw is not None and getattr(mw, "col", None) is not None:
+            for d in (3, 7, 30):
+                did, cnt = free_practice.start_review_ahead(mw.col, None, ahead_days=d, count=20)
+                if cnt > 0:
+                    _start_deck_review(did)
+                    return (True, None)
+            _toast(i18n.tr("toast_no_ahead_hint"), period=2400, kind="warn")
+        return (True, None)
+
+    if cmd == "free_today":
+        n = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 20
+        if mw is not None and getattr(mw, "col", None) is not None:
+            did, cnt = free_practice.start_random_practice(mw.col, None, "today", count=n, reschedule=False)
+            if cnt <= 0:
+                _toast(i18n.tr("toast_no_today_hint"), period=2400, kind="info")
+            else:
+                _start_deck_review(did)
+        return (True, None)
+
+    if cmd == "free_random":
+        n = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 20
+        if mw is not None and getattr(mw, "col", None) is not None:
+            roles = deck_registry.resolve_roles(mw.col, get_cfg())
+            deck_name = str(roles.get("core_name") or "") or None
+            did, cnt = free_practice.start_random_practice(mw.col, deck_name, "all", count=n, reschedule=False)
+            if cnt <= 0:
+                _toast(i18n.tr("toast_no_cards"), period=2000, kind="warn")
+            else:
+                _start_deck_review(did)
+        return (True, None)
+
+    if cmd == "free_current":
+        n = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 20
+        if mw is not None and getattr(mw, "col", None) is not None:
+            cur = mw.col.decks.current()
+            deck_name = cur["name"] if cur is not None else None
+            did, cnt = free_practice.start_random_practice(mw.col, deck_name, "all", count=n, reschedule=False)
+            if cnt <= 0:
+                _toast(i18n.tr("toast_deck_no_cards"), period=2000, kind="warn")
+            else:
+                _start_deck_review(did)
+        return (True, None)
+
+    if cmd == "cleanup_free":
+        _cleanup_temp_decks()
+        return (True, None)
+
+    if cmd == "cleanup_and_home":
+        if mw is not None and getattr(mw, "col", None) is not None:
+            free_practice.cleanup_free_decks(mw.col, get_cfg())
+            mw.moveToState("deckBrowser")
+            if getattr(mw, "deckBrowser", None) is not None:
+                mw.deckBrowser.refresh()
+            _toast(i18n.tr("toast_session_saved"), period=1800, kind="success")
+        return (True, None)
+
+    if cmd == "extend_new":
+        delta = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 10
+        if mw is not None and getattr(mw, "col", None) is not None:
+            roles = deck_registry.resolve_roles(mw.col, get_cfg())
+            core_did = int(roles.get("core_did") or 0)
+            if core_did <= 0:
+                _toast(i18n.tr("toast_no_core"), period=2200, kind="warn")
+            else:
+                _extend_deck_with_guard(core_did, delta)
+        return (True, None)
+
+    if cmd == "extend_current":
+        delta = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 10
+        if mw is not None and getattr(mw, "col", None) is not None:
+            cur = mw.col.decks.current()
+            if cur is not None:
+                _extend_deck_with_guard(int(cur["id"]), delta)
+        return (True, None)
+
+    if cmd == "review_ahead":
+        days = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 3
+        cnt_lim = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else 20
+        if mw is not None and getattr(mw, "col", None) is not None:
+            did, cnt = free_practice.start_review_ahead(mw.col, None, ahead_days=days, count=cnt_lim)
+            if cnt <= 0:
+                _toast(i18n.tr("toast_no_due_days", d=days), period=2400, kind="info")
+            else:
+                _start_deck_review(did)
+        return (True, None)
+
+    if cmd == "review_ahead_current":
+        days = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 7
+        cnt_lim = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else 20
+        if mw is not None and getattr(mw, "col", None) is not None:
+            cur = mw.col.decks.current()
+            deck_name = cur["name"] if cur is not None else None
+            did, cnt = free_practice.start_review_ahead(mw.col, deck_name, ahead_days=days, count=cnt_lim)
+            if cnt <= 0:
+                _toast(i18n.tr("toast_deck_no_ahead", d=days), period=2200, kind="info")
+            else:
+                _start_deck_review(did)
+        return (True, None)
+
+    if cmd == "mark_mistake":
+        _reset_stats_if_new_day()
+        _session_stats["mistakes"] += 1
+        _save_stats()
+        cfg = get_cfg()
+        if cfg.get("auto_tag_mistakes", True) and mw is not None and getattr(mw, "col", None) is not None:
+            card = getattr(getattr(mw, "reviewer", None), "card", None) or getattr(context, "card", None)
+            if card is not None:
+                try:
+                    note = card.note()
+                    tag = (cfg.get("mistake_tag") or "拼写易错").strip()
+                    if tag and not note.has_tag(tag):
+                        note.add_tag(tag)
+                        mw.col.update_note(note)
+                except Exception:
+                    pass
+        return (True, None)
+
+    if cmd == "result" and len(parts) >= 3:
+        status = parts[2]
+        _reset_stats_if_new_day()
+        if status in ("pass", "corrected"):
+            _session_stats["total"] += 1
+            if status == "pass":
+                _session_stats["first_try_pass"] += 1
+            else:
+                _session_stats["corrected"] += 1
+            cfg = get_cfg()
+            card = getattr(getattr(mw, "reviewer", None), "card", None) or getattr(context, "card", None)
+            word_txt = ""
+            if card is not None:
+                final_status = status
+                try:
+                    note = card.note()
+                    _nf = deck_registry.extract_note_fields(note)
+                    word_txt = str(_nf.get("word") or _nf.get("english") or "").strip()
+                    if not word_txt and "Word" in note:
+                        word_txt = (note["Word"] or "").strip()
+                    if (
+                        status == "pass"
+                        and cfg.get("auto_clear_mastered_mistake", True)
+                        and mw is not None
+                        and getattr(mw, "col", None) is not None
+                    ):
+                        tag = (cfg.get("mistake_tag") or "拼写易错").strip()
+                        if tag and note.has_tag(tag):
+                            note.remove_tag(tag)
+                            mw.col.update_note(note)
+                            final_status = "mastered"
+                except Exception:
+                    pass
+                _last_card_result[card.id] = final_status
+            _record_mode_progress(
+                str(cfg.get("mode", "syllable")),
+                word_txt,
+                passed_first_try=(status == "pass"),
+                is_corrected=(status == "corrected"),
+            )
+            if word_txt:
+                eff_w = 1.0
+                try:
+                    if card is not None and mw is not None and getattr(mw, "col", None) is not None:
+                        ahead_d = mw.col.decks.by_name(free_practice.AHEAD_DECK_NAME)
+                        if ahead_d is not None and int(card.did) == int(ahead_d["id"]):
+                            eff_w = float(cfg.get("early_review_weight", 0.5))
+                except Exception:
+                    pass
+                proficiency.record_study_event(
+                    word_txt,
+                    mode=str(cfg.get("mode", "syllable")),
+                    outcome=status,
+                    card=card,
+                    weight=eff_w,
+                )
+        return (True, None)
+
+    return handled
+
+
+def _extend_deck_with_guard(did: int, delta: int = 10) -> None:
+    if mw is None or getattr(mw, "col", None) is None or not did:
+        return
+    _, _, unstudied = free_practice.get_deck_progress(mw.col, int(did))
+    if unstudied <= 0:
+        _toast(i18n.tr("toast_deck_new_done"), period=2400, kind="info")
+        return
+    free_practice.extend_deck_new_today(mw.col, int(did), delta)
+    _start_deck_review(int(did))
+
+
+def on_deck_options_menu(menu: Any, deck_id: int) -> None:
+    """Apply cohesive Light/Dark popup menu styling, aligned labels, and remove redundant submenus."""
+    col = getattr(mw, "col", None) if mw is not None else None
+    did = int(deck_id)
+    if col is not None and not col.decks.is_filtered(did) and hasattr(menu, "actions"):
+        actions = list(menu.actions())
+        first_act = actions[0] if actions else None
+        group_act = QAction(i18n.tr("dmenu_groups"), menu)
+        plus_act = QAction(i18n.tr("dmenu_plus10"), menu)
+        plan_act = QAction(i18n.tr("dmenu_plan"), menu)
+        qconnect(group_act.triggered, lambda: _open_free_picker(initial_deck_id=did, initial_tab=0))
+        qconnect(plus_act.triggered, lambda: _extend_deck_with_guard(did, 10))
+        qconnect(plan_act.triggered, lambda: _open_deck_plan_dialog(did))
+        if first_act is not None:
+            menu.insertAction(first_act, group_act)
+            menu.insertAction(first_act, plus_act)
+            menu.insertAction(first_act, plan_act)
+            menu.insertSeparator(first_act)
+        else:
+            menu.addAction(group_act)
+            menu.addAction(plus_act)
+            menu.addAction(plan_act)
+
+        def _sanitize_deck_menu() -> None:
+            _OPT_NAMES = frozenset({
+                "选项", "選項", "options", "optionen", "параметры", "настройки",
+                "オプション", "옵션", "opciones", "خيارات",
+            })
+            _REN_NAMES = frozenset({
+                "重命名", "重新命名", "rename", "umbenennen", "renommer",
+                "переименовать", "名前を変更", "이름 변경", "renombrar", "إعادة تسمية",
+            })
+            _EXP_NAMES = frozenset({
+                "导出", "匯出", "export", "exportieren", "exporter",
+                "экспортировать", "экспорт", "書き出す", "エクスポート", "내보내기", "exportar", "تصدير",
+            })
+            _DEL_NAMES = frozenset({
+                "删除", "刪除", "delete", "löschen", "supprimer",
+                "удалить", "削除", "삭제", "eliminar", "حذف",
+            })
+            fsrs_sub = getattr(menu, "fsrs_helper_submenu", None)
+            for act in list(menu.actions()):
+                sub_menu = act.menu()
+                txt = (act.text() or "").replace("&", "").strip()
+                low_txt = txt.lower().rstrip(".…")
+                if (
+                    (sub_menu is not None and (sub_menu is fsrs_sub or "fsrs" in low_txt))
+                    or "fsrs" in low_txt
+                    or low_txt in _OPT_NAMES
+                ):
+                    menu.removeAction(act)
+                    continue
+                if low_txt in _REN_NAMES:
+                    act.setText(i18n.tr("dmenu_rename"))
+                elif low_txt in _EXP_NAMES:
+                    act.setText(i18n.tr("dmenu_export"))
+                elif low_txt in _DEL_NAMES:
+                    act.setText(i18n.tr("dmenu_delete"))
+
+            # Prune leading, trailing, or consecutive separators left behind after removals
+            prev_sep = True
+            for act in list(menu.actions()):
+                if act.isSeparator():
+                    if prev_sep:
+                        menu.removeAction(act)
+                    else:
+                        prev_sep = True
+                else:
+                    prev_sep = False
+            cur_acts = list(menu.actions())
+            while cur_acts and cur_acts[-1].isSeparator():
+                menu.removeAction(cur_acts.pop())
+
+        _sanitize_deck_menu()
+        if hasattr(menu, "aboutToShow") and not getattr(menu, "_sq_sanitized_hook", False):
+            setattr(menu, "_sq_sanitized_hook", True)
+            qconnect(menu.aboutToShow, _sanitize_deck_menu)
+    app_theme.apply_popup_menu_theme(menu)
+
+
+def _toggle_menubar() -> None:
+    cfg = get_cfg()
+    cfg["hide_menubar"] = not bool(cfg.get("hide_menubar", True))
+    save_cfg(cfg)
+    _apply_main_chrome()
+
+
+def _on_top_decks_click() -> None:
+    if mw is None:
+        return
+    state = getattr(mw, "state", "deckBrowser")
+    _picker_state["open"] = False
+    if state != "deckBrowser":
+        mw.moveToState("deckBrowser")
+    elif getattr(mw, "deckBrowser", None) is not None:
+        mw.deckBrowser.refresh()
+
+
+def _on_top_sync_click() -> None:
+    logged_in, _uname = _get_sync_account_status()
+    if logged_in:
+        if mw is not None and hasattr(mw, "onSync"):
+            mw.onSync()
+        return
+    login_dlg = _build_sync_login_dialog(
+        parent=mw,
+        on_logged_in=lambda: (
+            _on_sync_did_finish(),
+            mw.onSync() if mw is not None and hasattr(mw, "onSync") else None,
+        ),
+    )
+    login_dlg.exec()
+
+
+def on_top_toolbar_init_links(links: list[str], top_toolbar: Any) -> None:
+    show_sync = bool(get_cfg().get("show_cloud_sync", True))
+    drop_ids = ['id="add"', "id='add'", 'id="decks"', "id='decks'", 'id="stats"', "id='stats'", 'id="sync"', "id='sync'"]
+    kept = [ln for ln in links if all(marker not in ln for marker in drop_ids)]
+
+    state = getattr(mw, "state", "deckBrowser") if mw is not None else "deckBrowser"
+    is_subpage = state in ("overview", "review")
+    if not is_subpage:
+        home_link = top_toolbar.create_link(
+            "sq_home",
+            i18n.tr("nav_home"),
+            _on_top_decks_click,
+            tip=i18n.tr("nav_home_tip"),
+            id="decks",
+        ).replace("class=hitem", 'class="hitem sq-nav-active"', 1)
+    else:
+        home_link = top_toolbar.create_link(
+            "sq_home",
+            i18n.tr("nav_back_home"),
+            _on_top_decks_click,
+            tip=i18n.tr("nav_back_home_tip"),
+            id="decks",
+        ).replace("class=hitem", 'class="hitem sq-nav-back"', 1)
+
+    stats_link = top_toolbar.create_link(
+        "sq_stats",
+        i18n.tr("nav_stats"),
+        _show_overview_stats_dialog,
+        tip=i18n.tr("nav_stats_tip"),
+        id="stats",
+    )
+    sync_link = (
+        top_toolbar.create_link(
+            "sq_sync",
+            i18n.tr("nav_sync"),
+            _on_top_sync_click,
+            tip=i18n.tr("nav_sync_tip"),
+            id="sync",
+        )
+        if show_sync
+        else ""
+    )
+    settings_link = top_toolbar.create_link(
+        "sq_settings",
+        i18n.tr("nav_settings"),
+        _open_settings_dialog,
+        tip=i18n.tr("nav_settings_tip"),
+        id="sq_settings",
+    )
+
+    new_links = [home_link, *kept, stats_link]
+    if sync_link:
+        new_links.append(sync_link)
+    new_links.append(settings_link)
+    links[:] = new_links
+
+
+_win_app_id_set: bool = False
+
+
+def _set_win_app_id() -> None:
+    global _win_app_id_set
+    if _win_app_id_set or os.name != "nt":
+        return
+    _win_app_id_set = True
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AntiemptyDesk.App.1")
+    except Exception:
+        pass
+
+
+def _apply_win32_hwnd_icon(ico_path: str) -> None:
+    if os.name != "nt" or mw is None or not os.path.isfile(ico_path):
+        return
+    try:
+        import ctypes
+
+        win_id_fn = getattr(mw, "winId", None)
+        if not callable(win_id_fn):
+            return
+        hwnd = int(win_id_fn())
+        if not hwnd:
+            return
+        user32 = ctypes.windll.user32
+        user32.LoadImageW.restype = ctypes.c_void_p
+        h_big = user32.LoadImageW(None, ico_path, 1, 48, 48, 0x00000010)
+        h_small = user32.LoadImageW(None, ico_path, 1, 16, 16, 0x00000010)
+        if h_big:
+            user32.SendMessageW(ctypes.c_void_p(hwnd), 0x0080, 1, ctypes.c_void_p(h_big))
+        if h_small:
+            user32.SendMessageW(ctypes.c_void_p(hwnd), 0x0080, 0, ctypes.c_void_p(h_small))
+    except Exception:
+        pass
+
+
+def _apply_app_icon() -> None:
+    _set_win_app_id()
+    if mw is None or not hasattr(mw, "setWindowIcon"):
+        return
+    try:
+        qapp0 = QApplication.instance()
+        if qapp0 is not None:
+            if hasattr(qapp0, "setApplicationDisplayName"):
+                qapp0.setApplicationDisplayName("Antiempty Desk")
+            if hasattr(qapp0, "setDesktopFileName"):
+                qapp0.setDesktopFileName("AntiemptyDesk")
+    except Exception:
+        pass
+    addon_dir = os.path.dirname(__file__)
+    ico_path = os.path.join(addon_dir, "app_icon.ico")
+    png_path = os.path.join(addon_dir, "app_icon.png")
+    applied = False
+    for p in (ico_path, png_path):
+        if os.path.isfile(p):
+            try:
+                ico = QIcon(p)
+                if not ico.isNull():
+                    mw.setWindowIcon(ico)
+                    qapp = QApplication.instance()
+                    if qapp is not None and hasattr(qapp, "setWindowIcon"):
+                        qapp.setWindowIcon(ico)
+                    applied = True
+                    break
+            except Exception:
+                pass
+    if applied and os.path.isfile(ico_path):
+        _apply_win32_hwnd_icon(ico_path)
+
+
+def _sync_official_menus() -> None:
+    if mw is None or getattr(mw, "form", None) is None:
+        return
+    block_off = bool(get_cfg().get("block_official_updates", True))
+    form = mw.form
+    for attr in ("actionDocumentation", "actionSupport", "actionDonate", "actionGuide"):
+        act = getattr(form, attr, None)
+        if act is not None and hasattr(act, "setVisible"):
+            try:
+                act.setVisible(not block_off)
+            except Exception:
+                pass
+
+
+def _sync_window_title() -> None:
+    if mw is None or not hasattr(mw, "setWindowTitle"):
+        return
+    try:
+        mw.setWindowTitle("Antiempty Desk")
+    except Exception:
+        pass
+    _apply_app_icon()
+
+
+def _sync_toolbar_home_btn() -> None:
+    if mw is None:
+        return
+    tb_web = getattr(getattr(mw, "toolbar", None), "web", None)
+    if tb_web is None or not hasattr(tb_web, "eval"):
+        return
+    state = getattr(mw, "state", "deckBrowser")
+    is_subpage = state in ("overview", "review")
+    label = i18n.tr("nav_back_home") if is_subpage else i18n.tr("nav_home")
+    tip = i18n.tr("nav_back_home_tip") if is_subpage else i18n.tr("nav_home_tip")
+    add_cls = "sq-nav-back" if is_subpage else "sq-nav-active"
+    rem_cls = "sq-nav-active" if is_subpage else "sq-nav-back"
+    js = (
+        "(function(){var el=document.getElementById('decks');if(!el)return;"
+        f"el.textContent={json.dumps(label, ensure_ascii=False)};el.title={json.dumps(tip, ensure_ascii=False)};"
+        f"el.classList.remove({json.dumps(rem_cls)});el.classList.add({json.dumps(add_cls)});}})();"
+    )
+    try:
+        tb_web.eval(js)
+    except Exception:
+        pass
+
+
+def _sync_all_main_ui() -> None:
+    _sync_window_title()
+    _apply_main_chrome()
+    _sync_toolbar_home_btn()
+
+
+def _on_update_check_done(manifest: dict[str, Any] | None) -> None:
+    global _pending_update_info
+    _pending_update_info = manifest
+    if manifest is not None and getattr(mw, "state", None) == "deckBrowser":
+        _refresh_active_view()
+
+
+def _on_profile_did_open() -> None:
+    global _update_checked_this_session
+    _restrict_anki_interface_langs()
+    cfg = get_cfg()
+    active_lang = _get_current_interface_lang()
+    i18n.set_lang(active_lang)
+    try:
+        qapp = QApplication.instance()
+        if qapp is not None and hasattr(qapp, "setLayoutDirection"):
+            qapp.setLayoutDirection(
+                Qt.LayoutDirection.RightToLeft if i18n.is_rtl(active_lang) else Qt.LayoutDirection.LeftToRight
+            )
+    except Exception:
+        pass
+    _refresh_menu_labels()
+    try:
+        updater.install_official_update_guard(get_cfg)
+        updater.sync_official_update_policy(mw, bool(cfg.get("block_official_updates", True)))
+        _apply_theme_choice(str(cfg.get("ui_theme") or "follow"))
+        _sync_auto_sync_policy(bool(cfg.get("auto_sync_on_startup", False)))
+        if str(cfg.get("sync_server_url") or "").strip():
+            _sync_custom_sync_server(str(cfg.get("sync_server_url") or ""))
+    except Exception:
+        pass
+    if mw is not None and getattr(mw, "col", None) is not None:
+        try:
+            deck_registry.ensure_role_ids_bound(mw.col, get_cfg, save_cfg)
+        except Exception:
+            pass
+    _sync_all_main_ui()
+    try:
+        pm_cur = getattr(mw, "pm", None)
+        prof_cur = getattr(pm_cur, "profile", None) if pm_cur is not None else None
+        has_saved_geom = isinstance(prof_cur, dict) and any("mainWindowGeom" in str(k) for k in prof_cur.keys())
+        if not has_saved_geom and mw is not None and hasattr(mw, "resize"):
+            scr = mw.screen() if hasattr(mw, "screen") else None
+            ag = scr.availableGeometry() if scr is not None else None
+            max_w = int(ag.width()) - 60 if ag is not None else 1100
+            max_h = int(ag.height()) - 60 if ag is not None else 820
+            mw.resize(min(800, max_w), min(680, max_h))
+    except Exception:
+        pass
+    QTimer.singleShot(80, _sync_all_main_ui)
+    if not bool(cfg.get("onboarding_done", True)):
+        QTimer.singleShot(120, _maybe_show_first_run_lang_dialog)
+    if (
+        not _update_checked_this_session
+        and bool(cfg.get("auto_check_updates", True))
+        and str(cfg.get("update_manifest_url") or "").strip()
+    ):
+        _update_checked_this_session = True
+        updater.check_for_updates_async(
+            mw, str(cfg.get("update_manifest_url") or ""), _on_update_check_done
+        )
+
+
+def _adjust_browser_layout(browser: Any) -> None:
+    if browser is None:
+        return
+    try:
+        scr = browser.screen() if hasattr(browser, "screen") else None
+        avail_geo = scr.availableGeometry() if scr is not None else None
+        avail_w = avail_geo.width() if avail_geo is not None else 1280
+        avail_h = avail_geo.height() if avail_geo is not None else 800
+        if browser.width() < 980 or browser.height() < 620:
+            target_w = min(avail_w - 60, max(940, min(1080, avail_w - 80)))
+            target_h = min(avail_h - 60, max(620, min(680, avail_h - 90)))
+            browser.resize(int(target_w), int(target_h))
+        dock = getattr(browser, "sidebarDockWidget", None)
+        if dock is not None and hasattr(browser, "resizeDocks"):
+            browser.resizeDocks([dock], [195], Qt.Orientation.Horizontal)
+    except RuntimeError:
+        pass
+    except Exception:
+        pass
+
+
+def on_browser_will_show(browser: Any) -> None:
+    app_theme.apply_browser_theme(browser)
+    tag = (get_cfg().get("mistake_tag") or "拼写易错").strip()
+    browser_ui.attach_browser_enhancements(browser, mistake_tag=tag)
+    QTimer.singleShot(0, lambda b=browser: _adjust_browser_layout(b))
+
+
+def on_state_did_change(new_state: Any, old_state: Any) -> None:
+    if mw is None or getattr(mw, "col", None) is None:
+        return
+    _sync_window_title()
+    if new_state == "deckBrowser":
+        try:
+            free_practice.cleanup_empty_temp_decks(mw.col, get_cfg())
+        except Exception:
+            pass
+    elif new_state == "overview" and old_state == "deckBrowser":
+        if not get_cfg().get("direct_study_on_deck_click", True):
+            QTimer.singleShot(0, _sync_toolbar_home_btn)
+            return
+        try:
+            if not mw.col.sched._is_finished():
+                QTimer.singleShot(
+                    0,
+                    lambda: mw.moveToState("review") if getattr(mw, "state", None) == "overview" else None,
+                )
+        except Exception:
+            pass
+    QTimer.singleShot(0, _sync_toolbar_home_btn)
+
+
+def _promote_settings_entrypoint() -> None:
+    global _orig_on_prefs, _prefs_hooked
+    if mw is None or _prefs_hooked:
+        return
+    _prefs_hooked = True
+    try:
+        cur_prefs = getattr(mw, "onPrefs", None)
+        if cur_prefs is not None and cur_prefs is not _open_settings_dialog:
+            _orig_on_prefs = cur_prefs
+        mw.onPrefs = _open_settings_dialog
+        act_prefs = getattr(getattr(mw, "form", None), "actionPreferences", None)
+        if act_prefs is not None:
+            try:
+                act_prefs.triggered.disconnect()
+            except Exception:
+                pass
+            qconnect(act_prefs.triggered, _open_settings_dialog)
+    except Exception:
+        pass
+
+
+def _silence_fsrs_donation_campaign() -> None:
+    """Disable FSRS Helper's background donation campaign checks/popups for a clean local experience."""
+    if mw is not None:
+        try:
+            setattr(mw, "donation_campaign_owner", "disabled_by_antiempty_desk")
+        except Exception:
+            pass
+    for hook_name in ("profile_did_open", "sync_did_finish", "profile_will_close"):
+        hook_obj = getattr(gui_hooks, hook_name, None)
+        if hook_obj is None:
+            continue
+        try:
+            hooks_list = getattr(hook_obj, "_hooks", None)
+            if not isinstance(hooks_list, list):
+                continue
+            for cb in list(hooks_list):
+                mod_name = str(getattr(cb, "__module__", "") or "")
+                qual_name = str(getattr(cb, "__qualname__", "") or "")
+                code_consts = getattr(getattr(cb, "__code__", None), "co_names", ()) or ()
+                is_campaign = "campaign" in mod_name.lower() or "campaign" in qual_name.lower()
+                if not is_campaign and getattr(cb, "__closure__", None):
+                    for cell in cb.__closure__:
+                        try:
+                            val = cell.cell_contents
+                            if "campaign" in str(getattr(val, "__name__", "") or getattr(val, "__module__", "")).lower():
+                                is_campaign = True
+                                break
+                        except Exception:
+                            pass
+                if not is_campaign and "dialogs" in code_consts and "759844606" in mod_name:
+                    is_campaign = True
+                if is_campaign:
+                    try:
+                        hook_obj.remove(cb)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+    dlg_mod = sys.modules.get("759844606.campaign.dialogs")
+    if dlg_mod is not None:
+        for fn_name in ("on_profile_open", "on_sync_finished", "setup_menu"):
+            if hasattr(dlg_mod, fn_name):
+                try:
+                    setattr(dlg_mod, fn_name, lambda *_a, **_kw: None)
+                except Exception:
+                    pass
+
+
+def _refresh_menu_labels() -> None:
+    """Update Tools submenu title and all action labels live when UI language changes."""
+    if _tools_menu is not None:
+        try:
+            _tools_menu.setTitle(i18n.tr("menu_root"))
+        except Exception:
+            pass
+    for key, act in _mode_actions.items():
+        try:
+            act.setText(_mode_opt_label(key))
+        except Exception:
+            pass
+    for obj, tr_key in _menu_label_bindings:
+        try:
+            obj.setText(i18n.tr(tr_key))
+        except Exception:
+            pass
+
+
+def setup_menu() -> None:
+    global _tools_menu
+    if mw is None or getattr(mw, "form", None) is None:
+        return
+
+    _silence_fsrs_donation_campaign()
+    _promote_settings_entrypoint()
+    cfg = get_cfg()
+    _menu_label_bindings.clear()
+    menu = QMenu(i18n.tr("menu_root"), mw)
+    _tools_menu = menu
+
+    group = QActionGroup(mw)
+    group.setExclusive(True)
+    for key in ("syllable", "blind", "shadow", "listen", "off"):
+        act = QAction(_mode_opt_label(key), mw, checkable=True)
+        act.setChecked(cfg.get("mode", "syllable") == key)
+        qconnect(act.triggered, lambda checked, m=key: _set_mode(m, notify=True))
+        group.addAction(act)
+        menu.addAction(act)
+        _mode_actions[key] = act
+
+    menu.addSeparator()
+
+    quick_toggle = QAction(i18n.tr("menu_toggle_spell"), mw)
+    quick_toggle.setShortcut(QKeySequence("Ctrl+Shift+S"))
+    quick_toggle.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+    qconnect(quick_toggle.triggered, _toggle_mode_hotkey)
+    menu.addAction(quick_toggle)
+    mw.addAction(quick_toggle)
+    _menu_label_bindings.append((quick_toggle, "menu_toggle_spell"))
+
+    quick_add_act = QAction(i18n.tr("menu_quick_add"), mw)
+    quick_add_act.setShortcut(QKeySequence("Ctrl+Shift+W"))
+    quick_add_act.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+    qconnect(quick_add_act.triggered, lambda: quick_add.open_quick_add_dialog(on_saved_cb=_refresh_active_view, cfg=get_cfg()))
+    menu.addAction(quick_add_act)
+    mw.addAction(quick_add_act)
+    _menu_label_bindings.append((quick_add_act, "menu_quick_add"))
+
+    free_act = QAction(i18n.tr("menu_free_practice"), mw)
+    free_act.setShortcut(QKeySequence("Ctrl+Shift+F"))
+    free_act.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+    qconnect(free_act.triggered, lambda: _open_free_picker())
+    menu.addAction(free_act)
+    mw.addAction(free_act)
+    _menu_label_bindings.append((free_act, "menu_free_practice"))
+
+    quiz_act = QAction(i18n.tr("menu_self_test"), mw)
+    quiz_act.setShortcut(QKeySequence("Ctrl+Shift+T"))
+    quiz_act.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+    qconnect(quiz_act.triggered, lambda: _open_self_test())
+    menu.addAction(quiz_act)
+    mw.addAction(quiz_act)
+    _menu_label_bindings.append((quiz_act, "menu_self_test"))
+
+    menu_toggle_act = QAction(i18n.tr("menu_toggle_bar"), mw)
+    menu_toggle_act.setShortcut(QKeySequence("Ctrl+Shift+M"))
+    menu_toggle_act.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+    qconnect(menu_toggle_act.triggered, _toggle_menubar)
+    menu.addAction(menu_toggle_act)
+    mw.addAction(menu_toggle_act)
+    _menu_label_bindings.append((menu_toggle_act, "menu_toggle_bar"))
+
+    cleanup_act = QAction(i18n.tr("menu_clear_temp"), mw)
+    qconnect(cleanup_act.triggered, _cleanup_temp_decks)
+    menu.addAction(cleanup_act)
+    _menu_label_bindings.append((cleanup_act, "menu_clear_temp"))
+
+    settings_act = QAction(i18n.tr("menu_settings"), mw)
+    qconnect(settings_act.triggered, _open_settings_dialog)
+    menu.addAction(settings_act)
+    _menu_label_bindings.append((settings_act, "menu_settings"))
+
+    menu.addSeparator()
+
+    toggles = [
+        ("show_meaning_hint", "set_opt_meaning"),
+        ("require_correction", "set_opt_correct"),
+        ("auto_flip_on_pass", "set_opt_flip"),
+        ("sound_effects", "set_opt_sound"),
+        ("auto_tag_mistakes", "set_opt_tag_err"),
+        ("auto_clear_mastered_mistake", "set_opt_clear_err"),
+        ("fold_back_details", "set_opt_fold_back"),
+        ("show_home_heatmap", "set_opt_heatmap"),
+        ("hide_menubar", "menu_hide_menubar"),
+    ]
+    for key, tr_key in toggles:
+        act = QAction(i18n.tr(tr_key), mw, checkable=True)
+        act.setChecked(bool(cfg.get(key, DEFAULT_CONFIG.get(key, False))))
+        qconnect(act.triggered, lambda checked, k=key: _toggle_bool_setting(k))
+        menu.addAction(act)
+        _toggle_actions[key] = act
+        _menu_label_bindings.append((act, tr_key))
+
+    menu.addSeparator()
+
+    mistake_act = QAction(i18n.tr("menu_mistakes"), mw)
+    qconnect(mistake_act.triggered, _open_mistake_book)
+    menu.addAction(mistake_act)
+    _menu_label_bindings.append((mistake_act, "menu_mistakes"))
+
+    stats_act = QAction(i18n.tr("menu_overview"), mw)
+    qconnect(stats_act.triggered, _show_overview_stats_dialog)
+    menu.addAction(stats_act)
+    _menu_label_bindings.append((stats_act, "menu_overview"))
+
+    mw.form.menuTools.addMenu(menu)
+    _apply_main_chrome()
+
+
+def _apply_main_chrome() -> None:
+    if mw is None:
+        return
+    _sync_window_title()
+    _sync_official_menus()
+    try:
+        hide_mb = bool(get_cfg().get("hide_menubar", True))
+        app_theme.apply_main_window_theme(mw, hide_menubar=hide_mb)
+    except Exception:
+        pass
+    _sync_toolbar_home_btn()
+
+
+if mw is not None:
+    _restrict_anki_interface_langs()
+    updater.install_official_update_guard(get_cfg)
+    _install_overview_finished_patch()
+    gui_hooks.card_will_show.append(on_card_will_show)
+    gui_hooks.webview_did_receive_js_message.append(on_js_message)
+    gui_hooks.webview_will_set_content.append(on_webview_will_set_content)
+    gui_hooks.reviewer_will_answer_card.append(on_reviewer_will_answer_card)
+    gui_hooks.reviewer_did_answer_card.append(on_reviewer_did_answer_card)
+    gui_hooks.top_toolbar_did_init_links.append(on_top_toolbar_init_links)
+    gui_hooks.deck_browser_will_show_options_menu.append(on_deck_options_menu)
+    gui_hooks.state_did_change.append(on_state_did_change)
+    gui_hooks.theme_did_change.append(_apply_main_chrome)
+    gui_hooks.profile_did_open.append(_on_profile_did_open)
+    if hasattr(gui_hooks, "profile_will_close"):
+        gui_hooks.profile_will_close.append(_close_modeless_dialogs)
+    if hasattr(gui_hooks, "sync_did_finish"):
+        gui_hooks.sync_did_finish.append(_on_sync_did_finish)
+    _silence_fsrs_donation_campaign()
+    if hasattr(gui_hooks, "browser_will_show"):
+        gui_hooks.browser_will_show.append(on_browser_will_show)
+    if hasattr(gui_hooks, "browser_did_change_row"):
+        gui_hooks.browser_did_change_row.append(browser_ui.on_browser_did_change_row)
+    if hasattr(gui_hooks, "browser_did_fetch_columns"):
+        gui_hooks.browser_did_fetch_columns.append(browser_ui.on_browser_did_fetch_columns)
+    if hasattr(gui_hooks, "browser_did_fetch_row"):
+        gui_hooks.browser_did_fetch_row.append(browser_ui.on_browser_did_fetch_row)
+    if hasattr(gui_hooks, "browser_will_show_context_menu"):
+        gui_hooks.browser_will_show_context_menu.append(browser_ui.on_browser_context_menu)
+    if hasattr(gui_hooks, "add_cards_did_init"):
+        gui_hooks.add_cards_did_init.append(lambda ac, *_a: app_theme.apply_dialog_theme(ac))
+    if hasattr(gui_hooks, "edit_current_did_init"):
+        gui_hooks.edit_current_did_init.append(lambda ec, *_a: app_theme.apply_dialog_theme(ec))
+    if hasattr(gui_hooks, "stats_dialog_will_show"):
+        gui_hooks.stats_dialog_will_show.append(_on_stats_dialog_will_show)
+    if getattr(mw, "form", None) is not None:
+        setup_menu()
+    else:
+        gui_hooks.main_window_did_init.append(setup_menu)

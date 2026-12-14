@@ -1,0 +1,29 @@
+# Runtime binaries & third-party bundled runtime
+runtime/
+*.exe
+*.dll
+*.pyd
+
+# Personal user profiles & Anki collection data
+data/
+*.anki2
+*.anki2-wal
+*.anki2-shm
+*.apkg
+meta.json
+stats.json
+proficiency.json
+quiz_history.json
+_tts_cache/
+
+# Release outputs & archives
+release/
+*.zip
+
+# Python & IDE artifacts
+__pycache__/
+*.py[cod]
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

@@ -1,0 +1,2285 @@
+"""Modern, cohesive HTML, CSS, and JS builders for Sequoia Spelling."""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+import urllib.parse
+
+if __package__:
+    from . import i18n, languages
+else:
+    import i18n
+    import languages
+
+
+def _build_word_regex(word: str) -> re.Pattern[str] | None:
+    clean_word = word.strip()
+    if not clean_word:
+        return None
+    parts = [re.escape(p) for p in re.split(r"\s+", clean_word) if p]
+    if not parts:
+        return None
+    pattern_str = r"\b" + r"\s+".join(parts)
+    if len(parts) == 1 and clean_word.isalpha() and len(clean_word) >= 4:
+        pattern_str += r"(?:s|es|ed|ing|d|er|est)?"
+    pattern_str += r"\b"
+    return re.compile(pattern_str, re.I)
+
+
+def mask_sentence_text(sentence: str, word: str) -> str:
+    """Return HTML-escaped example sentence with target word masked as crisp underline blank."""
+    if not sentence:
+        return ""
+    escaped = html.escape(sentence.strip())
+    word_re = _build_word_regex(word)
+    if not word_re:
+        return escaped
+    return word_re.sub('<span class="sq-blank">______</span>', escaped)
+
+
+def sanitize_meaning_html(meaning_html: str, max_rows: int = 3) -> str:
+    """Keep up to max_rows compact POS meaning rows for Front prompt."""
+    if not meaning_html:
+        return ""
+    rows = re.findall(r'<div\s+class="pos-row"[^>]*>.*?</div>', meaning_html, flags=re.I | re.S)
+    if rows:
+        return "".join(rows[:max_rows])
+    txt = re.sub(r"<[^>]+>", " ", meaning_html)
+    txt = html.unescape(re.sub(r"\s+", " ", txt)).strip()
+    if len(txt) > 90:
+        txt = txt[:89].rstrip() + "…"
+    return f'<div class="pos-row">{html.escape(txt)}</div>' if txt else ""
+
+
+def highlight_word_in_back(back_html: str, word: str) -> str:
+    """Highlight occurrences of target word inside .ex-en and .exam-item text segments."""
+    word_re = _build_word_regex(word)
+    if not word_re:
+        return back_html
+
+    def _hl_block(match: re.Match[str]) -> str:
+        block = match.group(0)
+        # Split HTML tags and [anki:play:...] markers so neither is modified
+        segments = re.split(r"(<[^>]+>|\[anki:[^\]]+\])", block)
+        for idx, seg in enumerate(segments):
+            if seg and not seg.startswith("<") and not seg.startswith("[anki:"):
+                segments[idx] = word_re.sub(lambda m: f'<mark class="sq-hl">{m.group(0)}</mark>', seg)
+        return "".join(segments)
+
+    return re.sub(
+        r'<div\s+class="(?:ex-en|exam-item)"[^>]*>.*?</div>',
+        _hl_block,
+        back_html,
+        flags=re.I | re.S,
+    )
+
+
+def _safe_json(obj: object) -> str:
+    return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/")
+
+
+_SHARED_CARD_CSS = r"""
+<style id="sequoia-shared-css">
+:root {
+  --sq-canvas: #f3f5f9;
+  --sq-surface: #ffffff;
+  --sq-surface-2: #f8fafc;
+  --sq-border: #e2e8f0;
+  --sq-text: #0f172a;
+  --sq-text-2: #334155;
+  --sq-muted: #64748b;
+  --sq-faint: #94a3b8;
+  --sq-accent: #2563eb;
+  --sq-accent-soft: rgba(37, 99, 235, 0.10);
+  --sq-ok: #16a34a;
+  --sq-ok-bg: #dcfce7;
+  --sq-err: #dc2626;
+  --sq-err-bg: #fee2e2;
+  --sq-warn: #c2410c;
+  --sq-warn-bg: #fff7ed;
+  --sq-warn-border: #fed7aa;
+  --sq-shadow: 0 8px 28px rgba(15, 23, 42, 0.06);
+}
+:root.night-mode,
+.nightMode {
+  --canvas: #1c1d1f;
+  --sq-canvas: #1c1d1f;
+  --sq-surface: #25272a;
+  --sq-surface-2: #2e3035;
+  --sq-border: #3a3d44;
+  --sq-text: #eceef1;
+  --sq-text-2: #c4c7ce;
+  --sq-muted: #9599a3;
+  --sq-faint: #6c707a;
+  --sq-accent: #f0a33b;
+  --sq-accent-soft: rgba(240, 163, 59, 0.14);
+  --sq-ok: #6ea586;
+  --sq-ok-bg: #202b25;
+  --sq-err: #e07b72;
+  --sq-err-bg: #362223;
+  --sq-warn: #f0b265;
+  --sq-warn-bg: #33271b;
+  --sq-warn-border: #6e4a22;
+  --sq-shadow: 0 10px 30px rgba(0, 0, 0, 0.36);
+}
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+html {
+  background: var(--sq-canvas) !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow-x: hidden !important;
+}
+body {
+  background: var(--sq-canvas) !important;
+  margin: 0 !important;
+  padding: 12px 12px 24px !important;
+  overflow-x: hidden !important;
+}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--sq-border); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--sq-muted); }
+.card {
+  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", -apple-system, sans-serif !important;
+  font-size: 15.5px;
+  line-height: 1.65;
+  color: var(--sq-text) !important;
+  background: transparent !important;
+  width: min(680px, calc(100vw - 24px)) !important;
+  max-width: 680px !important;
+  margin: 0 auto !important;
+  padding: 0 !important;
+}
+/* Modernize Anki's built-in .replay-button globally */
+.replay-button {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px !important;
+  background: var(--sq-accent-soft) !important;
+  border: 1px solid transparent !important;
+  vertical-align: middle;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.replay-button:hover {
+  transform: scale(1.06);
+  border-color: var(--sq-accent) !important;
+}
+.replay-button svg {
+  width: 15px !important;
+  height: 15px !important;
+}
+.replay-button svg path {
+  fill: var(--sq-accent) !important;
+}
+.replay-button svg circle {
+  stroke: none !important;
+  fill: transparent !important;
+}
+kbd.sq-kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  font-family: "Segoe UI", monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sq-muted);
+  background: var(--sq-surface-2);
+  border: 1px solid var(--sq-border);
+  border-radius: 5px;
+  box-shadow: 0 1px 0 var(--sq-border);
+}
+</style>
+"""
+
+_FRONT_CSS = r"""
+<style id="sequoia-front-css">
+.sq-raw-hidden {
+  display: none !important;
+}
+button[class^="sq-"], button[class*=" sq-"],
+.fancy button[class^="sq-"], .fancy button[class*=" sq-"],
+.isWin button[class^="sq-"], .isWin button[class*=" sq-"],
+button[class^="sq-"]:hover, button[class*=" sq-"]:hover,
+.fancy button[class^="sq-"]:hover, .fancy button[class*=" sq-"]:hover,
+button[class^="sq-"]:active, button[class*=" sq-"]:active,
+.fancy button[class^="sq-"]:active, .fancy button[class*=" sq-"]:active {
+  margin: 0 !important;
+  box-shadow: none !important;
+  background-image: none !important;
+  transform: none !important;
+  outline: none !important;
+}
+.sq-stage {
+  position: relative;
+  overflow: hidden;
+  background: var(--sq-surface);
+  border: 1px solid var(--sq-border);
+  border-radius: 18px;
+  box-shadow: var(--sq-shadow);
+  padding: 14px 20px 18px;
+  user-select: none;
+}
+.sq-progress-track {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--sq-border);
+}
+.sq-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #3b82f6, #10b981);
+  transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nightMode .sq-progress-fill {
+  background: linear-gradient(90deg, #c8863c, #7e9b76);
+}
+.sq-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding-top: 2px;
+}
+.sq-seg {
+  display: inline-flex;
+  background: var(--sq-surface-2);
+  border: 1px solid var(--sq-border);
+  border-radius: 10px;
+  padding: 2px;
+  gap: 2px;
+}
+.sq-seg-btn,
+.fancy button.sq-seg-btn {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: var(--sq-muted) !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  line-height: 1.4 !important;
+  padding: 4px 10px !important;
+  border-radius: 8px !important;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.sq-seg-btn:hover,
+.fancy button.sq-seg-btn:hover {
+  border-color: transparent !important;
+  background: rgba(148, 163, 184, 0.14) !important;
+  color: var(--sq-text) !important;
+}
+.sq-seg-btn.active,
+.sq-seg-btn.active:hover,
+.fancy button.sq-seg-btn.active,
+.fancy button.sq-seg-btn.active:hover {
+  border-color: var(--sq-border) !important;
+  background: var(--sq-surface) !important;
+  color: var(--sq-accent) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06) !important;
+}
+.sq-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sq-icon-btn,
+.fancy button.sq-icon-btn {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  border: 1px solid var(--sq-border) !important;
+  background: var(--sq-surface-2) !important;
+  color: var(--sq-muted) !important;
+  border-radius: 9px !important;
+  padding: 4px 9px !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  line-height: 1.4 !important;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+.sq-icon-btn:hover,
+.fancy button.sq-icon-btn:hover {
+  border-color: var(--sq-accent) !important;
+  color: var(--sq-accent) !important;
+  background: var(--sq-accent-soft) !important;
+}
+.sq-icon-btn.active,
+.fancy button.sq-icon-btn.active {
+  background: var(--sq-accent-soft) !important;
+  border-color: var(--sq-accent) !important;
+  color: var(--sq-accent) !important;
+}
+.sq-hero {
+  text-align: center;
+  padding: 4px 6px 8px;
+}
+.sq-audio-chip,
+.fancy button.sq-audio-chip {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px !important;
+  border-radius: 999px !important;
+  border: 1px solid var(--sq-border) !important;
+  background: var(--sq-surface-2) !important;
+  color: var(--sq-text-2) !important;
+  font-size: 13.5px !important;
+  font-weight: 500 !important;
+  line-height: 1.4 !important;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+}
+.sq-audio-chip:hover,
+.fancy button.sq-audio-chip:hover {
+  border-color: var(--sq-accent) !important;
+  background: var(--sq-accent-soft) !important;
+  color: var(--sq-accent) !important;
+}
+.sq-audio-chip.sq-pulse {
+  box-shadow: 0 0 0 4px var(--sq-accent-soft);
+}
+.sq-meaning-card {
+  margin: 12px auto 6px;
+  padding: 10px 14px;
+  max-width: 540px;
+  border-radius: 12px;
+  background: var(--sq-surface-2);
+  border: 1px solid var(--sq-border);
+  text-align: left;
+  font-size: 15px;
+  color: var(--sq-text);
+}
+.sq-meaning-card .pos-row {
+  margin: 3px 0;
+}
+.sq-info-slot {
+  position: relative;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 10px 0 4px;
+}
+.sq-shadow-word {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  opacity: 0;
+  transform: translateY(-2px);
+  pointer-events: none;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+.sq-shadow-word.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+.sq-meta-caption {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sq-faint);
+  letter-spacing: 0.4px;
+  transition: opacity 0.15s ease;
+}
+.sq-info-slot.peeking .sq-meta-caption {
+  opacity: 0;
+}
+.sq-shadow-syl-0 { color: #2563eb; }
+.sq-shadow-syl-1 { color: #059669; }
+.sq-shadow-syl-2 { color: #d97706; }
+.sq-shadow-syl-3 { color: #7c3aed; }
+.nightMode .sq-shadow-syl-0 { color: #f0a94f; }
+.nightMode .sq-shadow-syl-1 { color: #7cb394; }
+.nightMode .sq-shadow-syl-2 { color: #dc8f82; }
+.nightMode .sq-shadow-syl-3 { color: #ad9dcf; }
+
+.sq-tiles-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 10px;
+  cursor: text;
+}
+.sq-tiles-wrap.sq-tiles-compact {
+  gap: 5px;
+}
+.sq-tiles-wrap.sq-tiles-compact .sq-syl-group {
+  gap: 3px;
+  padding: 5px 6px;
+}
+.sq-tiles-wrap.sq-tiles-compact .sq-tile {
+  width: 30px;
+  height: 38px;
+  font-size: 19px;
+  border-radius: 7px;
+}
+.sq-syl-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  border-bottom: 3px solid transparent;
+  transition: transform 0.18s ease;
+}
+.sq-syl-group.sq-syl-done {
+  transform: translateY(-2px);
+}
+.sq-syl-0 { background: #eff6ff; border-bottom-color: #93c5fd; }
+.sq-syl-1 { background: #ecfdf5; border-bottom-color: #6ee7b7; }
+.sq-syl-2 { background: #fffbeb; border-bottom-color: #fcd34d; }
+.sq-syl-3 { background: #f5f3ff; border-bottom-color: #c4b5fd; }
+.nightMode .sq-syl-0 { background: #30261b; border-bottom-color: #cf8a3a; }
+.nightMode .sq-syl-1 { background: #202b25; border-bottom-color: #629478; }
+.nightMode .sq-syl-2 { background: #312220; border-bottom-color: #bf7164; }
+.nightMode .sq-syl-3 { background: #292433; border-bottom-color: #8f7db0; }
+
+.sq-syl-dot {
+  color: var(--sq-faint);
+  font-weight: 700;
+  font-size: 16px;
+}
+.sq-sep-tile {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--sq-muted);
+  padding: 0 3px;
+}
+.sq-tile {
+  width: 36px;
+  height: 44px;
+  border-radius: 9px;
+  border: 2px solid var(--sq-border);
+  background: var(--sq-surface);
+  color: var(--sq-text);
+  font-size: 22px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  transition: transform 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+}
+.sq-tile.sq-cur {
+  border-color: var(--sq-accent);
+  box-shadow: 0 0 0 3px var(--sq-accent-soft);
+}
+.sq-tile.sq-cur::after {
+  content: "";
+  width: 2px;
+  height: 20px;
+  background: var(--sq-accent);
+  border-radius: 2px;
+  animation: sqBlink 1s step-end infinite;
+}
+.sq-tile.sq-cur.has-ghost::after {
+  display: none;
+}
+@keyframes sqBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+.sq-tile.sq-ok {
+  border-color: var(--sq-ok);
+  background: var(--sq-ok-bg);
+  color: var(--sq-ok);
+}
+.sq-tile.sq-err {
+  border-color: var(--sq-err);
+  background: var(--sq-err-bg);
+  color: var(--sq-err);
+  animation: sqShake 0.24s ease-in-out;
+}
+.sq-tile.sq-pass {
+  border-color: var(--sq-ok);
+  background: var(--sq-ok-bg);
+  color: var(--sq-ok);
+  transform: scale(1.05);
+}
+.sq-ghost {
+  color: var(--sq-faint);
+  opacity: 0.55;
+  font-weight: 600;
+}
+@keyframes sqShake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-5px); }
+  75% { transform: translateX(5px); }
+}
+.sq-hidden-input {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 2px;
+  height: 2px;
+  opacity: 0.01;
+  pointer-events: none;
+}
+.sq-blind-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 4px;
+}
+.sq-blind-input {
+  width: min(390px, 92%);
+  padding: 10px 16px;
+  font-size: 21px;
+  font-weight: 600;
+  text-align: center;
+  border: 2px solid var(--sq-border);
+  border-radius: 12px;
+  background: var(--sq-surface-2);
+  color: var(--sq-text);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.sq-blind-input:focus {
+  outline: none;
+  border-color: var(--sq-accent);
+  box-shadow: 0 0 0 3px var(--sq-accent-soft);
+}
+.sq-diff-box {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  padding: 7px 14px;
+  border-radius: 10px;
+  background: var(--sq-surface-2);
+  border: 1px solid var(--sq-border);
+}
+.sq-diff-ok { color: var(--sq-ok); }
+.sq-diff-bad { color: var(--sq-err); text-decoration: line-through; margin-right: 2px; }
+
+.sq-actions-row {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+.sq-ghost-btn,
+.fancy button.sq-ghost-btn {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: var(--sq-muted) !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  line-height: 1.4 !important;
+  padding: 4px 10px !important;
+  border-radius: 8px !important;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.sq-ghost-btn:hover,
+.fancy button.sq-ghost-btn:hover {
+  border-color: transparent !important;
+  background: var(--sq-surface-2) !important;
+  color: var(--sq-accent) !important;
+}
+.sq-banner {
+  margin: 10px auto 0;
+  max-width: 540px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  display: none;
+}
+.sq-banner.sq-warn {
+  display: block;
+  background: var(--sq-warn-bg);
+  color: var(--sq-warn);
+  border: 1px solid var(--sq-warn-border);
+}
+.sq-banner.sq-success {
+  display: block;
+  background: var(--sq-ok-bg);
+  color: var(--sq-ok);
+  border: 1px solid transparent;
+}
+.sq-sentence-quote {
+  margin: 14px auto 4px;
+  max-width: 560px;
+  padding: 10px 14px;
+  background: var(--sq-surface-2);
+  border-left: 3px solid var(--sq-accent);
+  border-radius: 10px;
+  text-align: left;
+  font-size: 15px;
+  color: var(--sq-text-2);
+}
+.sq-blank {
+  display: inline-block;
+  padding: 0 6px;
+  border-bottom: 2px solid var(--sq-accent);
+  color: var(--sq-accent);
+  font-weight: 700;
+  letter-spacing: 1.2px;
+}
+.sq-footer {
+  margin-top: 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sq-border);
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--sq-faint);
+}
+.sq-kbd-fold > summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  color: var(--sq-faint);
+  user-select: none;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+.sq-kbd-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.sq-kbd-fold > summary:hover {
+  color: var(--sq-muted);
+  background: var(--sq-surface-2);
+}
+.sq-kbd-list {
+  margin-top: 6px;
+  line-height: 1.8;
+}
+
+/* Polished off-mode card upgrade */
+.sq-off-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+.sq-off-pill,
+.fancy button.sq-off-pill {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  border: 1px solid var(--sq-border) !important;
+  background: var(--sq-surface) !important;
+  color: var(--sq-muted) !important;
+  border-radius: 999px !important;
+  padding: 4px 12px !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  line-height: 1.4 !important;
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04) !important;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+.sq-off-pill:hover,
+.fancy button.sq-off-pill:hover {
+  border-color: var(--sq-accent) !important;
+  color: var(--sq-accent) !important;
+  background: var(--sq-surface) !important;
+}
+.front-box {
+  background: var(--sq-surface) !important;
+  border: 1px solid var(--sq-border) !important;
+  border-radius: 18px !important;
+  box-shadow: var(--sq-shadow) !important;
+  padding: 30px 22px 22px !important;
+}
+.front-box .word-title {
+  color: var(--sq-text) !important;
+  font-size: 40px !important;
+}
+.front-box .phonetics {
+  color: var(--sq-muted) !important;
+}
+.front-box .front-sentence {
+  background: var(--sq-surface-2) !important;
+  border-left: 3px solid var(--sq-accent) !important;
+  color: var(--sq-text-2) !important;
+  border-radius: 10px !important;
+}
+.front-box .hint-bar {
+  color: var(--sq-faint) !important;
+  border-top: 1px solid var(--sq-border);
+  padding-top: 10px;
+  margin-top: 18px !important;
+}
+.sq-ahead-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--sq-warn-bg);
+  color: var(--sq-warn);
+  border: 1px solid var(--sq-warn-border);
+}
+.sq-listen-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 10px 14px;
+}
+.sq-listen-btn,
+.fancy button.sq-listen-btn {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  width: 84px !important;
+  height: 84px !important;
+  padding: 0 !important;
+  border-radius: 999px !important;
+  border: 2px solid var(--sq-accent) !important;
+  background: var(--sq-accent-soft) !important;
+  color: var(--sq-accent) !important;
+  font-size: 34px !important;
+  line-height: 1 !important;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.16) !important;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease !important;
+}
+.sq-listen-btn:hover,
+.fancy button.sq-listen-btn:hover {
+  border-color: var(--sq-accent) !important;
+  background: var(--sq-accent) !important;
+  color: #ffffff !important;
+  box-shadow: 0 6px 22px rgba(37, 99, 235, 0.28) !important;
+}
+.sq-listen-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--sq-text);
+}
+.sq-listen-sub {
+  font-size: 13px;
+  color: var(--sq-muted);
+}
+.sq-char-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 8px;
+}
+.sq-char-chip,
+.fancy button.sq-char-chip {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  background: var(--sq-surface-2) !important;
+  color: var(--sq-text) !important;
+  border: 1px solid var(--sq-border) !important;
+  border-radius: 7px !important;
+  padding: 3px 9px !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  cursor: pointer;
+}
+.sq-char-chip:hover,
+.fancy button.sq-char-chip:hover {
+  border-color: var(--sq-accent) !important;
+  background: var(--sq-accent-soft) !important;
+  color: var(--sq-accent) !important;
+}
+@media (max-width: 600px) {
+  html, body {
+    padding: 8px 8px 18px !important;
+  }
+  .card {
+    width: min(680px, calc(100vw - 16px)) !important;
+  }
+  .sq-stage {
+    padding: 12px 14px 14px;
+  }
+  .sq-topbar {
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  .sq-seg-btn,
+  .fancy button.sq-seg-btn {
+    padding: 3px 8px !important;
+    font-size: 11.5px !important;
+  }
+  .sq-syl-group {
+    padding: 4px 6px;
+    gap: 4px;
+  }
+  .sq-tile {
+    width: 31px;
+    height: 39px;
+    font-size: 19px;
+    border-radius: 7px;
+  }
+  .sq-tiles-wrap.sq-tiles-compact .sq-tile {
+    width: 25px;
+    height: 33px;
+    font-size: 16px;
+  }
+  .sq-meaning-card,
+  .sq-sentence-quote {
+    font-size: 14px;
+    padding: 8px 12px;
+  }
+  .front-box {
+    padding: 20px 14px 16px !important;
+  }
+  .front-box .word-title {
+    font-size: 32px !important;
+  }
+}
+</style>
+"""
+
+_BACK_CSS = r"""
+<style id="sequoia-back-css">
+.sq-back-sheet {
+  background: var(--sq-surface);
+  border: 1px solid var(--sq-border);
+  border-radius: 18px;
+  box-shadow: var(--sq-shadow);
+  padding: 18px 22px 10px;
+}
+.sq-back-sheet .back-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 12px !important;
+  margin-bottom: 10px !important;
+  border-bottom: 1px solid var(--sq-border) !important;
+}
+.sq-back-sheet .back-word {
+  font-size: 30px !important;
+  color: var(--sq-text) !important;
+}
+.sq-back-sheet .phonetics {
+  color: var(--sq-muted) !important;
+  margin-bottom: 0 !important;
+}
+.sq-back-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border-radius: 11px;
+  background: var(--sq-surface-2);
+  border: 1px solid var(--sq-border);
+}
+.sq-back-syls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sq-muted);
+}
+.sq-back-chip {
+  padding: 1px 8px;
+  border-radius: 6px;
+  font-weight: 700;
+  font-size: 13.5px;
+}
+.sq-chip-0 { background: #eff6ff; color: #1d4ed8; }
+.sq-chip-1 { background: #ecfdf5; color: #047857; }
+.sq-chip-2 { background: #fffbeb; color: #b45309; }
+.sq-chip-3 { background: #f5f3ff; color: #6d28d9; }
+.nightMode .sq-chip-0 { background: #30261b; color: #f4c27f; }
+.nightMode .sq-chip-1 { background: #202b25; color: #8ec2a5; }
+.nightMode .sq-chip-2 { background: #312220; color: #e29a8d; }
+.nightMode .sq-chip-3 { background: #292433; color: #bfb1de; }
+
+.sq-res-badge {
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.sq-res-pass { background: var(--sq-ok-bg); color: var(--sq-ok); }
+.sq-res-corr { background: var(--sq-warn-bg); color: var(--sq-warn); }
+.sq-res-mastered { background: var(--sq-accent-soft); color: var(--sq-accent); }
+.sq-fsrs-tip {
+  font-size: 11.5px;
+  color: var(--sq-muted);
+  margin-left: 6px;
+}
+
+.sq-back-sheet .section {
+  background: transparent !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  padding: 11px 2px !important;
+  margin-bottom: 0 !important;
+  border-bottom: 1px solid var(--sq-border);
+}
+.sq-back-sheet .section:last-child {
+  border-bottom: none;
+}
+.sq-back-sheet .section-label {
+  color: var(--sq-accent) !important;
+  font-size: 11.5px !important;
+  letter-spacing: 0.7px !important;
+  margin-bottom: 6px !important;
+}
+.sq-back-sheet .tip-box {
+  background: var(--sq-surface-2) !important;
+  border-left: 3px solid var(--sq-ok) !important;
+  border-radius: 10px !important;
+  padding: 10px 14px !important;
+  margin: 10px 0 !important;
+  border-bottom: none !important;
+  color: var(--sq-text-2) !important;
+}
+.sq-back-sheet .ex-en {
+  color: var(--sq-text) !important;
+}
+.sq-back-sheet .ex-cn {
+  color: var(--sq-muted) !important;
+}
+.sq-back-sheet .en-def {
+  border-top-color: var(--sq-border) !important;
+  color: var(--sq-muted) !important;
+}
+.sq-hl {
+  background: var(--sq-accent-soft);
+  color: var(--sq-accent);
+  font-weight: 700;
+  padding: 0 3px;
+  border-radius: 4px;
+}
+.sq-tts-btn,
+.fancy button.sq-tts-btn {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px !important;
+  padding: 2px 9px !important;
+  border-radius: 999px !important;
+  border: 1px solid var(--sq-border) !important;
+  background: var(--sq-surface-2) !important;
+  color: var(--sq-accent) !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  line-height: 1.4 !important;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.sq-tts-btn:hover,
+.fancy button.sq-tts-btn:hover {
+  border-color: var(--sq-accent) !important;
+  background: var(--sq-accent-soft) !important;
+}
+.sq-phrase-sheet {
+  background: var(--sq-surface) !important;
+  border: 1px solid var(--sq-border) !important;
+  border-radius: 18px !important;
+  box-shadow: var(--sq-shadow) !important;
+  padding: 24px 22px 20px !important;
+  color: var(--sq-text) !important;
+}
+.sq-phrase-sheet .en {
+  color: var(--sq-text) !important;
+  font-size: 25px !important;
+  line-height: 1.45 !important;
+  margin-bottom: 10px;
+}
+.sq-phrase-sheet .scene {
+  color: var(--sq-muted) !important;
+  font-size: 13.5px !important;
+  margin-top: 6px;
+}
+.sq-phrase-sheet .mean {
+  color: var(--sq-text) !important;
+  font-size: 19px !important;
+  font-weight: 600;
+  margin: 10px 0 8px;
+}
+.sq-phrase-sheet .tip {
+  background: var(--sq-surface-2) !important;
+  border-left: 3px solid var(--sq-accent);
+  border-radius: 9px;
+  padding: 9px 12px;
+  color: var(--sq-text-2) !important;
+  margin: 10px 0;
+  font-size: 14.5px;
+}
+.sq-phrase-sheet .line {
+  background: var(--sq-surface-2) !important;
+  border-radius: 9px;
+  padding: 10px 12px;
+  color: var(--sq-text-2) !important;
+  margin: 10px 0;
+  font-size: 15px;
+}
+.sq-phrase-sheet .go {
+  color: var(--sq-accent) !important;
+  font-weight: 600;
+  text-decoration: none;
+  display: inline-block;
+  margin-top: 8px;
+}
+.sq-phrase-sheet .by {
+  color: var(--sq-faint) !important;
+  font-size: 11.5px;
+  margin-top: 12px;
+}
+.sq-phrase-sheet hr {
+  border: none;
+  border-top: 1px solid var(--sq-border);
+  margin: 14px 0;
+}
+.sq-back-more {
+  margin: 12px 0 6px;
+  border-radius: 11px;
+  border: 1px solid var(--sq-border);
+  background: var(--sq-surface-2);
+  overflow: hidden;
+}
+.sq-back-more > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sq-muted);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.sq-back-more > summary::-webkit-details-marker {
+  display: none;
+}
+.sq-back-more > summary:hover {
+  color: var(--sq-accent);
+  background: var(--sq-accent-soft);
+}
+.sq-back-more .sq-chev {
+  display: inline-block;
+  transition: transform 0.16s ease;
+}
+.sq-back-more[open] .sq-chev {
+  transform: rotate(180deg);
+}
+.sq-back-more-body {
+  padding: 2px 12px 10px;
+  border-top: 1px dashed var(--sq-border);
+}
+.sq-back-more-body .section {
+  padding: 9px 0 !important;
+}
+.sq-back-more-body .en-def {
+  border-top: none !important;
+  margin-top: 0 !important;
+  padding-top: 2px !important;
+}
+.sq-char-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 8px;
+}
+.sq-char-chip,
+.fancy button.sq-char-chip {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  background: var(--sq-surface-2) !important;
+  color: var(--sq-text) !important;
+  border: 1px solid var(--sq-border) !important;
+  border-radius: 7px !important;
+  padding: 3px 9px !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  cursor: pointer;
+}
+.sq-char-chip:hover,
+.fancy button.sq-char-chip:hover {
+  border-color: var(--sq-accent) !important;
+  background: var(--sq-accent-soft) !important;
+  color: var(--sq-accent) !important;
+}
+@media (max-width: 600px) {
+  .sq-back-sheet,
+  .sq-phrase-sheet {
+    padding: 14px 16px 12px !important;
+    overflow-wrap: break-word;
+  }
+  .sq-back-sheet .back-word {
+    font-size: 25px !important;
+  }
+  .sq-phrase-sheet .en {
+    font-size: 21px !important;
+  }
+  .sq-phrase-sheet .mean {
+    font-size: 17px !important;
+  }
+}
+</style>
+"""
+
+
+def inject_front_ui(
+    card_html: str,
+    word: str,
+    phonetic_us: str,
+    phonetic_uk: str,
+    meaning_cn_html: str,
+    example_en: str,
+    syllables: list[dict],
+    cfg: dict,
+    stats: dict,
+    ahead_badge: str = "",
+    lang: str = "en",
+) -> str:
+    """Render unified single-stage Front card UI or upgraded off/listen mode card."""
+    mode = cfg.get("mode", "syllable")
+    if mode not in ("syllable", "blind", "shadow", "listen", "off"):
+        mode = "syllable"
+    eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
+    has_card_audio = "[anki:play:" in card_html
+    q_word = urllib.parse.quote(word.strip())
+    tts_cmd = f"sequoia:speak_sentence:{eff_lang}:{q_word}"
+    lenient_accents = bool(cfg.get("lenient_accents", True))
+
+    ahead_pill = f'<span class="sq-ahead-pill">{html.escape(ahead_badge)}</span>' if ahead_badge else ""
+
+    if mode == "off":
+        pill = (
+            _SHARED_CARD_CSS
+            + _FRONT_CSS
+            + '<div class="sq-off-bar">'
+            + ahead_pill
+            + '<button class="sq-off-pill" type="button" onclick="pycmd(\'sequoia:set_mode:syllable\')">'
+            + html.escape(i18n.tr("card_back_to_syl"))
+            + "</button></div>"
+        )
+        return pill + card_html
+
+    # Keep raw card HTML hidden so [anki:play:q:0] audio remains intact without double UI
+    hidden_raw = f'<div class="sq-raw-hidden" aria-hidden="true">{card_html}</div>'
+
+    def _seg_btn(key: str, label: str, tip: str) -> str:
+        cls = "sq-seg-btn active" if mode == key else "sq-seg-btn"
+        return f'<button class="{cls}" type="button" title="{html.escape(tip)}" onclick="pycmd(\'sequoia:set_mode:{key}\')">{label}</button>'
+
+    if mode == "listen":
+        masked_sent = mask_sentence_text(example_en, word) if example_en else ""
+        sent_toggle = (
+            '<button class="sq-ghost-btn" type="button" onclick="var el=document.getElementById(\'sq-listen-sent\'); el.style.display = el.style.display === \'none\' ? \'block\' : \'none\';">'
+            + html.escape(i18n.tr("wa_cloze_btn"))
+            + "</button>"
+            f'<div id="sq-listen-sent" class="sq-sentence-quote" style="display:none;">{masked_sent}</div>'
+            if masked_sent
+            else ""
+        )
+        replay_cmd = "pycmd('sequoia:replay')" if has_card_audio else f"pycmd('{tts_cmd}')"
+        listen_tts_js = (
+            "<script>(function(){"
+            "if(window._sqPhrKey){document.removeEventListener('keydown',window._sqPhrKey);window._sqPhrKey=null;}"
+            f"var cmd='{tts_cmd}';"
+            "window._sqPhrKey=function(e){"
+            "var b=document.getElementById('sq-panel');"
+            "if(!b||!document.body.contains(b))return;"
+            "var tag=(e.target&&e.target.tagName)?e.target.tagName:'';"
+            "if(tag==='INPUT'||tag==='TEXTAREA')return;"
+            "if(e.ctrlKey||e.altKey||e.metaKey)return;"
+            "if(e.key==='r'||e.key==='R'){e.preventDefault();if(window.pycmd)pycmd(cmd);}"
+            "};"
+            "document.addEventListener('keydown',window._sqPhrKey);"
+            "setTimeout(function(){if(window.pycmd)pycmd(cmd);},130);"
+            "})();</script>"
+            if not has_card_audio
+            else ""
+        )
+        listen_html = f"""
+{_SHARED_CARD_CSS}
+{_FRONT_CSS}
+<div class="sq-stage" id="sq-panel">
+  <div class="sq-topbar">
+    <div class="sq-seg">
+      {_seg_btn("syllable", i18n.tr("mode_syllable_short"), i18n.tr("mode_syllable_opt"))}
+      {_seg_btn("blind", i18n.tr("mode_blind_short"), i18n.tr("mode_blind_opt"))}
+      {_seg_btn("shadow", i18n.tr("mode_shadow_short"), i18n.tr("mode_shadow_opt"))}
+      {_seg_btn("listen", i18n.tr("mode_listen_short"), i18n.tr("mode_listen_opt"))}
+      {_seg_btn("off", i18n.tr("mode_off_short"), i18n.tr("mode_off_opt"))}
+    </div>
+    <div class="sq-tools">
+      {ahead_pill}
+      <button class="sq-icon-btn" type="button" onclick="pycmd('sequoia:open_settings')">⚙</button>
+    </div>
+  </div>
+  <div class="sq-listen-hero">
+    <button type="button" class="sq-listen-btn" onclick="{replay_cmd}">🎧</button>
+    <div class="sq-listen-title">{html.escape(i18n.tr("card_listen_title"))}</div>
+    <div class="sq-listen-sub">{html.escape(i18n.tr("card_listen_sub"))}</div>
+    {sent_toggle}
+    <div class="sq-actions-row">
+      <button class="sq-ghost-btn" type="button" onclick="{replay_cmd}">{html.escape(i18n.tr("card_listen_replay"))}</button>
+      <button class="sq-ghost-btn" type="button" onclick="pycmd('sequoia:ans')">{html.escape(i18n.tr("card_listen_flip"))}</button>
+    </div>
+  </div>
+  <div class="sq-footer">
+    <details class="sq-kbd-fold">
+      <summary>{html.escape(i18n.tr("card_kbd_lbl"))}</summary>
+      <div class="sq-kbd-list">
+        <kbd class="sq-kbd">Space</kbd> / <kbd class="sq-kbd">R</kbd> / <kbd class="sq-kbd">Ctrl+Shift+S</kbd>
+      </div>
+    </details>
+  </div>
+  {listen_tts_js}
+</div>
+"""
+        return listen_html + hidden_raw
+
+    hint_active = " active" if cfg.get("show_meaning_hint", True) else ""
+    lang_meta = languages.get_lang_meta(eff_lang)
+
+    phon_parts = []
+    if phonetic_us:
+        p_prefix = i18n.tr("br_us") if eff_lang == "en" else ""
+        phon_parts.append(f"{html.escape(p_prefix)}/{html.escape(phonetic_us)}/")
+    if phonetic_uk:
+        p_prefix_uk = i18n.tr("br_uk") if eff_lang == "en" else ""
+        phon_parts.append(f"{html.escape(p_prefix_uk)}/{html.escape(phonetic_uk)}/")
+    lang_tag_html = (
+        f'<span style="font-size:11px;padding:1px 6px;border-radius:999px;background:var(--sq-accent-soft);color:var(--sq-accent);font-weight:700;">{html.escape(lang_meta["short"])}</span>'
+        if eff_lang != "en"
+        else ""
+    )
+    phon_str = " · ".join(phon_parts) or (
+        html.escape(i18n.tr("wa_replay_tip"))
+        if has_card_audio
+        else html.escape(f"{lang_meta['name']} · {i18n.tr('wa_online_audio')}")
+    )
+
+    meaning_block = ""
+    meaning_inner = sanitize_meaning_html(meaning_cn_html)
+    if cfg.get("show_meaning_hint", True) and meaning_inner:
+        meaning_block = f'<div class="sq-meaning-card">{meaning_inner}</div>'
+
+    sentence_block = ""
+    if example_en:
+        sentence_block = f'<div class="sq-sentence-quote">{mask_sentence_text(example_en, word)}</div>'
+
+    syl_count = sum(1 for t in syllables if not t.get("is_sep"))
+    letter_count = sum(len(t["text"]) for t in syllables if not t.get("is_sep"))
+    tiles_cls = "sq-tiles-wrap sq-tiles-compact" if letter_count >= 13 else "sq-tiles-wrap"
+    meta_caption = (
+        f'<div class="sq-meta-caption">{html.escape(i18n.tr("card_meta_syl_let", s=syl_count, l=letter_count))}</div>'
+        if mode in ("syllable", "shadow")
+        else f'<div class="sq-meta-caption">{html.escape(i18n.tr("card_meta_blind"))}</div>'
+    )
+
+    spec_chars = list(languages.get_special_chars(eff_lang))
+    char_btns_list: list[str] = []
+    if eff_lang in ("es", "fr", "de"):
+        low_w = word.lower()
+        relevant = [ch for ch in spec_chars if ch in low_w]
+        show_chars = relevant if relevant else spec_chars[:8]
+        if relevant:
+            char_btns_list = [
+                f'<button type="button" class="sq-char-chip" data-ch="{html.escape(ch, quote=True)}" onclick="window._sqTypeChar && window._sqTypeChar(this.dataset.ch)">{html.escape(ch)}</button>'
+                for ch in show_chars
+            ]
+    elif eff_lang == "ru":
+        ru_word_chars: list[str] = []
+        for ch in word.lower():
+            if "а" <= ch <= "я" or ch == "ё":
+                if ch not in ru_word_chars:
+                    ru_word_chars.append(ch)
+        if ru_word_chars:
+            for ch in spec_chars:
+                if ch in ("ё", "й", "ь", "ъ") and ch not in ru_word_chars:
+                    ru_word_chars.append(ch)
+            char_btns_list = [
+                f'<button type="button" class="sq-char-chip" data-ch="{html.escape(ch, quote=True)}" onclick="window._sqTypeChar && window._sqTypeChar(this.dataset.ch)">{html.escape(ch)}</button>'
+                for ch in ru_word_chars[:12]
+            ]
+    char_bar_html = f'<div class="sq-char-bar" id="sq-char-bar">{"".join(char_btns_list)}</div>' if char_btns_list else ""
+
+    payload = _safe_json(
+        {
+            "word": word,
+            "lang": eff_lang,
+            "mode": mode,
+            "syllables": syllables,
+            "hasCardAudio": has_card_audio,
+            "lenientAccents": lenient_accents,
+            "requireCorrection": bool(cfg.get("require_correction", True)),
+            "autoFlipOnPass": bool(cfg.get("auto_flip_on_pass", True)),
+            "soundEffects": bool(cfg.get("sound_effects", True)),
+            "i18n": {
+                "imeWarn": i18n.tr("wa_js_ime_warn"),
+                "corrRetry": i18n.tr("wa_js_corr_retry"),
+                "passOk": i18n.tr("wa_js_pass"),
+                "corrDone": i18n.tr("wa_js_corr_done"),
+                "blindPass": i18n.tr("wa_js_blind_pass"),
+                "blindCorr": i18n.tr("wa_js_blind_corr"),
+                "syl": i18n.tr("wa_js_syl"),
+                "typo": i18n.tr("wa_js_typo"),
+            },
+        }
+    )
+
+    input_block = (
+        '<input type="text" id="typeans" class="sq-hidden-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />'
+        if mode != "blind"
+        else '<div class="sq-blind-wrap">'
+        f'<input type="text" id="typeans" class="sq-blind-input" placeholder="{html.escape(i18n.tr("card_blind_ph"))}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />'
+        '<div id="sq-blind-diff" class="sq-diff-box" style="display:none;"></div>'
+        "</div>"
+    )
+
+    peek_btn = (
+        f'<button class="sq-ghost-btn" id="sq-peek-btn" type="button" onclick="window._sqPeek && window._sqPeek()">{html.escape(i18n.tr("card_btn_peek"))}</button>'
+        if mode != "shadow"
+        else ""
+    )
+
+    stage_html = f"""
+{_SHARED_CARD_CSS}
+{_FRONT_CSS}
+<div class="sq-stage" id="sq-panel">
+  <div class="sq-progress-track"><div class="sq-progress-fill" id="sq-progress"></div></div>
+
+  <div class="sq-topbar">
+    <div class="sq-seg">
+      {_seg_btn("syllable", i18n.tr("mode_syllable_short"), i18n.tr("mode_syllable_opt"))}
+      {_seg_btn("blind", i18n.tr("mode_blind_short"), i18n.tr("mode_blind_opt"))}
+      {_seg_btn("shadow", i18n.tr("mode_shadow_short"), i18n.tr("mode_shadow_opt"))}
+      {_seg_btn("listen", i18n.tr("mode_listen_short"), i18n.tr("mode_listen_opt"))}
+      {_seg_btn("off", i18n.tr("mode_off_short"), i18n.tr("mode_off_opt"))}
+    </div>
+    <div class="sq-tools">
+      {ahead_pill}
+      <button class="sq-icon-btn{hint_active}" type="button" onclick="pycmd('sequoia:toggle_hint')">{html.escape(i18n.tr("card_hint_toggle"))}</button>
+      <button class="sq-icon-btn" type="button" onclick="pycmd('sequoia:open_settings')">⚙</button>
+    </div>
+  </div>
+
+  <div class="sq-hero">
+    <button type="button" class="sq-audio-chip" id="sq-audio-btn" onclick="window._sqReplay && window._sqReplay()">
+      <span>🔊</span>{lang_tag_html}<span>{phon_str}</span>
+    </button>
+
+    {meaning_block}
+
+    <div class="sq-info-slot" id="sq-info-slot">
+      {meta_caption}
+      <div id="sq-shadow-word" class="sq-shadow-word"></div>
+    </div>
+
+    <div id="sq-tiles" class="{tiles_cls}" style="display:none;"></div>
+    {input_block}
+    {char_bar_html}
+
+    <div class="sq-actions-row">
+      <button class="sq-ghost-btn" type="button" onclick="window._sqHint && window._sqHint()">{html.escape(i18n.tr("card_btn_hint1"))}</button>
+      {peek_btn}
+      <button class="sq-ghost-btn" type="button" onclick="pycmd('sequoia:ans')">{html.escape(i18n.tr("card_btn_skip"))}</button>
+    </div>
+
+    <div id="sq-banner" class="sq-banner"></div>
+    {sentence_block}
+  </div>
+
+  <div class="sq-footer">
+    <details class="sq-kbd-fold">
+      <summary>{html.escape(i18n.tr("card_kbd_lbl"))}</summary>
+      <div class="sq-kbd-list">
+        <kbd class="sq-kbd">Tab</kbd> · <kbd class="sq-kbd">F1</kbd> · <kbd class="sq-kbd">Space</kbd> · <kbd class="sq-kbd">Ctrl+Shift+S</kbd>
+      </div>
+    </details>
+  </div>
+</div>
+
+<script id="sequoia-front-js">
+(function() {{
+  const CFG = {payload};
+  const input = document.getElementById("typeans");
+  const tilesEl = document.getElementById("sq-tiles");
+  const shadowEl = document.getElementById("sq-shadow-word");
+  const infoSlotEl = document.getElementById("sq-info-slot");
+  const bannerEl = document.getElementById("sq-banner");
+  const panelEl = document.getElementById("sq-panel");
+  const progressEl = document.getElementById("sq-progress");
+  const audioBtn = document.getElementById("sq-audio-btn");
+  const blindDiffEl = document.getElementById("sq-blind-diff");
+  if (!input || !panelEl) return;
+
+  let soundEnabled = CFG.soundEffects;
+  let audioCtx = null;
+  function playTone(freq, dur, type) {{
+    if (!soundEnabled) return;
+    try {{
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type || "sine";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.05, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + dur);
+    }} catch (e) {{}}
+  }}
+  function playPassChime() {{
+    playTone(587.33, 0.10, "sine");
+    setTimeout(() => playTone(880, 0.16, "sine"), 80);
+  }}
+
+  window._sqToggleSound = function() {{
+    soundEnabled = !soundEnabled;
+  }};
+
+  window._sqReplay = function() {{
+    if (audioBtn) {{
+      audioBtn.classList.add("sq-pulse");
+      setTimeout(() => audioBtn.classList.remove("sq-pulse"), 260);
+    }}
+    if (CFG.hasCardAudio) {{
+      pycmd("sequoia:replay");
+    }} else {{
+      pycmd("sequoia:speak_sentence:" + (CFG.lang || "en") + ":" + encodeURIComponent(CFG.word || ""));
+    }}
+    input.focus();
+  }};
+
+  if (!CFG.hasCardAudio) {{
+    setTimeout(() => {{
+      if (!isPassed) pycmd("sequoia:speak_sentence:" + (CFG.lang || "en") + ":" + encodeURIComponent(CFG.word || ""));
+    }}, 150);
+  }}
+
+  function stripToLetters(s) {{
+    try {{
+      return (s || "").replace(/[^\\p{{L}}]/gu, "");
+    }} catch (err) {{
+      return (s || "").replace(/[^A-Za-zÀ-ÖØ-öø-ÿЀ-ӿ]/g, "");
+    }}
+  }}
+
+  function isSingleLetter(k) {{
+    if (!k || k.length !== 1) return false;
+    try {{
+      return /^\\p{{L}}$/u.test(k);
+    }} catch (err) {{
+      return /^[A-Za-zÀ-ÖØ-öø-ÿЀ-ӿ]$/.test(k);
+    }}
+  }}
+
+  function normMatch(s) {{
+    var str = (s || "").toLowerCase();
+    if (CFG.lenientAccents) {{
+      if (CFG.lang === "ru") {{
+        str = str.replace(/ё/g, "е");
+      }} else {{
+        str = str.replace(/ß/g, "ss").replace(/œ/g, "oe").replace(/æ/g, "ae");
+        if (str.normalize) str = str.normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "");
+      }}
+    }}
+    return stripToLetters(str);
+  }}
+
+  function charMatches(rawCh, expectedCh) {{
+    if (!rawCh || !expectedCh) return false;
+    if (rawCh.toLowerCase() === expectedCh.toLowerCase()) return true;
+    if (!CFG.lenientAccents) return false;
+    var nr = normMatch(rawCh);
+    var ne = normMatch(expectedCh);
+    if (!nr || !ne) return false;
+    if (nr === ne) return true;
+    return nr.length === 1 && ne.length > 1 && ne.charAt(0) === nr;
+  }}
+
+  let round = 1;
+  let hadMistake = false;
+  let mistakeMarked = false;
+  let usedHint = false;
+  let isPassed = false;
+  let isResetting = false;
+  let peekTimer = null;
+
+  function markMistakeOnce() {{
+    hadMistake = true;
+    if (!mistakeMarked) {{
+      mistakeMarked = true;
+      pycmd("sequoia:mark_mistake");
+    }}
+  }}
+
+  function setBanner(cls, text) {{
+    bannerEl.className = "sq-banner " + cls;
+    bannerEl.textContent = text;
+  }}
+
+  function setProgress(ratio) {{
+    if (progressEl) {{
+      progressEl.style.width = Math.max(0, Math.min(100, ratio * 100)) + "%";
+    }}
+  }}
+
+  function renderColoredSyllablesHtml() {{
+    let sylIdx = 0;
+    let firstInWord = true;
+    const chunks = [];
+    for (const tok of CFG.syllables) {{
+      if (tok.is_sep) {{
+        const t = tok.text.trim();
+        if (t) {{
+          const escSep = t.replace(/&/g,"&amp;").replace(/</g,"&lt;");
+          chunks.push(`<span class="sq-syl-dot"> ${{escSep}} </span>`);
+        }} else {{
+          chunks.push('<span class="sq-syl-dot">&nbsp;&nbsp;</span>');
+        }}
+        firstInWord = true;
+        continue;
+      }}
+      if (!firstInWord) {{
+        chunks.push('<span class="sq-syl-dot"> · </span>');
+      }}
+      firstInWord = false;
+      const cls = "sq-shadow-syl-" + (sylIdx % 4);
+      sylIdx++;
+      const esc = tok.text.replace(/&/g,"&amp;").replace(/</g,"&lt;");
+      chunks.push(`<span class="${{cls}}">${{esc}}</span>`);
+    }}
+    return chunks.join("");
+  }}
+
+  function showPeek(ms) {{
+    shadowEl.innerHTML = renderColoredSyllablesHtml();
+    shadowEl.classList.add("visible");
+    if (infoSlotEl) infoSlotEl.classList.add("peeking");
+    if (peekTimer) clearTimeout(peekTimer);
+    if (ms && CFG.mode !== "shadow") {{
+      peekTimer = setTimeout(() => {{
+        if (!isPassed) {{
+          shadowEl.classList.remove("visible");
+          if (infoSlotEl) infoSlotEl.classList.remove("peeking");
+        }}
+      }}, ms);
+    }}
+  }}
+
+  window._sqPeek = function() {{
+    usedHint = true;
+    showPeek(1500);
+    input.focus();
+  }};
+
+  if (CFG.mode === "shadow") {{
+    showPeek(0);
+  }}
+
+  // Clean up prior document-level listeners across cards (prevents leak)
+  if (window._sqAltDown) document.removeEventListener("keydown", window._sqAltDown);
+  if (window._sqAltUp) document.removeEventListener("keyup", window._sqAltUp);
+  if (window._sqDocKey) {{
+    document.removeEventListener("keydown", window._sqDocKey);
+    window._sqDocKey = null;
+  }}
+  window._sqAltDown = function(e) {{
+    if (!document.body.contains(panelEl)) return;
+    if (e.key === "Alt" && CFG.mode !== "shadow" && !isPassed) {{
+      e.preventDefault();
+      usedHint = true;
+      showPeek(0);
+    }}
+  }};
+  window._sqAltUp = function(e) {{
+    if (!document.body.contains(panelEl)) return;
+    if (e.key === "Alt" && CFG.mode !== "shadow" && !isPassed) {{
+      e.preventDefault();
+      shadowEl.classList.remove("visible");
+      if (infoSlotEl) infoSlotEl.classList.remove("peeking");
+      try {{ input.focus(); }} catch (err) {{}}
+    }}
+  }};
+  document.addEventListener("keydown", window._sqAltDown);
+  document.addEventListener("keyup", window._sqAltUp);
+
+  const kbdFold = panelEl.querySelector("details.sq-kbd-fold");
+  if (kbdFold) {{
+    kbdFold.addEventListener("toggle", () => {{
+      setTimeout(() => {{ try {{ input.focus(); }} catch (err) {{}} }}, 0);
+    }});
+  }}
+
+  let isComposing = false;
+  input.addEventListener("compositionstart", () => {{
+    isComposing = true;
+    if (!isPassed && (CFG.lang === "en")) {{
+      setBanner("sq-warn", CFG.i18n.imeWarn);
+    }}
+  }});
+  input.addEventListener("compositionend", () => {{
+    isComposing = false;
+  }});
+
+  if (CFG.mode === "syllable" || CFG.mode === "shadow") {{
+    tilesEl.style.display = "flex";
+    const letters = [];
+    const tileEls = [];
+    const groupMeta = [];
+
+    function buildTiles() {{
+      tilesEl.innerHTML = "";
+      letters.length = 0;
+      tileEls.length = 0;
+      groupMeta.length = 0;
+      let sylColor = 0;
+      let firstSyl = true;
+
+      CFG.syllables.forEach((tok) => {{
+        if (tok.is_sep) {{
+          const t = tok.text.trim();
+          const sep = document.createElement("span");
+          sep.className = "sq-sep-tile";
+          sep.textContent = t || " ";
+          if (!t) sep.style.width = "10px";
+          tilesEl.appendChild(sep);
+          firstSyl = true;
+          return;
+        }}
+        if (!firstSyl) {{
+          const dot = document.createElement("span");
+          dot.className = "sq-syl-dot";
+          dot.textContent = "·";
+          tilesEl.appendChild(dot);
+        }}
+        firstSyl = false;
+
+        const grp = document.createElement("div");
+        grp.className = "sq-syl-group sq-syl-" + (sylColor % 4);
+        sylColor++;
+        const startIdx = letters.length;
+
+        for (const ch of tok.text) {{
+          const tile = document.createElement("div");
+          tile.className = "sq-tile";
+          if (CFG.mode === "shadow") {{
+            tile.classList.add("has-ghost");
+            tile.innerHTML = `<span class="sq-ghost">${{ch}}</span>`;
+          }}
+          grp.appendChild(tile);
+          letters.push({{ ch: ch, orig: ch }});
+          tileEls.push(tile);
+        }}
+        groupMeta.push({{ el: grp, endIdx: letters.length }});
+        tilesEl.appendChild(grp);
+      }});
+      updateCursor(0);
+      setProgress(0);
+    }}
+
+    let cursor = 0;
+    let typedChars = [];
+    let consecErrors = 0;
+
+    function updateCursor(idx) {{
+      tileEls.forEach((el, i) => {{
+        el.classList.toggle("sq-cur", i === idx && !isPassed);
+      }});
+      groupMeta.forEach((g) => {{
+        g.el.classList.toggle("sq-syl-done", idx >= g.endIdx && !isPassed);
+      }});
+    }}
+
+    function resetTilesForRound2() {{
+      isResetting = true;
+      cursor = 0;
+      typedChars = [];
+      consecErrors = 0;
+      input.value = "";
+      tileEls.forEach((el, i) => {{
+        el.className = "sq-tile";
+        if (CFG.mode === "shadow") {{
+          el.classList.add("has-ghost");
+          el.innerHTML = `<span class="sq-ghost">${{letters[i].orig}}</span>`;
+        }} else {{
+          el.innerHTML = "";
+        }}
+      }});
+      updateCursor(0);
+      setProgress(0);
+      isResetting = false;
+      input.focus();
+    }}
+
+    function completeAll() {{
+      setProgress(1);
+      if (round === 1 && (hadMistake || usedHint) && CFG.requireCorrection && CFG.mode !== "shadow") {{
+        round = 2;
+        setBanner("sq-warn", CFG.i18n.corrRetry);
+        window._sqReplay();
+        setTimeout(resetTilesForRound2, 650);
+        return;
+      }}
+      isPassed = true;
+      tileEls.forEach((el) => {{
+        el.classList.remove("sq-cur", "sq-err");
+        el.classList.add("sq-pass");
+      }});
+      updateCursor(-1);
+      playPassChime();
+      const status = (round === 1 && !hadMistake && !usedHint) ? "pass" : "corrected";
+      setBanner("sq-success", status === "pass" ? CFG.i18n.passOk : CFG.i18n.corrDone);
+      pycmd("sequoia:result:" + status);
+      pycmd("sequoia:replay");
+      if (CFG.autoFlipOnPass) {{
+        setTimeout(() => pycmd("sequoia:ans"), 550);
+      }}
+    }}
+
+    function processChar(rawCh) {{
+      if (isPassed || isResetting || cursor >= letters.length) return;
+      const expected = letters[cursor].ch;
+      if (charMatches(rawCh, expected)) {{
+        typedChars.push(expected);
+        const el = tileEls[cursor];
+        el.classList.remove("sq-err", "sq-cur", "has-ghost");
+        el.classList.add("sq-ok");
+        el.textContent = expected;
+        playTone(660, 0.045, "triangle");
+        consecErrors = 0;
+        cursor++;
+        updateCursor(cursor);
+        setProgress(cursor / Math.max(1, letters.length));
+        if (cursor >= letters.length) {{
+          completeAll();
+        }}
+      }} else {{
+        const el = tileEls[cursor];
+        el.classList.remove("sq-err");
+        void el.offsetWidth;
+        el.classList.add("sq-err");
+        playTone(210, 0.08, "sawtooth");
+        markMistakeOnce();
+        consecErrors++;
+        if (consecErrors >= 2) {{
+          el.classList.add("has-ghost");
+          el.innerHTML = `<span class="sq-ghost">${{expected}}</span>`;
+        }}
+      }}
+    }}
+
+    window._sqHint = function() {{
+      if (isPassed || isResetting || cursor >= letters.length) return;
+      usedHint = true;
+      processChar(letters[cursor].ch);
+      input.value = typedChars.join("");
+      input.focus();
+    }};
+
+    window._sqTypeChar = function(ch) {{
+      if (isPassed || isResetting) return;
+      processChar(ch);
+      input.value = typedChars.join("");
+      input.focus();
+    }};
+
+    input.addEventListener("input", () => {{
+      if (isComposing) return;
+      if (isPassed || isResetting) {{
+        input.value = typedChars.join("");
+        return;
+      }}
+      const val = input.value;
+      if (val.length > typedChars.length) {{
+        const added = stripToLetters(val.slice(typedChars.length));
+        for (const ch of added) {{
+          processChar(ch);
+        }}
+      }}
+      input.value = typedChars.join("");
+    }});
+
+    input.addEventListener("compositionend", (e) => {{
+      isComposing = false;
+      const added = stripToLetters(e.data || "");
+      if (!isPassed && !isResetting && added) {{
+        for (const ch of added) processChar(ch);
+      }}
+      input.value = typedChars.join("");
+    }});
+
+    function handleNavOrEditKey(e) {{
+      if (e.key === "Tab") {{
+        e.preventDefault();
+        window._sqReplay();
+        return true;
+      }} else if (e.key === "F1") {{
+        e.preventDefault();
+        window._sqHint();
+        return true;
+      }} else if (e.key === "Escape") {{
+        e.preventDefault();
+        if (!isPassed) resetTilesForRound2();
+        return true;
+      }} else if (e.key === "Backspace") {{
+        e.preventDefault();
+        if (!isPassed && !isResetting && cursor > 0) {{
+          cursor--;
+          typedChars.pop();
+          const el = tileEls[cursor];
+          el.className = "sq-tile";
+          if (CFG.mode === "shadow") {{
+            el.classList.add("has-ghost");
+            el.innerHTML = `<span class="sq-ghost">${{letters[cursor].orig}}</span>`;
+          }} else {{
+            el.innerHTML = "";
+          }}
+          updateCursor(cursor);
+          setProgress(cursor / Math.max(1, letters.length));
+          input.value = typedChars.join("");
+        }}
+        return true;
+      }} else if (e.key === " " && typedChars.length === 0) {{
+        e.preventDefault();
+        pycmd("sequoia:ans");
+        return true;
+      }} else if (e.key === "Enter") {{
+        e.preventDefault();
+        if (isPassed || typedChars.length === 0) {{
+          pycmd("sequoia:ans");
+        }}
+        return true;
+      }}
+      return false;
+    }}
+
+    input.addEventListener("keydown", (e) => {{
+      handleNavOrEditKey(e);
+    }});
+
+    // Recover typing/navigation cleanly when hidden #typeans loses focus after clicks or Alt-Tab
+    window._sqDocKey = function(e) {{
+      if (!document.body.contains(panelEl)) return;
+      if (document.activeElement === input || e.ctrlKey || e.metaKey || e.altKey) return;
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
+      if (isSingleLetter(e.key)) {{
+        e.preventDefault();
+        input.focus();
+        processChar(e.key);
+        input.value = typedChars.join("");
+        return;
+      }}
+      if (handleNavOrEditKey(e)) {{
+        try {{ input.focus(); }} catch (err) {{}}
+      }}
+    }};
+    document.addEventListener("keydown", window._sqDocKey);
+
+    panelEl.addEventListener("click", (e) => {{
+      if (!e.target.closest("button") && !e.target.closest("summary")) input.focus();
+    }});
+    buildTiles();
+  }} else {{
+    // Blind dictation mode
+    window._sqTypeChar = function(ch) {{
+      if (isPassed) return;
+      input.value = (input.value || "") + ch;
+      input.focus();
+    }};
+
+    window._sqHint = function() {{
+      const cur = stripToLetters(input.value);
+      const target = stripToLetters(CFG.word);
+      if (cur.length < target.length) {{
+        usedHint = true;
+        input.value = target.slice(0, cur.length + 1);
+      }}
+      input.focus();
+    }};
+
+    input.addEventListener("keydown", (e) => {{
+      if (e.key === "Tab") {{
+        e.preventDefault();
+        window._sqReplay();
+      }} else if (e.key === "F1") {{
+        e.preventDefault();
+        window._sqHint();
+      }} else if (e.key === " " && input.value.length === 0) {{
+        e.preventDefault();
+        pycmd("sequoia:ans");
+      }} else if (e.key === "Enter") {{
+        e.preventDefault();
+        if (isPassed || input.value.trim() === "") {{
+          pycmd("sequoia:ans");
+          return;
+        }}
+        const got = normMatch(input.value.trim());
+        const exp = normMatch(CFG.word.trim());
+        if (got === exp) {{
+          isPassed = true;
+          setProgress(1);
+          blindDiffEl.style.display = "block";
+          blindDiffEl.innerHTML = `<span class="sq-diff-ok">${{CFG.word}}</span>`;
+          playPassChime();
+          const status = (round === 1 && !hadMistake && !usedHint) ? "pass" : "corrected";
+          setBanner("sq-success", status === "pass" ? CFG.i18n.blindPass : CFG.i18n.blindCorr);
+          pycmd("sequoia:result:" + status);
+          pycmd("sequoia:replay");
+          if (CFG.autoFlipOnPass) {{
+            setTimeout(() => pycmd("sequoia:ans"), 550);
+          }}
+        }} else {{
+          markMistakeOnce();
+          playTone(210, 0.1, "sawtooth");
+          round = 2;
+          let diffHtml = "";
+          const n = Math.max(got.length, exp.length);
+          for (let i = 0; i < n; i++) {{
+            const g = got[i] || "";
+            const ex = exp[i] || "";
+            if (g === ex) {{
+              diffHtml += `<span class="sq-diff-ok">${{ex}}</span>`;
+            }} else {{
+              if (g) diffHtml += `<span class="sq-diff-bad">${{g}}</span>`;
+              if (ex) diffHtml += `<span class="sq-diff-ok">${{ex}}</span>`;
+            }}
+          }}
+          blindDiffEl.innerHTML = diffHtml + '<div style="font-size:13px;margin-top:5px;">' + CFG.i18n.syl + renderColoredSyllablesHtml() + '</div>';
+          blindDiffEl.style.display = "block";
+          setBanner("sq-warn", CFG.i18n.typo);
+          window._sqReplay();
+          input.value = "";
+        }}
+      }}
+    }});
+
+    window._sqDocKey = function(e) {{
+      if (!document.body.contains(panelEl)) return;
+      if (document.activeElement === input || e.ctrlKey || e.metaKey || e.altKey) return;
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
+      if (isSingleLetter(e.key)) {{
+        e.preventDefault();
+        input.focus();
+        input.value = (input.value || "") + e.key;
+      }} else if (e.key === "Enter" || e.key === "Tab" || e.key === "F1") {{
+        try {{ input.focus(); }} catch (err) {{}}
+      }}
+    }};
+    document.addEventListener("keydown", window._sqDocKey);
+
+    panelEl.addEventListener("click", (e) => {{
+      if (!e.target.closest("button") && !e.target.closest("summary")) input.focus();
+    }});
+  }}
+
+  setTimeout(() => {{
+    try {{ input.focus(); }} catch (e) {{}}
+  }}, 50);
+}})();
+</script>
+"""
+    return stage_html + hidden_raw
+
+
+def _make_speak_btn(sentence: str, label: str | None = None, lang: str = "en") -> str:
+    clean = (sentence or "").strip()
+    if not clean:
+        return ""
+    eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
+    q = urllib.parse.quote(clean)
+    btn_lbl = html.escape(label if label is not None else i18n.tr("wa_tts_natural"))
+    btn_tip = html.escape(i18n.tr("wa_tts_tip"))
+    return f'<button type="button" class="sq-tts-btn" title="{btn_tip}" onclick="pycmd(\'sequoia:speak_sentence:{eff_lang}:{q}\')">{btn_lbl}</button>'
+
+
+def _find_balanced_div_end(html_str: str, open_idx: int) -> int:
+    """Return index immediately after matching </div> for the <div> starting at open_idx."""
+    tag_re = re.compile(r"<div\b[^>]*>|</div>", re.I)
+    depth = 0
+    for m in tag_re.finditer(html_str, open_idx):
+        if m.group(0).lower().startswith("</"):
+            depth -= 1
+            if depth == 0:
+                return m.end()
+        else:
+            depth += 1
+    return -1
+
+
+def _fold_back_secondary_sections(html_str: str) -> str:
+    """Fold secondary Back card blocks into a collapsed drawer so small windows need zero scroll."""
+    sec_open_re = re.compile(r'<div\s+class="section[^"]*"[^>]*>', re.I)
+    label_re = re.compile(r'<div\s+class="section-label"[^>]*>(.*?)</div>', re.I | re.S)
+    short_map = {
+        "高频搭配": i18n.tr("wa_sec_coll"),
+        "四级真题例句": i18n.tr("wa_sec_exam"),
+        "真题例句": i18n.tr("wa_sec_exam"),
+        "词根 / 助记": i18n.tr("wa_sec_mnem"),
+        "词根记忆": i18n.tr("wa_sec_mnem"),
+        "同根词": i18n.tr("wa_sec_fam"),
+    }
+    keep_label_map = {
+        "释义": i18n.tr("wa_sec_mean"),
+        "核心释义": i18n.tr("wa_sec_mean"),
+    }
+
+    folded_blocks: list[str] = []
+    fold_labels: list[str] = []
+    out_parts: list[str] = []
+    pos = 0
+    last_kept_end = -1
+
+    while pos < len(html_str):
+        m = sec_open_re.search(html_str, pos)
+        if not m:
+            break
+        start = m.start()
+        end = _find_balanced_div_end(html_str, start)
+        if end < 0:
+            break
+
+        block = html_str[start:end]
+        lm = label_re.search(block)
+        lbl = re.sub(r"<[^>]+>", "", lm.group(1)).strip() if lm else ""
+
+        if lbl in short_map:
+            out_parts.append(html_str[pos:start])
+            loc_lbl = short_map[lbl]
+            if lm and i18n.get_lang() not in ("zh_CN", "zh_TW"):
+                block = block[: lm.start(1)] + html.escape(loc_lbl) + block[lm.end(1) :]
+            folded_blocks.append(block)
+            if loc_lbl not in fold_labels:
+                fold_labels.append(loc_lbl)
+        else:
+            if lbl == "释义":
+                en_m = re.search(r'<div\s+class="en-def"[^>]*>', block, re.I)
+                if en_m:
+                    en_start = en_m.start()
+                    en_end = _find_balanced_div_end(block, en_start)
+                    if en_end > en_start:
+                        en_block = block[en_start:en_end]
+                        en_txt = re.sub(r"<[^>]+>", "", en_block).strip()
+                        block = block[:en_start] + block[en_end:]
+                        if en_txt:
+                            en_def_lbl = i18n.tr("wa_sec_en_def")
+                            folded_blocks.append(
+                                f'<div class="section"><div class="section-label">{html.escape(en_def_lbl)}</div>{en_block}</div>'
+                            )
+                            if en_def_lbl not in fold_labels:
+                                fold_labels.append(en_def_lbl)
+            if lbl in keep_label_map and lm and i18n.get_lang() not in ("zh_CN", "zh_TW"):
+                lm2 = label_re.search(block)
+                if lm2:
+                    block = block[: lm2.start(1)] + html.escape(keep_label_map[lbl]) + block[lm2.end(1) :]
+            out_parts.append(html_str[pos:start])
+            out_parts.append(block)
+            last_kept_end = sum(len(p) for p in out_parts)
+        pos = end
+
+    out_parts.append(html_str[pos:])
+    rebuilt = "".join(out_parts)
+    if not folded_blocks:
+        return html_str
+
+    drawer = (
+        '<details class="sq-back-more">'
+        f'<summary>{html.escape(i18n.tr("wa_more_details"))} ({html.escape(" · ".join(fold_labels))}) <span class="sq-chev">▾</span></summary>'
+        f'<div class="sq-back-more-body">{"".join(folded_blocks)}</div>'
+        "</details>"
+    )
+    if last_kept_end >= 0:
+        return rebuilt[:last_kept_end] + drawer + rebuilt[last_kept_end:]
+    return rebuilt + drawer
+
+
+def inject_back_ui(
+    card_html: str,
+    word: str,
+    syllables: list[dict],
+    last_result: str | None,
+    cfg: dict,
+    example_en: str = "",
+    ahead_badge: str = "",
+    lang: str = "en",
+) -> str:
+    """Render cohesive editorial Back card with colored syllable chips, natural TTS & highlights."""
+    highlighted = highlight_word_in_back(card_html, word)
+    if example_en:
+        tts_btn = _make_speak_btn(example_en, lang=lang)
+        if tts_btn:
+            highlighted = re.sub(
+                r'(<div\s+class="ex-en"[^>]*>.*?)(</div>)',
+                rf"\1 {tts_btn}\2",
+                highlighted,
+                count=1,
+                flags=re.I | re.S,
+            )
+
+    if cfg.get("fold_back_details", True):
+        highlighted = _fold_back_secondary_sections(highlighted)
+
+    show_syl = cfg.get("show_syllables_on_back", True)
+    eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
+    needs_back_tts = bool(word and "[anki:play:" not in card_html)
+
+    bar = ""
+    if show_syl or last_result or ahead_badge or needs_back_tts:
+        chips: list[str] = []
+        syl_idx = 0
+        for tok in syllables:
+            if tok.get("is_sep"):
+                t = tok["text"].strip()
+                if t:
+                    chips.append(f'<span style="color:var(--sq-faint);">{html.escape(t)}</span>')
+            else:
+                cls = f"sq-back-chip sq-chip-{syl_idx % 4}"
+                syl_idx += 1
+                chips.append(f'<span class="{cls}">{html.escape(tok["text"])}</span>')
+
+        syl_part = (
+            f'<div class="sq-back-syls"><span>{html.escape(i18n.tr("card_back_syl"))}</span>' + "".join(chips) + "</div>"
+            if show_syl and chips
+            else ""
+        )
+
+        badges: list[str] = []
+        if needs_back_tts:
+            tts_word_btn = _make_speak_btn(word, "🔊", lang=eff_lang)
+            if tts_word_btn:
+                badges.append(tts_word_btn)
+        if ahead_badge:
+            badges.append(f'<span class="sq-ahead-pill">{html.escape(ahead_badge)}</span>')
+        if last_result == "mastered":
+            badges.append(f'<span class="sq-res-badge sq-res-mastered">{html.escape(i18n.tr("card_res_mastered"))}</span>')
+        elif last_result == "pass":
+            badges.append(f'<span class="sq-res-badge sq-res-pass">{html.escape(i18n.tr("card_res_pass"))}</span>')
+        elif last_result == "corrected":
+            badges.append(
+                f'<span><span class="sq-res-badge sq-res-corr">{html.escape(i18n.tr("card_res_corr"))}</span>'
+                f'<span class="sq-fsrs-tip">{html.escape(i18n.tr("card_fsrs_tip"))}</span></span>'
+            )
+
+        right_html = f'<div style="display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;">{"".join(badges)}</div>' if badges else ""
+        bar = f'<div class="sq-back-bar">{syl_part}{right_html}</div>'
+
+    m = re.search(r'(<div\s+class="back-header"[^>]*>.*?</div>)', highlighted, flags=re.I | re.S)
+    if m and bar:
+        idx = m.end()
+        body = highlighted[:idx] + bar + highlighted[idx:]
+    else:
+        body = bar + highlighted
+
+    return f'{_SHARED_CARD_CSS}{_BACK_CSS}<div class="sq-back-sheet">{body}</div>'
+
+
+def inject_phrase_card_ui(
+    card_html: str,
+    english: str,
+    line_text: str,
+    is_answer: bool,
+    ahead_badge: str = "",
+    mode: str = "off",
+    lang: str = "en",
+) -> str:
+    """Unify phrase/sentence cards with Light/Dark theme, native TTS buttons, and blind-listening."""
+    out = card_html
+    eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
+    speak_lbl = i18n.tr("wa_tts_us") if eff_lang == "en" else i18n.tr("wa_tts_natural")
+    if english:
+        btn_en = _make_speak_btn(english, speak_lbl, lang=eff_lang)
+        if btn_en:
+            out = re.sub(
+                r'(<div\s+class="en"[^>]*>.*?)(</div>)',
+                rf"\1 {btn_en}\2",
+                out,
+                count=1,
+                flags=re.I | re.S,
+            )
+    if is_answer and line_text:
+        btn_line = _make_speak_btn(line_text, i18n.tr("wa_tts_natural"), lang=eff_lang)
+        if btn_line:
+            out = re.sub(
+                r'(<div\s+class="line"[^>]*>.*?)(</div>)',
+                rf"\1 {btn_line}\2",
+                out,
+                count=1,
+                flags=re.I | re.S,
+            )
+    ahead_html = (
+        f'<div style="margin-bottom:10px;"><span class="sq-ahead-pill">{html.escape(ahead_badge)}</span></div>'
+        if ahead_badge
+        else ""
+    )
+    if mode == "listen" and not is_answer and english:
+        q_en = urllib.parse.quote(english)
+        tts_cmd = f"sequoia:speak_sentence:{eff_lang}:{q_en}"
+        replay_js = f"pycmd('{tts_cmd}')"
+        auto_play_line = f"setTimeout(function(){{ if(window.pycmd) pycmd('{tts_cmd}'); }}, 120);" if "[anki:play:" not in card_html else ""
+        key_js = (
+            "<script>(function(){"
+            "if(window._sqPhrKey){document.removeEventListener('keydown',window._sqPhrKey);}"
+            "window._sqPhrKey=function(e){"
+            "var b=document.getElementById('sq-phr-audio');"
+            "if(!b||!document.body.contains(b))return;"
+            "var tag=(e.target&&e.target.tagName)?e.target.tagName:'';"
+            "if(tag==='INPUT'||tag==='TEXTAREA')return;"
+            "if(e.ctrlKey||e.altKey||e.metaKey)return;"
+            "if(e.key==='r'||e.key==='R'){e.preventDefault();if(window.pycmd)pycmd('"
+            f"{tts_cmd}"
+            "');}"
+            "};"
+            "document.addEventListener('keydown',window._sqPhrKey);"
+            f"{auto_play_line}"
+            "})();</script>"
+        )
+        return (
+            f"{_SHARED_CARD_CSS}{_FRONT_CSS}{_BACK_CSS}"
+            '<div class="sq-stage">'
+            f'  <div class="sq-tools" style="justify-content:flex-start;margin-bottom:8px;">{ahead_html}</div>'
+            '  <div class="sq-hero" style="padding:18px 12px;">'
+            f'    <button id="sq-phr-audio" type="button" class="sq-audio-chip" onclick="{replay_js}">'
+            f'      <span>🔊</span><span>{html.escape(i18n.tr("wa_phrase_blind"))}</span>'
+            '    </button>'
+            '    <div style="margin-top:12px;">'
+            f'      <button type="button" class="sq-ghost-btn" onclick="var el=document.getElementById(\'sq-phr-reveal\'); el.style.display = el.style.display === \'none\' ? \'block\' : \'none\';">{html.escape(i18n.tr("wa_phrase_reveal"))}</button>'
+            '    </div>'
+            '  </div>'
+            f'  <div id="sq-phr-reveal" class="sq-phrase-sheet" style="display:none;margin-top:10px;">{out}</div>'
+            f"{key_js}"
+            '</div>'
+        )
+    return f'{_SHARED_CARD_CSS}{_FRONT_CSS}{_BACK_CSS}<div class="sq-phrase-sheet">{ahead_html}{out}</div>'
