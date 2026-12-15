@@ -534,16 +534,26 @@ def _collect_studied_words_fsrs(col: Any) -> tuple[dict[str, tuple[str, tuple[fl
                 if int(ord_i) >= len(parts):
                     continue
                 word = deck_registry._strip_plain(parts[int(ord_i)])
-                if is_basic and deck_registry.classify_text_as_english_kind(word) != "word":
-                    if deck_registry.is_pure_cjk_meaning(word) and len(parts) > 1:
+                if is_basic:
+                    study_base = i18n.ui_lang_to_base_lang()
+                    ek_b = deck_registry.classify_text_as_english_kind(word)
+                    w_lang = languages.detect_script_or_lang(word) if ek_b != "other" else None
+                    if (ek_b != "word" or w_lang == study_base) and len(parts) > 1:
                         alt_ord = 1 if int(ord_i) == 0 else 0
                         alt_w = deck_registry._strip_plain(parts[alt_ord])
-                        if deck_registry.classify_text_as_english_kind(alt_w) == "word":
+                        alt_ek = deck_registry.classify_text_as_english_kind(alt_w)
+                        alt_lang = languages.detect_script_or_lang(alt_w) if alt_ek != "other" else None
+                        if alt_ek == "word" and (ek_b != "word" or (alt_lang and alt_lang != study_base)):
                             word = alt_w
-                        else:
-                            continue
-                    else:
+                            ek_b = alt_ek
+                            w_lang = alt_lang
+                    if ek_b != "word":
                         continue
+                    if study_base == "zh" and w_lang == "zh" and len(parts) > 1:
+                        alt_ord = 1 if int(ord_i) == 0 else 0
+                        alt_w2 = deck_registry._strip_plain(parts[alt_ord])
+                        if deck_registry.is_pure_cjk_meaning(word) and deck_registry.is_pure_cjk_meaning(alt_w2):
+                            continue
                 wkey = _word_key(word)
                 if not wkey or len(wkey) > 40:
                     continue
@@ -577,10 +587,254 @@ def _collect_studied_words_fsrs(col: Any) -> tuple[dict[str, tuple[str, tuple[fl
     return words_fsrs, phrase_studied
 
 
+PLAN_TARGET_WORDS: dict[str, int] = {
+    "survival": 1000,
+    "fluent": 3000,
+    "pro": 5500,
+}
+
+# Scenario & subfocus algorithmic profiles:
+# weights = (reading, spelling, listening) summing to 1.0
+PLAN_SCENARIO_PROFILES: dict[str, dict[str, Any]] = {
+    "exam": {
+        "weights": (0.30, 0.45, 0.25),
+        "priority_skill": "spelling",
+        "rec_mode": "syllable",
+        "rec_retention": 0.90,
+        "pro_retention": 0.93,
+        "checkup_word_step": 40,
+        "checkup_day_step": 7,
+        "checkup_mode": "studied",
+    },
+    "work": {
+        "weights": (0.40, 0.35, 0.25),
+        "priority_skill": "reading",
+        "rec_mode": "syllable",
+        "rec_retention": 0.90,
+        "pro_retention": 0.92,
+        "checkup_word_step": 50,
+        "checkup_day_step": 10,
+        "checkup_mode": "studied",
+    },
+    "travel": {
+        "weights": (0.25, 0.20, 0.55),
+        "priority_skill": "listening",
+        "rec_mode": "listen",
+        "rec_retention": 0.85,
+        "pro_retention": 0.90,
+        "checkup_word_step": 60,
+        "checkup_day_step": 10,
+        "checkup_mode": "studied",
+    },
+    "social": {
+        "weights": (0.25, 0.20, 0.55),
+        "priority_skill": "listening",
+        "rec_mode": "listen",
+        "rec_retention": 0.85,
+        "pro_retention": 0.90,
+        "checkup_word_step": 60,
+        "checkup_day_step": 12,
+        "checkup_mode": "studied",
+    },
+    "hobby": {
+        "weights": (0.45, 0.15, 0.40),
+        "priority_skill": "reading",
+        "rec_mode": "off",
+        "rec_retention": 0.85,
+        "pro_retention": 0.88,
+        "checkup_word_step": 80,
+        "checkup_day_step": 14,
+        "checkup_mode": "studied",
+    },
+}
+
+PLAN_SUBFOCUS_OVERRIDES: dict[str, dict[str, Any]] = {
+    # Exam (language-specific test structures)
+    "exam_cet": {"weights": (0.30, 0.45, 0.25), "priority_skill": "spelling", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_ielts": {"weights": (0.28, 0.37, 0.35), "priority_skill": "spelling", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_en_biz": {"weights": (0.32, 0.33, 0.35), "priority_skill": "listening", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_jlpt_n53": {"weights": (0.40, 0.20, 0.40), "priority_skill": "reading", "rec_mode": "shadow", "rec_retention": 0.90},
+    "exam_jlpt_n21": {"weights": (0.40, 0.20, 0.40), "priority_skill": "reading", "rec_mode": "shadow", "rec_retention": 0.90},
+    "exam_ja_eju": {"weights": (0.35, 0.30, 0.35), "priority_skill": "reading", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_topik_1": {"weights": (0.40, 0.20, 0.40), "priority_skill": "reading", "rec_mode": "shadow", "rec_retention": 0.90},
+    "exam_topik_2": {"weights": (0.30, 0.35, 0.35), "priority_skill": "spelling", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_ko_uni": {"weights": (0.32, 0.38, 0.30), "priority_skill": "spelling", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_de_goethe": {"weights": (0.28, 0.37, 0.35), "priority_skill": "spelling", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_de_daf": {"weights": (0.28, 0.37, 0.35), "priority_skill": "spelling", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_de_uni": {"weights": (0.30, 0.42, 0.28), "priority_skill": "spelling", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_fr_delf": {"weights": (0.28, 0.37, 0.35), "priority_skill": "spelling", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_fr_tcf": {"weights": (0.35, 0.25, 0.40), "priority_skill": "listening", "rec_mode": "listen", "rec_retention": 0.90},
+    "exam_fr_uni": {"weights": (0.30, 0.42, 0.28), "priority_skill": "spelling", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_es_dele": {"weights": (0.28, 0.37, 0.35), "priority_skill": "spelling", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_es_uni": {"weights": (0.30, 0.42, 0.28), "priority_skill": "spelling", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_ru_trki": {"weights": (0.28, 0.37, 0.35), "priority_skill": "spelling", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_ru_uni": {"weights": (0.32, 0.40, 0.28), "priority_skill": "spelling", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_zh_hsk_13": {"weights": (0.40, 0.25, 0.35), "priority_skill": "reading", "rec_mode": "shadow", "rec_retention": 0.90},
+    "exam_zh_hsk_46": {"weights": (0.38, 0.27, 0.35), "priority_skill": "reading", "rec_mode": "shadow", "rec_retention": 0.90},
+    "exam_zh_uni": {"weights": (0.40, 0.30, 0.30), "priority_skill": "reading", "rec_mode": "shadow", "rec_retention": 0.90},
+    "exam_ar_cert": {"weights": (0.35, 0.30, 0.35), "priority_skill": "reading", "rec_mode": "syllable", "rec_retention": 0.90},
+    "exam_ar_uni": {"weights": (0.35, 0.35, 0.30), "priority_skill": "reading", "rec_mode": "syllable", "rec_retention": 0.90},
+    # Work & Academic
+    "work_biz": {"weights": (0.35, 0.35, 0.30), "priority_skill": "reading", "rec_mode": "syllable", "rec_retention": 0.90},
+    "work_trade": {"weights": (0.30, 0.30, 0.40), "priority_skill": "listening", "rec_mode": "listen", "rec_retention": 0.90},
+    "work_tech": {"weights": (0.55, 0.25, 0.20), "priority_skill": "reading", "rec_mode": "off", "rec_retention": 0.90},
+    "work_acad": {"weights": (0.50, 0.30, 0.20), "priority_skill": "reading", "rec_mode": "syllable", "rec_retention": 0.90},
+    "work_interview": {"weights": (0.25, 0.25, 0.50), "priority_skill": "listening", "rec_mode": "listen", "rec_retention": 0.90},
+    # Travel & Living Abroad
+    "travel_basic": {"weights": (0.25, 0.15, 0.60), "priority_skill": "listening", "rec_mode": "listen", "rec_retention": 0.85},
+    "travel_food": {"weights": (0.35, 0.15, 0.50), "priority_skill": "listening", "rec_mode": "listen", "rec_retention": 0.85},
+    "travel_solo": {"weights": (0.45, 0.15, 0.40), "priority_skill": "reading", "rec_mode": "off", "rec_retention": 0.85},
+    "travel_abroad": {"weights": (0.35, 0.25, 0.40), "priority_skill": "listening", "rec_mode": "syllable", "rec_retention": 0.90},
+    # Social & Spoken
+    "social_daily": {"weights": (0.25, 0.20, 0.55), "priority_skill": "listening", "rec_mode": "listen", "rec_retention": 0.85},
+    "social_friends": {"weights": (0.30, 0.20, 0.50), "priority_skill": "listening", "rec_mode": "listen", "rec_retention": 0.85},
+    "social_speak": {"weights": (0.20, 0.15, 0.65), "priority_skill": "listening", "rec_mode": "listen", "rec_retention": 0.90},
+    "social_sns": {"weights": (0.45, 0.35, 0.20), "priority_skill": "reading", "rec_mode": "syllable", "rec_retention": 0.85},
+    # Hobby & Media
+    "hobby_media": {"weights": (0.35, 0.15, 0.50), "priority_skill": "listening", "rec_mode": "listen", "rec_retention": 0.85},
+    "hobby_read": {"weights": (0.60, 0.15, 0.25), "priority_skill": "reading", "rec_mode": "off", "rec_retention": 0.85},
+    "hobby_game": {"weights": (0.50, 0.15, 0.35), "priority_skill": "reading", "rec_mode": "off", "rec_retention": 0.85},
+    "hobby_music": {"weights": (0.30, 0.15, 0.55), "priority_skill": "listening", "rec_mode": "listen", "rec_retention": 0.85},
+}
+
+# Empirical FSRS steady-state total daily minutes per 1 new word/day (initial learn + ongoing ~6-8x reviews)
+_MODE_STEADY_MINS: dict[str, float] = {
+    "off": 0.85,
+    "listen": 1.10,
+    "shadow": 1.25,
+    "syllable": 1.45,
+    "blind": 1.70,
+}
+
+_SCRIPT_EFFORT_MULT: dict[str, float] = {
+    "en": 1.00,
+    "de": 1.00,
+    "fr": 1.00,
+    "es": 1.00,
+    "ru": 1.08,
+    "ko": 1.08,
+    "zh": 1.15,
+    "ja": 1.15,
+    "ar": 1.15,
+}
+
+
+def estimate_mins_per_daily_new(mode: str, retention: float = 0.90, target_lang: str = "en") -> float:
+    """Estimate steady-state daily study minutes (learn + accumulated FSRS reviews) per 1 new word/day."""
+    base_m = _MODE_STEADY_MINS.get(str(mode or "syllable").strip().lower(), 1.35)
+    ret = float(retention or 0.90)
+    if ret >= 0.92:
+        ret_mult = 1.32
+    elif ret <= 0.87:
+        ret_mult = 0.78
+    else:
+        ret_mult = 1.00
+    script_mult = _SCRIPT_EFFORT_MULT.get(str(target_lang or "en").strip().lower(), 1.00)
+    return round(base_m * ret_mult * script_mult, 4)
+
+
+def get_plan_profile(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Resolve the user's personal learning plan (including target exam/goal date) into concrete targets and weights."""
+    import datetime
+
+    c = cfg if isinstance(cfg, dict) else {}
+    raw_tlang = str(c.get("plan_target_lang") or "en").strip().lower()
+    target_lang = raw_tlang if raw_tlang in languages.SUPPORTED_LANGS else "en"
+    raw_sc = str(c.get("plan_scenario") or "").strip().lower()
+    raw_sub = str(c.get("plan_subfocus") or "").strip().lower()
+    raw_lvl = str(c.get("plan_target_level") or "").strip().lower()
+    raw_mins = c.get("plan_daily_mins")
+    raw_date = str(c.get("cet4_exam_date") or "").strip()
+
+    configured = bool(raw_sc or raw_lvl or raw_date or (raw_mins is not None and str(raw_mins).strip() != ""))
+    scenario = raw_sc if raw_sc in PLAN_SCENARIO_PROFILES else "exam"
+    target_level = raw_lvl if raw_lvl in PLAN_TARGET_WORDS else "fluent"
+    try:
+        daily_mins = max(5, min(120, int(raw_mins))) if raw_mins is not None else 20
+    except Exception:
+        daily_mins = 20
+
+    base = dict(PLAN_SCENARIO_PROFILES[scenario])
+    sub_ov = PLAN_SUBFOCUS_OVERRIDES.get(raw_sub)
+    if sub_ov is None and raw_sub:
+        sub_ov = PLAN_SUBFOCUS_OVERRIDES.get(f"{scenario}_{raw_sub}")
+    if sub_ov:
+        base.update(sub_ov)
+
+    w_r, w_s, w_l = base["weights"]
+    rec_mode = str(base["rec_mode"])
+    target_words = PLAN_TARGET_WORDS[target_level]
+
+    # Integrate valid future target date (using safe_today >= 2026-12-12 floor)
+    days_left: int | None = None
+    date_driven = False
+    if raw_date:
+        try:
+            floor_d = datetime.date(2026, 12, 12)
+            try:
+                loc_today = datetime.date.today()
+                base_today = loc_today if floor_d <= loc_today <= datetime.date(2100, 12, 31) else floor_d
+            except Exception:
+                base_today = floor_d
+            m_d = re.match(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$", raw_date)
+            if m_d:
+                td = datetime.date(int(m_d.group(1)), int(m_d.group(2)), int(m_d.group(3)))
+                if td > base_today and (td - base_today).days <= 365 * 20:
+                    days_left = (td - base_today).days
+                    date_driven = True
+        except Exception:
+            pass
+
+    rec_ret = float(base["pro_retention"] if target_level == "pro" else base["rec_retention"])
+    # Horizon-aware retention tuning: tighter on short sprints (<=90d), calmer on long horizons (>=365d)
+    if days_left is not None:
+        if days_left <= 90 and rec_ret < 0.93:
+            rec_ret = 0.93 if rec_ret >= 0.89 else 0.90
+        elif days_left >= 365 and target_level != "pro" and rec_ret > 0.90:
+            rec_ret = 0.90
+    # Snap retention to standard deck-plan dropdown options (0.85 / 0.90 / 0.93)
+    if rec_ret >= 0.92:
+        rec_ret = 0.93
+    elif rec_ret >= 0.88:
+        rec_ret = 0.90
+    else:
+        rec_ret = 0.85
+
+    mins_per_new = estimate_mins_per_daily_new(rec_mode, rec_ret, target_lang)
+    sustainable_new = max(5, min(80, int(round(daily_mins / mins_per_new))))
+    if date_driven and days_left is not None:
+        target_new_per_day = max(5, min(80, int((target_words + days_left - 1) // days_left)))
+    else:
+        target_new_per_day = sustainable_new
+
+    return {
+        "configured": configured,
+        "target_lang": target_lang,
+        "scenario": scenario,
+        "subfocus": raw_sub,
+        "daily_mins": daily_mins,
+        "target_level": target_level,
+        "target_words": target_words,
+        "mins_per_new": mins_per_new,
+        "sustainable_new_per_day": sustainable_new,
+        "target_new_per_day": target_new_per_day,
+        "days_left": days_left,
+        "date_driven": date_driven,
+        "weights": {"reading": w_r, "spelling": w_s, "listening": w_l},
+        "priority_skill": str(base["priority_skill"]),
+        "rec_mode": rec_mode,
+        "rec_retention": rec_ret,
+        "checkup_word_step": int(base["checkup_word_step"]),
+        "checkup_day_step": int(base["checkup_day_step"]),
+        "checkup_mode": str(base["checkup_mode"]),
+    }
+
+
 def generate_adaptive_advice(
     profile: dict[str, Any],
     hstats: dict[str, Any] | None = None,
     checkup_nudge: dict[str, Any] | None = None,
+    cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Produce concise next-step advice ONLY when plan pace, skill bottleneck, or checkup signals require adjustment."""
     studied = int(profile.get("studied_words", 0))
@@ -588,6 +842,7 @@ def generate_adaptive_advice(
         return {"needed": False, "key": "steady", "text": "", "action_label": "", "action_cmd": ""}
 
     hs = hstats or {}
+    plan = profile.get("plan") if isinstance(profile.get("plan"), dict) else get_plan_profile(cfg)
     buffer_days = hs.get("buffer_days")
     core_unstudied = int(hs.get("core_unstudied", 0) or 0)
     core_new_day = max(1, int(hs.get("core_new_per_day", 20) or 20))
@@ -600,7 +855,7 @@ def generate_adaptive_advice(
             "key": "pace_behind",
             "text": i18n.tr("adv_pace_behind", buf=max(0, buffer_days), rec=needed_per_day),
             "action_label": i18n.tr("step1_tight_btn"),
-            "action_cmd": "sequoia:open_settings",
+            "action_cmd": "sequoia:deck_plan",
         }
 
     r_pct = int(profile.get("reading_pct", 0))
@@ -634,6 +889,31 @@ def generate_adaptive_advice(
             "action_cmd": "sequoia:open_quiz:studied",
         }
 
+    if plan.get("configured") and core_unstudied > 0 and hs.get("core_new_per_day") is not None:
+        target_new = int(plan.get("target_new_per_day", 18) or 18)
+        if abs(core_new_day - target_new) >= 8:
+            if plan.get("date_driven") and isinstance(plan.get("days_left"), int):
+                pace_txt = i18n.tr(
+                    "adv_plan_pace_date",
+                    days=int(plan["days_left"]),
+                    rec=target_new,
+                    cur=core_new_day,
+                )
+            else:
+                pace_txt = i18n.tr(
+                    "adv_plan_pace_sync",
+                    mins=int(plan.get("daily_mins", 20) or 20),
+                    rec=target_new,
+                    cur=core_new_day,
+                )
+            return {
+                "needed": True,
+                "key": "plan_pace_mismatch",
+                "text": pace_txt,
+                "action_label": i18n.tr("adv_plan_pace_btn"),
+                "action_cmd": "sequoia:deck_plan",
+            }
+
     if isinstance(checkup_nudge, dict) and checkup_nudge.get("should_nudge"):
         latest_sc = checkup_nudge.get("latest_score")
         easy_pct = float(checkup_nudge.get("recent_easy_pct", 0.0) or 0.0)
@@ -653,6 +933,7 @@ def generate_adaptive_advice(
 def generate_learner_summary(
     profile: dict[str, Any],
     hstats: dict[str, Any] | None = None,
+    cfg: dict[str, Any] | None = None,
 ) -> str:
     """Produce a concise natural-language summary of the learner's current state once >= 5 words are studied."""
     studied = int(profile.get("studied_words", 0))
@@ -705,22 +986,27 @@ def compute_learner_profile(
     col: Any,
     hstats: dict[str, Any] | None = None,
     checkup_nudge: dict[str, Any] | None = None,
+    cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compute global 3D proficiency, per-word weakness ranking, and plan-aware adaptive advice."""
     data = load_proficiency()
     stored_words = data.get("words") or {}
     cal = data.get("cal") or {"r_to_l": 1.0, "r_to_s": 1.0, "s_to_l": 1.0}
+    plan = get_plan_profile(cfg)
     words_fsrs, db_phrase_studied = _collect_studied_words_fsrs(col)
 
     now = time.time()
     all_keys = set(words_fsrs.keys()) | set(stored_words.keys())
+    plan_tlang = str(plan.get("target_lang") or "en")
     word_evals: list[dict[str, Any]] = []
     for wkey in all_keys:
         rec = stored_words.get(wkey)
         fsrs_info = words_fsrs.get(wkey)
         word_disp = fsrs_info[0] if fsrs_info is not None else wkey
         fsrs_tuple = fsrs_info[1] if fsrs_info is not None else (0.0, 5.0, 0.154, 0, 0, 0)
-        ev = evaluate_word_mastery(word_disp, rec=rec, fsrs_state=fsrs_tuple, cal=cal, now_ts=now)
+        det_wlang = languages.detect_script_or_lang(word_disp)
+        eff_wlang = det_wlang if det_wlang in ("ja", "ko", "ru", "zh", "ar") else plan_tlang
+        ev = evaluate_word_mastery(word_disp, rec=rec, fsrs_state=fsrs_tuple, cal=cal, now_ts=now, lang=eff_wlang)
         word_evals.append(ev)
 
     if not word_evals:
@@ -734,9 +1020,10 @@ def compute_learner_profile(
             "weak_words": [],
             "phrase_studied": db_phrase_studied,
             "cal": cal,
+            "plan": plan,
             "summary": "",
         }
-        empty_profile["advice"] = generate_adaptive_advice(empty_profile, hstats, checkup_nudge)
+        empty_profile["advice"] = generate_adaptive_advice(empty_profile, hstats, checkup_nudge, cfg=cfg)
         return empty_profile
 
     n = len(word_evals)
@@ -750,13 +1037,34 @@ def compute_learner_profile(
     reading_pct = max(0, min(100, round(r_avg)))
     spelling_pct = max(0, min(100, round(s_avg)))
     listening_pct = max(0, min(100, round(l_avg + l_boost)))
-    composite_pct = max(0, min(100, round(0.35 * reading_pct + 0.35 * spelling_pct + 0.30 * listening_pct)))
+
+    if plan.get("configured"):
+        w_map = plan["weights"]
+        w_r, w_s, w_l = float(w_map["reading"]), float(w_map["spelling"]), float(w_map["listening"])
+    else:
+        w_r, w_s, w_l = 0.35, 0.35, 0.30
+
+    composite_pct = max(0, min(100, round(w_r * reading_pct + w_s * spelling_pct + w_l * listening_pct)))
 
     dims = {"reading": reading_pct, "spelling": spelling_pct, "listening": listening_pct}
-    gap = max(dims.values()) - min(dims.values())
-    bottleneck = min(dims, key=lambda k: dims[k]) if (n >= 5 and gap >= 14) else None
+    top_val = max(dims.values())
+    gap = top_val - min(dims.values())
+    bottleneck: str | None = None
+    if n >= 5:
+        prio = str(plan.get("priority_skill") or "")
+        # Scenario-priority skill triggers tighter adaptive coaching when it lags by >= 8 pts
+        if plan.get("configured") and prio in dims and dims[prio] < 82 and (top_val - dims[prio]) >= 8:
+            bottleneck = prio
+        elif gap >= 14:
+            bottleneck = min(dims, key=lambda k: dims[k])
 
-    word_evals.sort(key=lambda x: (x["composite"], min(x["reading"], x["spelling"], x["listening"]), x["word"]))
+    word_evals.sort(
+        key=lambda x: (
+            w_r * x["reading"] + w_s * x["spelling"] + w_l * x["listening"],
+            min(x["reading"], x["spelling"], x["listening"]),
+            x["word"],
+        )
+    )
     profile = {
         "studied_words": n,
         "reading_pct": reading_pct,
@@ -767,9 +1075,10 @@ def compute_learner_profile(
         "weak_words": word_evals[:8],
         "phrase_studied": db_phrase_studied,
         "cal": dict(cal),
+        "plan": plan,
     }
-    profile["summary"] = generate_learner_summary(profile, hstats=hstats)
-    profile["advice"] = generate_adaptive_advice(profile, hstats=hstats, checkup_nudge=checkup_nudge)
+    profile["summary"] = generate_learner_summary(profile, hstats=hstats, cfg=cfg)
+    profile["advice"] = generate_adaptive_advice(profile, hstats=hstats, checkup_nudge=checkup_nudge, cfg=cfg)
     return profile
 
 
@@ -866,19 +1175,36 @@ def evaluate_card_or_note(col: Any, item_id: int, is_note: bool = False) -> dict
             text_val = deck_registry._strip_plain(parts[eng_ords[mid]])
             is_phrase = True
         elif mid in basic_ords and basic_ords[mid] < len(parts):
-            cand = deck_registry._strip_plain(parts[basic_ords[mid]])
-            ek = deck_registry.classify_text_as_english_kind(cand)
-            if ek == "other" and deck_registry.is_pure_cjk_meaning(cand) and len(parts) > 1:
-                alt_ord = 1 if basic_ords[mid] == 0 else 0
-                alt_c = deck_registry._strip_plain(parts[alt_ord])
-                alt_ek = deck_registry.classify_text_as_english_kind(alt_c)
-                if alt_ek in ("word", "phrase"):
-                    cand, ek = alt_c, alt_ek
-            if ek == "word":
-                text_val = cand
-            elif ek == "phrase":
-                text_val = cand
-                is_phrase = True
+            extracted_b = None
+            try:
+                n_for_b = note_obj if note_obj is not None else (card_obj.note() if card_obj is not None else None)
+                if n_for_b is not None:
+                    extracted_b = deck_registry.extract_note_fields(n_for_b)
+            except Exception:
+                extracted_b = None
+            if extracted_b is not None:
+                if extracted_b.get("kind") == "word":
+                    text_val = str(extracted_b.get("word") or "").strip()
+                elif extracted_b.get("kind") == "phrase":
+                    text_val = str(extracted_b.get("english") or extracted_b.get("word") or "").strip()
+                    is_phrase = True
+            else:
+                cand = deck_registry._strip_plain(parts[basic_ords[mid]])
+                study_base = i18n.ui_lang_to_base_lang()
+                ek = deck_registry.classify_text_as_english_kind(cand)
+                c_lang = languages.detect_script_or_lang(cand) if ek != "other" else None
+                if (ek == "other" or c_lang == study_base) and len(parts) > 1:
+                    alt_ord = 1 if basic_ords[mid] == 0 else 0
+                    alt_c = deck_registry._strip_plain(parts[alt_ord])
+                    alt_ek = deck_registry.classify_text_as_english_kind(alt_c)
+                    alt_lang = languages.detect_script_or_lang(alt_c) if alt_ek != "other" else None
+                    if alt_ek in ("word", "phrase") and (ek == "other" or (alt_lang and alt_lang != study_base)):
+                        cand, ek = alt_c, alt_ek
+                if ek == "word":
+                    text_val = cand
+                elif ek == "phrase":
+                    text_val = cand
+                    is_phrase = True
         if not text_val:
             return None
 

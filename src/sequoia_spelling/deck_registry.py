@@ -7,8 +7,9 @@ import re
 from typing import Any, Callable
 
 if __package__:
-    from . import languages
+    from . import i18n, languages
 else:
+    import i18n
     import languages
 
 DEFAULT_CORE_NAME = "01 四级真题核心词（1162词 · 先背这个）"
@@ -32,10 +33,16 @@ _TRAILING_IPA_RE = re.compile(r"\s*(?:/[^/\n]{2,40}/|\[[^\]\n]{2,40}\])\s*$")
 _CLOZE_RE = re.compile(r"\{\{c\d+::", re.I)
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 _JP_KO_SCRIPT_RE = re.compile(r"[\u3040-\u30FF\uAC00-\uD7AF]")
+# Only exclude unsupported scripts / explicit Cloze-only non-language decks; all 9 supported languages (incl. zh/ja/ko/ar) are first-class!
 _NON_TARGET_DECK_RE = re.compile(
-    r"(?:^|[^a-z])(jlpt|japanese|nihongo|kanji|hiragana|katakana|korean|hangul|topik|arabic|hebrew|thai|hindi)(?:[^a-z]|$)|日语|日文|日本语|假名|韩语|韩文|朝鲜语|阿拉伯语",
+    r"(?:^|[^a-z])(hebrew|thai|hindi|sanskrit)(?:[^a-z]|$)",
     re.I,
 )
+_EXPLICIT_ZH_DECK_RE = re.compile(
+    r"(?:^|[^a-z])(hsk|chinese|mandarin|cantonese|hanzi|pinyin)(?:[^a-z]|$)|中文词汇|汉语|漢語|生字|拼音",
+    re.I,
+)
+_GLOSS_POS_PREFIX_RE = re.compile(r"^(?:n|v|vt|vi|adj|adv|prep|conj|pron|num|art|int|aux|pl)\.\s*", re.I)
 _WORD_TEXT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9'\-]{0,34}(?:\s+[A-Za-z0-9'\-]{1,20}){0,2}$")
 _EN_ALPHA_RE = re.compile(r"[A-Za-z]")
 
@@ -157,15 +164,19 @@ def classify_model(model: Any) -> dict[str, Any]:
         "french", "francais", "français", "mot", "fr", "法语", "法文",
         "german", "deutsch", "wort", "de", "德语", "德文",
         "russian", "russkiy", "слово", "русский", "ru", "俄语", "俄文",
+        "japanese", "nihongo", "kanji", "jp", "ja", "日本語", "日语", "日文", "単語",
+        "korean", "hangul", "kr", "ko", "한국어", "韩语", "韓語", "韩文", "단어",
+        "arabic", "ar", "العربية", "阿拉伯语", "阿拉伯文", "كلمة",
+        "hanzi", "mandarin", "zh", "汉字", "漢字", "词语", "詞語",
         "单词", "词汇", "词条", "生词", "外语",
     )
-    front_f = _pick("front", "正面", "文字", "question", "prompt", "vorderseite", "anverso", "recto", "лицо", "frage", "pregunta")
+    front_f = _pick("front", "正面", "文字", "question", "prompt", "vorderseite", "anverso", "recto", "лицо", "frage", "pregunta", "expression")
     back_f = _pick("back", "背面", "释义", "answer", "meaning", "rückseite", "reverso", "verso", "оборот", "antwort", "respuesta")
     # Note: "english"/"英语" is ONLY treated as a primary field if no foreign/word/front field precedes it!
     # Otherwise (e.g., Spanish | English or Front | English), "English" is the translation/meaning field!
     english_f = _pick("english", "eng", "英语", "英文")
     phrase_only_f = _pick(
-        "phrase", "expression", "spoken", "sentence", "idiom", "frase", "satz", "предложение", "短语", "口语", "句子"
+        "phrase", "spoken", "sentence", "idiom", "frase", "satz", "предложение", "短语", "口语", "句子"
     )
     phrase_f = None
     if word_f is None:
@@ -177,11 +188,15 @@ def classify_model(model: Any) -> dict[str, Any]:
     meaning_cn_f = _pick(
         "meaningcn", "meaning", "cn", "chinese", "translation", "trans", "def", "definition",
         "traduction", "bedeutung", "significado", "перевод", "значение", "gloss", "explanation",
-        "中文", "中文释义", "释义", "翻译", "解释",
+        "意味", "뜻", "المعنى", "中文", "中文释义", "释义", "翻译", "解释",
     ) or back_f
 
     meaning_en_f = _pick("meaningen", "endef", "engdef", "definitionen", "englishdef", "英英释义")
-    phonetic_us_f = _pick("phoneticus", "phonetic", "ipa", "usphonetic", "transcription", "транскрипция", "音标", "美音音标", "美音")
+    phonetic_us_f = _pick(
+        "phoneticus", "phonetic", "ipa", "usphonetic", "transcription", "транскрипция",
+        "kana", "furigana", "reading", "romaji", "pinyin", "zhuyin", "yomi", "読み", "발음",
+        "音标", "美音音标", "美音", "假名", "读音", "拼音", "注音",
+    )
     phonetic_uk_f = _pick("phoneticuk", "ukphonetic", "英音音标", "英音")
     audio_f = _pick("audio", "audious", "audiouk", "pronunciation", "sound", "voice", "aussprache", "аудио", "音频", "发音")
     if audio_f is None:
@@ -287,7 +302,11 @@ def classify_text_as_english_kind(text: str) -> str:
     return kind if ok else "other"
 
 
-def extract_note_fields(note: Any) -> dict[str, Any]:
+def extract_note_fields(
+    note: Any,
+    pre_model: dict[str, Any] | None = None,
+    pre_cls: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Extract normalized word/phrase/meaning/phonetic/audio fields from any supported note."""
     empty: dict[str, Any] = {
         "kind": "other",
@@ -307,12 +326,18 @@ def extract_note_fields(note: Any) -> dict[str, Any]:
     }
     if note is None:
         return empty
-    try:
-        model = note.note_type() if hasattr(note, "note_type") else None
-    except Exception:
-        model = None
+    if pre_model is not None:
+        model = pre_model
+    else:
+        try:
+            model = note.note_type() if hasattr(note, "note_type") else None
+        except Exception:
+            model = None
 
-    cls = classify_model(model) if model is not None else {"kind": "other", "fields": {}, "ords": {}}
+    if pre_cls is not None:
+        cls = pre_cls
+    else:
+        cls = classify_model(model) if model is not None else {"kind": "other", "fields": {}, "ords": {}}
     fmap = cls.get("fields") or {}
     model_kind = str(cls.get("kind") or "other")
 
@@ -353,14 +378,30 @@ def extract_note_fields(note: Any) -> dict[str, Any]:
     audio_file = audio_files[0] if audio_files else ""
     meaning_cn_raw = _raw("meaning_cn").strip()
 
-    # Always validate primary text contains supported Latin/Cyrillic target script (protects Japanese/Korean/Chinese/Math decks!)
+    # Universal any-language-pair (L1 <-> L2) extraction across all 9 supported languages (en/es/fr/de/ru/zh/ja/ko/ar)
     text_kind = classify_text_as_english_kind(primary_clean)
-
-    # Support Chinese-to-Foreign APKG decks (e.g., Front="一" / Back="uno", or 中文="苹果" / 外语="manzana"):
-    # If primary field is pure Chinese (NOT Japanese kana / Korean Hangul, and model isn't Japanese/Korean)
-    # and Back/Meaning is a valid Latin/Cyrillic target word or phrase, swap them seamlessly!
     model_name_str = str(model.get("name", "")) if isinstance(model, dict) else ""
-    if text_kind == "other" and is_pure_cjk_meaning(primary_clean) and not _NON_TARGET_DECK_RE.search(model_name_str):
+    study_base = i18n.ui_lang_to_base_lang()
+    primary_lang = languages.detect_script_or_lang(primary_clean) if text_kind != "other" else None
+
+    # Check if Front is in user's L1 (mother language) while Back/secondary holds a clean foreign L2 word/phrase!
+    # Examples:
+    #   - zh_CN user imports CN->ES Basic APKG (Front="一", Back="uno") -> swap to word="uno", meaning="一"
+    #   - en_US user imports EN->JA Basic APKG (Front="eat", Back="食べる") -> swap to word="食べる", meaning="eat"
+    #   - en_US user imports EN->ZH Basic APKG (Front="apple", Back="苹果") -> swap to word="苹果", meaning="apple"
+    # Safeguard: never flip explicit target-word models (like CET4 Word/MeaningCN) unless primary is pure Chinese L1!
+    can_try_swap = (
+        text_kind == "other"
+        or (
+            primary_lang == study_base
+            and (
+                model_kind == "basic"
+                or (study_base == "zh" and is_pure_cjk_meaning(primary_clean))
+            )
+        )
+    )
+    swapped = False
+    if can_try_swap and not _NON_TARGET_DECK_RE.search(model_name_str):
         cand_raws: list[str] = []
         if meaning_cn_raw:
             cand_raws.append(meaning_cn_raw)
@@ -378,16 +419,39 @@ def extract_note_fields(note: Any) -> dict[str, Any]:
             c_clean, c_ipa = _extract_primary_and_inline_ipa(c_raw)
             if not c_clean:
                 continue
+            # Do not mistake a POS-formatted dictionary gloss ("v. 放弃；抛弃") for a headword
+            if _GLOSS_POS_PREFIX_RE.match(c_clean) or "；" in c_clean or ";" in c_clean:
+                continue
             ck = classify_text_as_english_kind(c_clean)
-            if ck in ("word", "phrase"):
+            if ck not in ("word", "phrase"):
+                continue
+            c_lang = languages.detect_script_or_lang(c_clean)
+            if c_lang and c_lang != study_base:
                 meaning_cn_raw = primary_raw.strip()
                 primary_clean = c_clean
+                primary_lang = c_lang
                 if c_ipa and not inline_ipa:
                     inline_ipa = c_ipa
                 if not audio_file:
                     audio_file = _extract_sound(c_raw)
                 text_kind = ck
+                swapped = True
                 break
+
+    # Safeguard for monolingual Chinese Q&A knowledge flashcards (e.g. Math/History/Law when user's L1 is Chinese):
+    # If user's study_lang is zh_* and BOTH sides are pure Hanzi (not swapped, and model isn't an explicit Chinese-vocab deck),
+    # keep as "other" so non-language Q&A decks are never hijacked as spelling cards!
+    if (
+        not swapped
+        and study_base == "zh"
+        and primary_lang == "zh"
+        and model_kind == "basic"
+        and not _EXPLICIT_ZH_DECK_RE.search(model_name_str)
+    ):
+        back_plain = _strip_plain(meaning_cn_raw)
+        back_lang = languages.detect_script_or_lang(back_plain) if back_plain else "zh"
+        if not back_plain or back_lang == "zh":
+            return empty
 
     if text_kind == "other":
         return empty
@@ -420,7 +484,75 @@ def extract_note_fields(note: Any) -> dict[str, Any]:
     }
 
 
-def list_top_decks_classified(col: Any) -> list[dict[str, Any]]:
+_cfg_getter: Callable[[], dict[str, Any]] | None = None
+
+
+def set_cfg_getter(getter: Callable[[], dict[str, Any]] | None) -> None:
+    """Wire live config getter so deck sorting honors user preferences automatically."""
+    global _cfg_getter
+    _cfg_getter = getter
+
+
+def _effective_cfg(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    if isinstance(cfg, dict):
+        return cfg
+    if _cfg_getter is not None:
+        try:
+            res = _cfg_getter()
+            if isinstance(res, dict):
+                return res
+        except Exception:
+            pass
+    return {}
+
+
+def sort_decks(
+    decks: list[dict[str, Any]],
+    cfg: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Sort top-level deck dicts by target language (default), name, or user custom order."""
+    if not decks:
+        return []
+    eff = _effective_cfg(cfg)
+    mode = str(eff.get("deck_sort_mode") or "lang").strip().lower()
+    if mode not in ("lang", "name", "custom"):
+        mode = "lang"
+    if mode == "name":
+        return sorted(
+            decks,
+            key=lambda d: (str(d.get("name") or "").lower(), int(d.get("id") or 0)),
+        )
+    if mode == "custom":
+        raw_custom = eff.get("deck_custom_order") or []
+        custom_rank: dict[int, int] = {}
+        for item in raw_custom:
+            try:
+                did_i = int(item)
+            except Exception:
+                continue
+            if did_i > 0 and did_i not in custom_rank:
+                custom_rank[did_i] = len(custom_rank)
+        if custom_rank:
+            return sorted(
+                decks,
+                key=lambda d: (
+                    0 if int(d.get("id") or 0) in custom_rank else 1,
+                    custom_rank.get(int(d.get("id") or 0), languages.get_lang_sort_rank(str(d.get("lang") or "en"))),
+                    str(d.get("name") or "").lower(),
+                    int(d.get("id") or 0),
+                ),
+            )
+    return sorted(
+        decks,
+        key=lambda d: (
+            languages.get_lang_sort_rank(str(d.get("lang") or "en")),
+            str(d.get("name") or "").lower(),
+            int(d.get("id") or 0),
+        ),
+    )
+
+
+def list_top_decks_classified(col: Any, cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """List top-level regular decks with card counts, studied counts, and inferred content kind."""
     if col is None:
         return []
@@ -513,18 +645,18 @@ def list_top_decks_classified(col: Any) -> list[dict[str, Any]]:
             entry["kind"] = "other"
         entry["lang"] = languages.detect_deck_language(col, int(entry["id"]), deck_name=str(entry["name"]))
         out.append(entry)
-    out.sort(key=lambda x: x["name"])
-    return out
+    return sort_decks(out, cfg)
 
 
 def _probe_basic_deck_kind(col: Any, top_did: int, model_info: dict[str, Any]) -> str:
-    """Sample a few notes from a deck to distinguish target-language vocab/phrases (including CN->Foreign) from non-vocab decks."""
+    """Sample a few notes from a deck to distinguish vocab/phrase decks (all 9 languages, any L1<->L2) from Q&A decks."""
     ords = model_info.get("ords") or {}
     primary_ord = int(ords.get("primary", 0))
     fallback_ord = ords.get("meaning_cn") if ords.get("meaning_cn") is not None else ords.get("back")
     try:
         d_obj = col.decks.get(int(top_did))
-        if d_obj is not None and _NON_TARGET_DECK_RE.search(str(d_obj.get("name", ""))):
+        d_name = str(d_obj.get("name", "")) if d_obj is not None else ""
+        if d_name and _NON_TARGET_DECK_RE.search(d_name):
             return "other"
         child_ids = [int(top_did)] + [int(sid) for _, sid in col.decks.children(int(top_did))]
         ph = ",".join("?" for _ in child_ids)
@@ -535,21 +667,30 @@ def _probe_basic_deck_kind(col: Any, top_did: int, model_info: dict[str, Any]) -
         )
         if not rows:
             return "other"
-        # If any sampled card's primary field contains Japanese kana or Korean Hangul, treat whole deck as non-target
-        for (flds_raw,) in rows:
-            parts = str(flds_raw or "").split("\x1f")
-            txt = parts[primary_ord] if primary_ord < len(parts) else ""
-            if _JP_KO_SCRIPT_RE.search(txt):
-                return "other"
+        study_base = i18n.ui_lang_to_base_lang()
+        explicit_zh_deck = bool(_EXPLICIT_ZH_DECK_RE.search(d_name))
         counts = {"word": 0, "phrase": 0, "other": 0}
         for (flds_raw,) in rows:
             parts = str(flds_raw or "").split("\x1f")
             txt = parts[primary_ord] if primary_ord < len(parts) else ""
             clean_p, _ = _extract_primary_and_inline_ipa(txt)
             k = classify_text_as_english_kind(clean_p)
-            if k == "other" and is_pure_cjk_meaning(clean_p) and fallback_ord is not None and int(fallback_ord) < len(parts):
-                clean_b, _ = _extract_primary_and_inline_ipa(parts[int(fallback_ord)])
-                k = classify_text_as_english_kind(clean_b)
+            p_lang = languages.detect_script_or_lang(clean_p) if k != "other" else None
+            b_txt = parts[int(fallback_ord)] if (fallback_ord is not None and int(fallback_ord) < len(parts)) else ""
+            clean_b, _ = _extract_primary_and_inline_ipa(b_txt) if b_txt else ("", "")
+            b_lang = languages.detect_script_or_lang(clean_b) if clean_b else None
+
+            if (k == "other" or p_lang == study_base) and clean_b:
+                kb = classify_text_as_english_kind(clean_b)
+                if kb in ("word", "phrase") and b_lang and b_lang != study_base and not _GLOSS_POS_PREFIX_RE.match(clean_b):
+                    k = kb
+                elif (
+                    study_base == "zh"
+                    and p_lang == "zh"
+                    and (not b_lang or b_lang == "zh")
+                    and not explicit_zh_deck
+                ):
+                    k = "other"
             counts[k] += 1
         if counts["word"] > 0 and counts["word"] * 2 >= len(rows):
             return "word"
@@ -577,7 +718,7 @@ def _is_valid_regular_deck(col: Any, did: int) -> dict[str, Any] | None:
 
 def resolve_roles(col: Any, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     """Resolve core/vocab/phrase/adv deck roles cleanly by bound ID first, then smart auto-detection."""
-    decks = list_top_decks_classified(col)
+    decks = list_top_decks_classified(col, cfg=cfg)
     by_id = {int(d["id"]): d for d in decks}
     word_decks = [d for d in decks if d["kind"] == "word"]
     phrase_decks = [d for d in decks if d["kind"] == "phrase"]
@@ -777,3 +918,43 @@ def find_vocab_note_model(col: Any) -> tuple[Any, dict[str, Any]]:
     except Exception:
         pass
     return None, empty_cls
+
+
+def has_existing_word(col: Any, word: str) -> bool:
+    """Return True if *word* already exists in Word/Front or any collection note type's primary/first field."""
+    w = str(word or "").strip()
+    if col is None or not w:
+        return False
+    field_names: list[str] = ["Word", "Front"]
+    seen_low: set[str] = {"word", "front"}
+    try:
+        models_mgr = getattr(col, "models", None)
+        all_models = list(models_mgr.all()) if (models_mgr is not None and hasattr(models_mgr, "all")) else []
+        for m in all_models:
+            cands: list[str] = []
+            cls = classify_model(m)
+            prim = str((cls.get("fields") or {}).get("primary") or "").strip()
+            if prim:
+                cands.append(prim)
+            flds = m.get("flds") or []
+            if flds and isinstance(flds[0], dict):
+                f0 = str(flds[0].get("name") or "").strip()
+                if f0:
+                    cands.append(f0)
+            for fn in cands:
+                low = fn.lower()
+                if low not in seen_low:
+                    seen_low.add(low)
+                    field_names.append(fn)
+    except Exception:
+        pass
+
+    esc_w = languages.escape_anki_search_val(w)
+    for fn in field_names:
+        safe_fn = fn.replace("\\", "\\\\").replace(" ", "\\ ").replace(":", "\\:")
+        try:
+            if col.find_notes(f'{safe_fn}:"{esc_w}"'):
+                return True
+        except Exception:
+            continue
+    return False

@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import copy
 import html
+import json
+import os
 import re
-from typing import Any
+import string
+import threading
+import urllib.parse
+import urllib.request
+from typing import Any, Callable
 
 GITHUB_REPO_URL = "https://github.com/Nonnametester/Antiempty-Desk"
 
@@ -23,7 +30,36 @@ UI_INTERFACE_LANGS: tuple[tuple[str, str], ...] = (
 
 ALL_LANG_CODES: tuple[str, ...] = tuple(code for code, _ in UI_INTERFACE_LANGS)
 
+UI_TO_GTX_TL: dict[str, str] = {
+    "zh_CN": "zh-CN",
+    "zh_TW": "zh-TW",
+    "en_US": "en",
+    "de_DE": "de",
+    "fr_FR": "fr",
+    "ru_RU": "ru",
+    "ja_JP": "ja",
+    "ko_KR": "ko",
+    "es_ES": "es",
+    "ar_SA": "ar",
+}
+
+UI_TO_BASE_LANG: dict[str, str] = {
+    "zh_CN": "zh",
+    "zh_TW": "zh",
+    "en_US": "en",
+    "de_DE": "de",
+    "fr_FR": "fr",
+    "ru_RU": "ru",
+    "ja_JP": "ja",
+    "ko_KR": "ko",
+    "es_ES": "es",
+    "ar_SA": "ar",
+}
+
 _active_lang: str = "zh_CN"
+_study_lang: str = ""
+_SYNC_IN_FLIGHT: set[str] = set()
+_SYNC_LOCK = threading.Lock()
 
 
 def normalize_lang(code: str | None) -> str:
@@ -63,6 +99,43 @@ def set_lang(code: str | None) -> str:
     global _active_lang
     _active_lang = normalize_lang(code)
     return _active_lang
+
+
+def get_study_lang() -> str:
+    """Return active study/gloss mother language (L1), defaulting to the active UI language."""
+    return _study_lang if _study_lang in ALL_LANG_CODES else _active_lang
+
+
+def set_study_lang(code: str | None) -> str:
+    """Set active study/gloss mother language (L1); empty/None resets to follow UI language."""
+    global _study_lang
+    raw = str(code or "").strip()
+    if not raw:
+        _study_lang = ""
+        return _active_lang
+    _study_lang = normalize_lang(raw)
+    return _study_lang
+
+
+def ui_lang_to_base_lang(code: str | None = None) -> str:
+    """Convert a 10-language UI/study locale code into its 2-letter base language code."""
+    eff = normalize_lang(code) if code is not None else get_study_lang()
+    return UI_TO_BASE_LANG.get(eff, "zh")
+
+
+def get_lang_display_name(code: str | None = None, ui_lang: str | None = None) -> str:
+    """Return a clean, active-UI-localized display name for a UI/study language code (zero CJK bleed in non-CJK UIs)."""
+    eff = normalize_lang(code) if code is not None else get_study_lang()
+    eff_ui = normalize_lang(ui_lang) if ui_lang is not None else _active_lang
+    if eff in ("zh_CN", "zh_TW") and eff_ui in ("zh_CN", "zh_TW"):
+        if eff == "zh_CN":
+            return "中文（简体）" if eff_ui == "zh_CN" else "中文（簡體）"
+        return "中文（繁体）" if eff_ui == "zh_CN" else "中文（繁體）"
+    base = ui_lang_to_base_lang(eff)
+    key = f"study_lang_{base}"
+    if key in TRANSLATIONS:
+        return tr(key, lang=eff_ui)
+    return dict(UI_INTERFACE_LANGS).get(eff, eff)
 
 
 def is_rtl(lang: str | None = None) -> bool:
@@ -113,7 +186,7 @@ def _build_translations() -> dict[str, dict[str, str]]:
     _add(T, "nav_sync_tip", "手动同步云端数据 / 登录 Anki 账号 (Y)", "手動同步雲端資料 / 登入 Anki 帳號 (Y)", "Manual Cloud Sync / Sign In (Y)", "Manuelle Synchronisation / Anmelden (Y)", "Synchro manuelle / Connexion (Y)", "Ручная синхронизация / Вход (Y)", "手動同期 / アカウントログイン (Y)", "수동 클라우드 동기화 / 로그인 (Y)", 'Sincronización manual / Iniciar sesión (Y)', "مزامنة يدوية / تسجيل الدخول (Y)")
     _add(T, "nav_settings", "设置", "設定", "Settings", "Einstellungen", "Paramètres", "Настройки", "設定", "설정", 'Ajustes', "الإعدادات")
     _add(T, "nav_settings_tip", "打开 Antiempty Desk 设置 (Ctrl+P)", "開啟 Antiempty Desk 設定 (Ctrl+P)", "Open Antiempty Desk Settings (Ctrl+P)", "Antiempty Desk Einstellungen öffnen (Ctrl+P)", "Ouvrir les paramètres (Ctrl+P)", "Открыть настройки Antiempty Desk (Ctrl+P)", "Antiempty Desk 設定を開く (Ctrl+P)", "Antiempty Desk 설정 열기 (Ctrl+P)", 'Abrir ajustes de Antiempty Desk (Ctrl+P)', "فتح إعدادات Antiempty Desk (Ctrl+P)")
-    _add(T, "bottom_manage_decks", "牌组管理", "牌組管理", "Decks", "Stapel", "Paquets", "Колоды", "デッキ", "덱 관리", 'Mazos', "المجموعات")
+    _add(T, "bottom_manage_decks", "词库管理", "詞庫管理", "Decks", "Stapel", "Paquets", "Колоды", "デッキ", "덱 관리", 'Mazos', "المجموعات")
     _add(T, "bottom_collapse", "收起 ◂", "收合 ◂", "Hide ◂", "Ausblenden ◂", "Masquer ◂", "Скрыть ◂", "閉じる ◂", "접기 ◂", 'Ocultar ◂', "إخفاء ▸")
     _add(T, "common_close", "关闭", "關閉", "Close", "Schließen", "Fermer", "Закрыть", "閉じる", "닫기", 'Cerrar', "إغلاق")
     _add(T, "common_cancel", "取消", "取消", "Cancel", "Abbrechen", "Annuler", "Отмена", "キャンセル", "취소", 'Cancelar', "إلغاء")
@@ -155,18 +228,18 @@ def _build_translations() -> dict[str, dict[str, str]]:
     _add(T, "onb_step_4", "4 功能概览", "4 功能概覽", "4 Overview", "4 Überblick", "4 Aperçu", "4 Обзор", "4 機能紹介", "4 기능소개", '4 Resumen', "4 نظرة عامة")
 
     _add(T, "onb_p0_title", "欢迎使用 Antiempty Desk", "歡迎使用 Antiempty Desk", "Welcome to Antiempty Desk", "Willkommen bei Antiempty Desk", "Bienvenue dans Antiempty Desk", "Добро пожаловать в Antiempty Desk", "Antiempty Desk へようこそ", "Antiempty Desk에 오신 것을 환영합니다", 'Bienvenido a Antiempty Desk', "مرحبًا بك في Antiempty Desk")
-    _add(T, "onb_p0_sub", "请选择界面语言（实时切换整套界面）", "請選擇介面語言（即時切換整套介面）", "Select your interface language (updates UI live)", "Bitte wählen Sie die Oberflächensprache", "Choisissez la langue de l'interface", "Выберите язык интерфейса", "表示言語を選択してください", "인터페이스 언어를 선택하세요", 'Selecciona el idioma de la interfaz (se aplica al instante)', "اختر لغة الواجهة")
+    _add(T, "onb_p0_sub", "请选择您的界面语言", "請選擇您的介面語言", "Please select your interface language", "Bitte wählen Sie Ihre Oberflächensprache", "Veuillez choisir la langue de l'interface", "Выберите язык интерфейса", "表示言語を選択してください", "인터페이스 언어를 선택하세요", "Seleccione el idioma de la interfaz", "يرجى اختيار لغة الواجهة")
 
-    _add(T, "onb_p1_title", "使用须知与守则", "使用須知與守則", "Usage Notice & Guidelines", "Nutzungshinweise & Regeln", "Notice d'utilisation et règles", "Условия использования и правила", "ご利用にあたっての注意事項", "이용 안내 및 수칙", 'Aviso de uso y normas', "إشعار الاستخدام والإرشادات")
-    _add(T, "onb_p1_sub", "请完整阅读下方使用须知（必须滑动到底部后才可点击同意并继续）", "請完整閱讀下方使用須知（必須滑動到底部後才可點擊同意並繼續）", "Please read the notice below and scroll to the bottom to continue.", "Bitte lesen Sie die Hinweise vollständig bis zum Ende.", "Veuillez lire la notice jusqu'en bas pour continuer.", "Прокрутите и прочитайте уведомление до конца для продолжения.", "下へスクロールして最後までお読みください。", "아래 안내를 끝까지 스크롤하여 읽어주세요.", 'Lee el aviso completo y desplázate hasta el final para continuar.', "يرجى التمرير للأسفل لقراءة الإشعار بالكامل للمتابعة.")
+    _add(T, "onb_p1_title", "用户使用须知", "使用者須知", "User Notice", "Nutzungshinweis", "Avis à l'utilisateur", "Уведомление пользователя", "ご利用にあたって", "사용자 안내", "Aviso para el usuario", "إشعار المستخدم")
+    _add(T, "onb_p1_sub", "请完整阅读下方使用须知以继续", "請完整閱讀下方使用須知以繼續", "Please read the notice below in full to continue", "Bitte lesen Sie den Hinweis unten vollständig, um fortzufahren", "Veuillez lire intégralement l'avis ci-dessous pour continuer", "Прочитайте уведомление ниже полностью, чтобы продолжить", "続行するには、下の注意事項を最後までお読みください", "계속하려면 아래 안내 사항을 끝까지 읽어 주세요", "Lea el aviso completo a continuación para continuar", "يرجى قراءة الإشعار أدناه بالكامل للمتابعة")
     _add(T, "onb_scroll_pending", "↓ 请先向下滚动完整阅读至底部后方可同意", "↓ 請先向下捲動完整閱讀至底部後方可同意", "↓ Scroll to the very bottom to unlock Agree & Continue", "↓ Bitte bis ganz nach unten scrollen", "↓ Faites défiler jusqu'en bas pour accepter", "↓ Прокрутите до конца, чтобы активировать кнопку", "↓ 一番下までスクロールすると同意ボタンが有効になります", "↓ 맨 아래까지 스크롤해야 동의할 수 있습니다", '↓ Desplázate hasta el final para habilitar Aceptar y continuar', "↓ قم بالتمرير إلى الأسفل لتفعيل زر الموافقة")
     _add(T, "onb_scroll_ready", "✓ 已完整阅读，可点击「同意并继续」", "✓ 已完整閱讀，可點擊「同意並繼續」", "✓ Reading complete — you may now Agree & Continue", "✓ Vollständig gelesen – Sie können fortfahren", "✓ Lecture terminée — vous pouvez continuer", "✓ Прочитано — можно нажать «Принять и продолжить»", "✓ 最後までお読みいただきました。次に進めます。", "✓ 모두 읽었습니다. 이제 계속할 수 있습니다.", '✓ Lectura completa — ya puedes pulsar «Aceptar y continuar»', "✓ تمت القراءة بالكامل — يمكنك الموافقة والمتابعة")
     _add(T, "onb_disagree_quit", "不同意并退出", "不同意並退出", "Disagree & Exit", "Ablehnen & Beenden", "Refuser et quitter", "Не согласен и выйти", "同意せず終了", "동의 안 함 (종료)", 'Rechazar y salir', "عدم الموافقة والخروج")
     _add(T, "onb_agree_continue", "同意并继续", "同意並繼續", "Agree & Continue", "Zustimmen & Weiter", "Accepter et continuer", "Принять и продолжить", "同意して次へ", "동의 및 계속", 'Aceptar y continuar', "موافقة ومتابعة")
-    _add(T, "onb_close_warn", "请先完整阅读使用须知并点击同意；再次点击可暂时关闭（下次启动仍会提示）", "請先完整閱讀使用須知並點擊同意；再次點擊可暫時關閉（下次啟動仍會提示）", "Please read and accept the usage notice first; click close again to dismiss for now (will show again next launch).", "Bitte lesen und akzeptieren Sie zuerst die Hinweise; erneutes Klicken schließt vorübergehend.", "Veuillez d'abord lire et accepter la notice ; cliquez encore pour fermer temporairement.", "Сначала прочтите и примите правила; нажмите ещё раз, чтобы закрыть временно.", "先に規約をお読みください。もう一度押すと一時的に閉じます（次回も表示されます）。", "먼저 이용 안내를 읽고 동의해 주세요. 한 번 더 누르면 임시로 닫힙니다.", 'Lee y acepta primero el aviso; pulsa cerrar de nuevo para omitir por ahora (volverá a mostrarse al iniciar).', "يرجى قراءة الإشعار والموافقة أولاً؛ انقر مرة أخرى للإغلاق مؤقتًا.")
+    _add(T, "onb_close_warn", "请先完整阅读使用须知并点击同意（否则下次启动仍会提示）", "請先完整閱讀使用須知並點擊同意（否則下次啟動仍會提示）", "Please read the usage notice in full and click Agree (otherwise you'll be prompted again next launch)", "Bitte lies die Nutzungshinweise vollständig und klicke auf Zustimmen (sonst erscheint der Hinweis beim nächsten Start erneut)", "Veuillez lire entièrement les conditions d'utilisation et cliquer sur Accepter (sinon, la demande réapparaîtra au prochain lancement)", "Прочитайте правила использования полностью и нажмите «Принять» (иначе напоминание появится снова при следующем запуске)", "利用規約を最後までお読みのうえ「同意」をクリックしてください（同意しない場合、次回起動時にも再表示されます）", "이용 안내를 끝까지 읽고 동의를 클릭하세요(동의하지 않으면 다음 실행 시 다시 표시됩니다)", "Lee las condiciones de uso completas y pulsa Aceptar (de lo contrario, se volverá a mostrar en el próximo inicio)", "يرجى قراءة إشعار الاستخدام كاملاً والنقر على «موافق» (وإلا سيظهر التنبيه مجددًا عند التشغيل التالي)")
 
     _add(T, "onb_p2_title", "个性化初始配置", "個人化初始設定", "Personalize Your Setup", "Individuelle Einrichtung", "Configuration personnalisée", "Персональная настройка", "初期設定のカスタマイズ", "맞춤형 초기 설정", 'Configuración inicial', "تخصيص الإعداد الأولي")
-    _add(T, "onb_p2_sub", "按你的习惯微调外观、学习目标与同步方式（全部可跳过，随时可在「设置」修改）", "按你的習慣微調外觀、學習目標與同步方式（全部可跳過，隨時可在「設定」修改）", "Customize appearance, optional goal, and sync (skippable anytime).", "Design, Lernziel & Sync anpassen (optional).", "Personnalisez l'apparence, l'objectif et la synchro (facultatif).", "Настройте тему, цель и синхронизацию (можно пропустить).", "外観・目標・同期を設定（すべてスキップ可能です）。", "테마, 목표 및 동기화를 설정하세요 (건너뛰기 가능).", 'Personaliza apariencia, objetivo opcional y sincronización (puedes omitirlo).', "خصص المظهر والهدف والمزامنة (يمكن تخطيها).")
+    _add(T, "onb_p2_sub", "制定你的学习目标、外观偏好与期望称呼（随时可在「设置」内修改）", "設定你的學習目標、外觀偏好與期望稱呼（隨時可在「設定」內修改）", "Set your learning goals, appearance preferences, and preferred name (editable anytime in Settings)", "Lege Lernziele, Darstellung und Anrede fest (jederzeit in den Einstellungen änderbar)", "Définissez vos objectifs d'apprentissage, vos préférences d'apparence et votre appellation (modifiable à tout moment dans les Paramètres)", "Задайте цели обучения, оформление и желаемое обращение (можно изменить в «Настройках» в любой момент)", "学習目標・外観の好み・呼び名を設定します（「設定」でいつでも変更可能）", "학습 목표, 화면 설정, 원하는 호칭을 설정하세요(‘설정’에서 언제든 변경 가능)", "Define tus objetivos de aprendizaje, preferencias de apariencia y cómo quieres que te llamen (editable en Ajustes cuando quieras)", "حدّد أهداف التعلّم وتفضيلات المظهر والاسم المفضّل (يمكن تعديلها في الإعدادات في أي وقت)")
     _add(T, "onb_skip_cfg", "跳过此步", "跳過此步", "Skip Setup", "Überspringen", "Passer", "Пропустить", "スキップ", "건너뛰기", 'Omitir paso', "تخطي الإعداد")
     _add(T, "onb_cloud_note", "默认纯本地离线使用并关闭启动自动同步；顶部栏已显示「同步」，需要时可随时登录。", "預設純本機離線使用並關閉啟動自動同步；頂部列已顯示「同步」，需要時可隨時登入。", "Local-first by default with auto-sync disabled; use Sync on the top bar anytime.", "Standardmäßig lokal ohne Auto-Sync; oben steht jederzeit Sync bereit.", "Local par défaut sans synchro auto ; utilisez Synchro en haut quand vous voulez.", "По умолчанию локальный режим; кнопка «Синхр.» всегда доступна сверху.", "既定ではローカル保存・自動同期オフです。必要時に上部の同期ボタンから利用できます。", "기본은 로컬 오프라인 모드이며, 상단 동기화 버튼으로 언제든 연결할 수 있습니다.", 'Local por defecto sin sincronización automática; usa «Sincronizar» arriba cuando quieras.', "محلي افتراضيًا؛ يمكنك استخدام المزامنة في الشريط العلوي عند الحاجة.")
     _add(T, "onb_sync_btn", "登录 / 注册 Anki 同步账号", "登入 / 註冊 Anki 同步帳號", "Sign In / Register Anki Account", "Anki-Konto anmelden / registrieren", "Connexion / Inscription Anki", "Войти / Регистрация Anki", "Anki アカウント登録・ログイン", "Anki 계정 로그인 / 가입", 'Iniciar sesión / Registrar cuenta Anki', "تسجيل الدخول / حساب Anki")
@@ -175,28 +248,28 @@ def _build_translations() -> dict[str, dict[str, str]]:
     _add(T, "onb_p3_sub", "Antiempty Desk 为外语词汇与短语深度学习重构了交互闭环，选一种方式立即出发：", "Antiempty Desk 為外語詞彙與短語深度學習重構了互動閉環，選一種方式立即出發：", "Built around an integrated listening, spelling, reading & testing loop:", "Optimiert für Hörverstehen, Rechtschreibung, Lesen & Prüfung:", "Conçu pour un cycle complet d'écoute, orthographe, lecture et test :", "Полный цикл запоминания: слух, орфография, чтение и проверка:", "聴く・綴る・読む・テストの一体型学習ループ：", "듣기·철자·읽기·테스트가 결합된 학습 루프:", 'Diseñado para un ciclo completo de escucha, ortografía, lectura y pruebas:', "مصمم لدورة متكاملة من الاستماع والتهجئة والقراءة والاختبار:")
     _add(T, "onb_feat1_t", "五种学习模式自由切换", "五種學習模式自由切換", "5 Integrated Study Modes", "5 Lernmodi nahtlos wechseln", "5 modes d'étude intégrés", "5 режимов обучения", "5つの学習モード", "5가지 학습 모드 전환", '5 modos de estudio integrados', "5 أوضاع دراسة مدمجة")
     _add(T, "onb_feat1_d", "音节拼写、纯盲拼、看词跟打、纯盲听与极速听读，按掌握度随时切换。", "音節拼寫、純盲拼、看詞跟打、純盲聽與極速聽讀，按掌握度隨時切換。", "Syllable spelling, blind dictation, copy, blind listening & flash reading.", "Silben, Diktat, Nachschreiben, reines Hören & Schnelllesen.", "Syllabes, dictée aveugle, copie, écoute pure et lecture rapide.", "Слоги, слепой диктант, списывание, аудирование и быстрое чтение.", "音節スペル・ディクテーション・模写・聴解・速読を自由に切替。", "음절 철자, 받아쓰기, 따라치기, 순수 듣기, 고속 학습 지원.", 'Sílabas, dictado a ciegas, copia guiada, escucha pura y lectura rápida.', "التهجئة بالمقاطع، الإملاء، النسخ، الاستماع الصافي والقراءة السريعة.")
-    _add(T, "onb_feat2_t", "原生支持五大主流外语", "原生支援五大主流外語", "5 Native Languages", "5 Sprachen nativ unterstützt", "5 langues prises en charge", "5 языков из коробки", "5言語ネイティブ対応", "5개 외국어 기본 지원", '5 idiomas nativos', "دعم أصلي لـ 5 لغات")
-    _add(T, "onb_feat2_d", "英语、德语、法语、俄语、西班牙语自动识别音节、特殊字符按键与双源发音。", "英語、德語、法語、俄語、西班牙語自動識別音節、特殊字元按鍵與雙源發音。", "English, German, French, Russian & Spanish with syllables, special keys & TTS.", "Englisch, Deutsch, Französisch, Russisch & Spanisch inkl. TTS.", "Anglais, allemand, français, russe et espagnol avec syllabes & audio.", "Английский, немецкий, французский, русский и испанский.", "英語・ドイツ語・フランス語・ロシア語・スペイン語を自動判定。", "영어·독일어·프랑스어·러시아어·스페인어 자동 인식 및 발음.", 'Inglés, alemán, francés, ruso y español con sílabas, teclas especiales y audio.', "الإنجليزية والألمانية والفرنسية والروسية والإسبانية مع النطق التلقائي.")
+    _add(T, "onb_feat2_t", "原生支持全球九大语种", "原生支援全球九大語種", "9 Global Languages", "9 globale Sprachen", "9 langues prises en charge", "9 языков из коробки", "9言語ネイティブ対応", "9개 글로벌 언어 지원", '9 idiomas globales', "دعم أصلي لـ 9 لغات")
+    _add(T, "onb_feat2_d", "深度优化英 / 德 / 法 / 俄 / 中 / 日 / 韩 / 西 / 阿识别与使用体验，并支持释义本地化。", "深度最佳化英／德／法／俄／中／日／韓／西／阿的辨識與使用體驗，並支援釋義在地化。", "Deeply optimized recognition and experience for English, German, French, Russian, Chinese, Japanese, Korean, Spanish, and Arabic, with localized definitions.", "Optimierte Erkennung und Nutzung für Englisch, Deutsch, Französisch, Russisch, Chinesisch, Japanisch, Koreanisch, Spanisch und Arabisch – mit lokalisierten Definitionen.", "Reconnaissance et expérience optimisées pour l'anglais, l'allemand, le français, le russe, le chinois, le japonais, le coréen, l'espagnol et l'arabe, avec définitions localisées.", "Глубокая оптимизация распознавания и работы с английским, немецким, французским, русским, китайским, японским, корейским, испанским и арабским языками, а также локализованные определения.", "英語／ドイツ語／フランス語／ロシア語／中国語／日本語／韓国語／スペイン語／アラビア語の認識と使い勝手を徹底最適化し、語義のローカライズにも対応。", "영어·독일어·프랑스어·러시아어·중국어·일본어·한국어·스페인어·아랍어 인식과 사용 경험을 최적화하고, 뜻풀이 현지화를 지원합니다.", "Reconocimiento y experiencia optimizados para inglés, alemán, francés, ruso, chino, japonés, coreano, español y árabe, con definiciones localizadas.", "تحسين متقدم للتعرّف على الإنجليزية والألمانية والفرنسية والروسية والصينية واليابانية والكورية والإسبانية والعربية وتجربة استخدامها، مع دعم توطين التعريفات.")
     _add(T, "onb_feat3_t", "FSRS 与三维能力实时画像", "FSRS 與三維能力即時畫像", "FSRS + 3D Skill Profile", "FSRS + 3D-Kompetenzprofil", "FSRS + Profil 3D", "FSRS + 3D профиль навыков", "FSRS × 3次元習熟度", "FSRS + 3차원 숙련도 분석", 'FSRS + Perfil 3D de dominio', "FSRS + ملف مهارات ثلاثي الأبعاد")
     _add(T, "onb_feat3_d", "独立追踪阅读、拼写、听说三维熟练度与综合掌握度，智能推荐下一步行动。", "獨立追蹤閱讀、拼寫、聽說三維熟練度與綜合掌握度，智慧推薦下一步行動。", "Tracks Reading, Spelling & Listening independently and recommends next steps.", "Misst Lesen, Schreiben & Hören getrennt mit smarten Tipps.", "Suit lecture, écriture et écoute séparément avec conseils adaptés.", "Отслеживает чтение, письмо и аудирование с умными советами.", "読解・綴り・聴解を個別評価し最適な次の一手を提案。", "읽기·철자·듣기 능력을 추적하고 다음 학습을 추천합니다.", 'Mide Lectura, Ortografía y Escucha por separado y sugiere el siguiente paso.', "يتتبع القراءة والكتابة والاستماع ويقترح الخطوة التالية.")
     _add(T, "onb_feat4_t", "自测、正式考试与错词闭环", "自測、正式考試與錯詞閉環", "Self-Test, Exam & Mistakes", "Selbsttest, Prüfung & Fehler", "Tests, examens et erreurs", "Самопроверка и экзамены", "テスト・試験・弱点復習", "자가 테스트·시험·오답노트", 'Autotest, exámenes y errores', "الاختبار الذاتي والامتحان والأخطاء")
     _add(T, "onb_feat4_d", "支持 20 词分组、低权重提前复习、错词自动回炉与浏览弹窗详查。", "支援 20 詞分組、低權重提前複習、錯詞自動回爐與瀏覽彈窗詳查。", "20-word groups, weighted early review, mistake book & double-click detail.", "20er-Gruppen, vorgezogene Wiederholung & Fehlerbuch.", "Groupes de 20 mots, révision anticipée et carnet d'erreurs.", "Группы по 20 слов, раннее повторение и работа над ошибками.", "20語グループ練習・前倒し復習・間違い単語の自動補強。", "20단어 그룹 학습, 가중치 선행 복습, 오답 자동 관리.", 'Grupos de 20 palabras, repaso anticipado, cuaderno de errores y detalle al doble clic.', "مجموعات من 20 كلمة، مراجعة مبكرة، ودفتر الأخطاء.")
-    _add(T, "onb_import_cta", "立即导入词库 (.apkg)", "立即匯入詞庫 (.apkg)", "Import Deck (.apkg)", "Stapel importieren (.apkg)", "Importer un paquet (.apkg)", "Импортировать колоду (.apkg)", "単語帳をインポート (.apkg)", "단어장 가져오기 (.apkg)", 'Importar mazo (.apkg)', "استيراد حزمة (.apkg)")
+    _add(T, "onb_import_cta", "立即导入词库", "立即匯入詞庫", "Import Deck Now", "Stapel importieren", "Importer un paquet", "Импортировать колоду", "単語帳をインポート", "단어장 가져오기", 'Importar mazo', "استيراد حزمة")
     _add(T, "onb_finish_cta", "进入主界面", "進入主介面", "Enter Antiempty Desk", "Hauptfenster öffnen", "Accéder à l'accueil", "Перейти к обучению", "メイン画面へ進む", "메인 화면으로", 'Entrar a Antiempty Desk', "الدخول إلى البرنامج")
 
     # ---- Home Hero / Empty / Deck Enhancements / Overview / Finished ----
     _add(T, "hero_welcome_title", "欢迎使用 Antiempty Desk", "歡迎使用 Antiempty Desk", "Welcome to Antiempty Desk", "Willkommen bei Antiempty Desk", "Bienvenue dans Antiempty Desk", "Добро пожаловать в Antiempty Desk", "Antiempty Desk へようこそ", "Antiempty Desk에 오신 것을 환영합니다", 'Bienvenido a Antiempty Desk', "مرحبًا بك في Antiempty Desk")
-    _add(T, "hero_welcome_sub", "多语种智能记忆桌面端 · 原生支持英 / 西 / 法 / 德 / 俄五语，导入任意词库即自动激活", "多語種智慧記憶桌面端 · 原生支援英 / 西 / 法 / 德 / 俄五語，匯入任意詞庫即自動啟用", "Multi-language FSRS desk · Native EN / ES / FR / DE / RU — import any deck to start", "Mehrsprachige Desktop-App · EN / ES / FR / DE / RU nativ unterstützt", "App multilingue · EN / ES / FR / DE / RU nativement pris en charge", "Умное изучение языков · EN / ES / FR / DE / RU из коробки", "5言語対応スマート単語学習 · 任意の単語帳を取り込むだけで開始", "다국어 스마트 암기 · 영/스/프/독/러 지원, 덱 가져오기만 하면 시작", 'App multilingüe con FSRS · EN / ES / FR / DE / RU nativos — importa un mazo para empezar', "تطبيق تعلم لغات ذكي · دعم أصلي لـ 5 لغات")
-    _add(T, "btn_import_apkg", "导入词库 (.apkg)", "匯入詞庫 (.apkg)", "Import Deck (.apkg)", "Stapel importieren (.apkg)", "Importer (.apkg)", "Импорт (.apkg)", "単語帳取込 (.apkg)", "단어장 가져오기 (.apkg)", 'Importar mazo (.apkg)', "استيراد (.apkg)")
+    _add(T, "hero_welcome_sub", "全球多语种智能记忆桌面端 · 支持 9 大学习语种，自动识别并转换 .apkg / Excel / CSV / Word / PDF / Markdown 词库", "全球多語種智慧記憶桌面端 · 支援 9 大學習語種，自動識別並轉換 .apkg / Excel / CSV / Word / PDF / Markdown 詞庫", "Global multi-language FSRS desk · 9 study languages · Auto-imports .apkg, Excel, CSV, Word, PDF & Markdown", "Globale FSRS-Lernapp · 9 Sprachen · Importiert .apkg, Excel, CSV, Word, PDF & Markdown automatisch", "App FSRS multilingue · 9 langues · Import auto de .apkg, Excel, CSV, Word, PDF et Markdown", "Глобальное обучение языкам · 9 языков · Автоимпорт .apkg, Excel, CSV, Word, PDF и Markdown", "9言語対応スマート学習 · .apkg / Excel / CSV / Word / PDF / Markdown を自動変換取込", "9개 언어 글로벌 학습 · .apkg / Excel / CSV / Word / PDF / Markdown 자동 변환 가져오기", 'App multilingüe FSRS · 9 idiomas · Autoimporta .apkg, Excel, CSV, Word, PDF y Markdown', "تطبيق تعلم لغات ذكي · 9 لغات · استيراد تلقائي لـ .apkg وExcel وCSV وWord وPDF وMarkdown")
+    _add(T, "btn_import_apkg", "导入词库", "匯入詞庫", "Import Deck", "Stapel importieren", "Importer un paquet", "Импорт колоды", "単語帳を取込", "단어장 가져오기", 'Importar mazo', "استيراد مجموعة")
     _add(T, "btn_manual_quick_add", "手动记生词", "手動記生詞", "Quick Add Word", "Wort hinzufügen", "Ajouter un mot", "Добавить слово", "単語を手動追加", "단어 직접 추가", 'Añadir palabra', "إضافة كلمة يدويًا")
     _add(T, "welcome_s1_t", "导入词库", "匯入詞庫", "Import Decks", "Stapel importieren", "Importer des paquets", "Импорт колод", "単語帳の取込", "단어장 가져오기", 'Importar mazos', "استيراد المجموعات")
-    _add(T, "welcome_s1_d", "导入 .apkg 词包或点上方快速录入生词", "匯入 .apkg 詞包或點上方快速錄入生詞", "Import .apkg decks or add new words above", ".apkg-Dateien importieren oder oben Wörter anlegen", "Importez des .apkg ou ajoutez vos mots ci-dessus", "Импортируйте .apkg или добавьте слова сверху", ".apkg を取り込むか上のボタンから追加", ".apkg 파일을 가져오거나 위에서 직접 추가", 'Importa paquetes .apkg o añade palabras arriba', "استورد حزم .apkg أو أضف كلمات")
+    _add(T, "welcome_s1_d", "支持 .apkg 及 Excel / CSV / Word / PDF / Markdown 自动识别转换", "支援 .apkg 及 Excel / CSV / Word / PDF / Markdown 自動識別轉換", "Supports .apkg plus auto-conversion from Excel, CSV, Word, PDF & Markdown", "Unterstützt .apkg sowie automatische Konvertierung von Excel, CSV, Word, PDF & Markdown", "Prend en charge .apkg et convertit automatiquement Excel, CSV, Word, PDF et Markdown", "Поддержка .apkg и автоконвертация Excel, CSV, Word, PDF и Markdown", ".apkg に加え Excel / CSV / Word / PDF / Markdown を自動変換", ".apkg 및 Excel / CSV / Word / PDF / Markdown 자동 변환 지원", 'Compatible con .apkg y conversión automática de Excel, CSV, Word, PDF y Markdown', "يدعم .apkg والتحويل التلقائي من Excel وCSV وWord وPDF وMarkdown")
     _add(T, "welcome_s2_t", "五种模式", "五種模式", "5 Study Modes", "5 Lernmodi", "5 modes d'étude", "5 режимов", "5つのモード", "5가지 학습 모드", '5 modos', "5 أوضاع دراسة")
     _add(T, "welcome_s2_d", "音节拼写、盲拼、跟打、盲听与极速听读", "音節拼寫、盲拼、跟打、盲聽與極速聽讀", "Syllables, Dictation, Copy, Listen & Flash", "Silben, Diktat, Nachschreiben, Hören & Schnell", "Syllabes, dictée, copie, écoute & rapide", "Слоги, диктант, списывание, аудио и быстрый", "音節綴り・盲書き・模写・聴解・速読", "음절 철자, 받아쓰기, 따라치기, 듣기, 속독", 'Sílabas, dictado, copia, escucha y lectura rápida', "مقاطع، إملاء، نسخ، استماع وقراءة سريعة")
     _add(T, "welcome_s3_t", "FSRS 联动", "FSRS 聯動", "FSRS Powered", "FSRS-Steuerung", "Moteur FSRS", "На базе FSRS", "FSRS 連動", "FSRS 연동", 'Motor FSRS', "مدعوم بـ FSRS")
     _add(T, "welcome_s3_d", "三维掌握度实时追踪，错词自测自动补强", "三維掌握度即時追蹤，錯詞自測自動補強", "3D skill tracking & adaptive mistake checkups", "3D-Profil & automatische Fehlerverstärkung", "Suivi 3D des compétences et révision des erreurs", "3D-профиль навыков и тесты по ошибкам", "3次元習熟度と弱点の自動補強テスト", "3차원 숙련도 추적 및 오답 테스트 보강", 'Seguimiento 3D y refuerzo automático de errores', "تتبع ثلاثي الأبعاد للمهارات واختبارات")
 
-    _add(T, "hero_today_study", "今日学习", "今日學習", "Today's Study", "Heutiges Lernen", "Étude du jour", "Обучение сегодня", "今日の学習", "오늘의 학습", 'Estudio de hoy', "دراسة اليوم")
+    _add(T, "hero_today_study", "学习清单", "學習清單", "Study List", "Lernliste", "Liste d'étude", "Список для изучения", "学習リスト", "학습 목록", "Lista de estudio", "قائمة الدراسة")
     _add(T, "hero_today_sub_due", "{sub_part}还剩 {due} 词 · 建议先用「音节」清核心词，口语用「极速」", "{sub_part}還剩 {due} 詞 · 建議先用「音節」清核心詞，口語用「極速」", "{sub_part}{due} due · Use Syllable for new words, Flash for phrases", "{sub_part}noch {due} offen · Silben für Wörter, Schnell für Phrasen", "{sub_part}{due} à faire · Syllabes pour mots, Rapide pour phrases", "{sub_part}осталось {due} · слоги для слов, быстрый для фраз", "{sub_part}残り {due} 語 · 単語は「音節」、フレーズは「速読」がおすすめ", "{sub_part}{due}단어 남음 · 단어는 음절, 회화는 속독 추천", '{sub_part}{due} pendientes · Usa Sílabas para palabras y Rápido para frases', "{sub_part}متبقي {due} · المقاطع للكلمات والقراءة السريعة للعبارات")
     _add(T, "hero_done_title", "今日计划已完成", "今日計畫已完成", "Today's Plan Complete", "Tagesziel erreicht", "Objectif du jour atteint", "План на сегодня выполнен", "今日の目標を達成", "오늘의 계획 완료", 'Plan de hoy completado', "اكتملت خطة اليوم")
     _add(T, "hero_done_mistakes", "推荐用「盲拼」回炉 {cnt} 个错词，或点右上角「自测」检验", "推薦用「盲拼」回爐 {cnt} 個錯詞，或點右上角「自測」檢驗", "Drill {cnt} mistakes with Dictation, or try a quick Self-Test", "{cnt} Fehler per Diktat üben oder Selbsttest starten", "Révisez {cnt} erreurs en dictée ou lancez un test", "Закрепите {cnt} ошибок диктантом или пройдите тест", "「ブラインド綴り」で {cnt} 個の間違いを復習、または自己テストへ", "받아쓰기로 오답 {cnt}개 복습 또는 자가 테스트 진행", 'Repasa {cnt} errores en Dictado o realiza un Autotest', "راجع {cnt} أخطاء بالإملاء أو ابدأ اختبارًا ذاتيًا")
@@ -222,7 +295,7 @@ def _build_translations() -> dict[str, dict[str, str]]:
     _add(T, "hero_new_ver", "⬆ 新版本 v{ver}", "⬆ 新版本 v{ver}", "⬆ Update v{ver}", "⬆ Update v{ver}", "⬆ Version v{ver}", "⬆ Версия v{ver}", "⬆ 新版 v{ver}", "⬆ 새 버전 v{ver}", '⬆ Nueva v{ver}', "⬆ تحديث v{ver}")
     _add(T, "deck_paused", "暂不推新词", "暫不推新詞", "New paused", "Neu pausiert", "Nouveaux en pause", "Новые на паузе", "新規一時停止", "새 카드 일시정지", 'Nuevas en pausa', "إيقاف الجديد")
     _add(T, "deck_ops_tip", "词库操作", "詞庫操作", "Deck options", "Stapeloptionen", "Options du paquet", "Действия с колодой", "デッキ操作", "덱 옵션", 'Opciones del mazo', "خيارات المجموعة")
-    _add(T, "deck_import_tip", "快捷导入词库 (.apkg)", "快捷匯入詞庫 (.apkg)", "Quick import (.apkg)", "Schnellimport (.apkg)", "Import rapide (.apkg)", "Быстрый импорт (.apkg)", "単語帳をすぐインポート (.apkg)", "빠른 가져오기 (.apkg)", 'Importar mazo (.apkg)', "استيراد سريع (.apkg)")
+    _add(T, "deck_import_tip", "快捷导入词库（自动识别转换多格式）", "快捷匯入詞庫（自動識別轉換多格式）", "Quick import (auto-detects & converts formats)", "Schnellimport (erkennt & konvertiert Formate)", "Import rapide (détecte et convertit les formats)", "Быстрый импорт (автоконвертация форматов)", "単語帳をすぐ取込（多形式自動変換）", "빠른 가져오기 (다중 형식 자동 변환)", 'Importar mazo (convierte formatos automáticamente)', "استيراد سريع (تحويل تلقائي للصيغ)")
 
     # ---- Heatmap / Proficiency Compass ----
     _add(T, "prof_comp", "综合掌握", "綜合掌握", "Overall", "Gesamt", "Global", "Общий", "総合習熟", "종합 숙련", 'Global', "الإتقان العام")
@@ -243,7 +316,7 @@ def _build_translations() -> dict[str, dict[str, str]]:
     _add(T, "heat_tab_recent", "最近学过", "最近學過", "History", "Verlauf", "Historique", "История", "学習履歴", "최근 학습", "Historial", "السجل")
     _add(T, "heat_tab_month", "月度记录", "月度記錄", "Monthly", "Monatlich", "Mensuel", "По месяцам", "月別記録", "월별 기록", 'Mensual', "السجل الشهري")
     _add(T, "hist_tab_title", "学习历史", "學習歷史", "History", "Verlauf", "Historique", "История", "学習履歴", "학습 기록", "Historial", "سجل التعلم")
-    _add(T, "hist_search_ph", "搜索刚刚学过的单词、释义或牌组…", "搜尋剛剛學過的單詞、釋義或牌組…", "Search recent words, meanings, or decks…", "Zuletzt gelernte Wörter suchen…", "Rechercher dans l'historique récent…", "Поиск по недавно изученным словам…", "最近学習した単語・意味・デッキを検索…", "최근 학습한 단어·뜻·덱 검색…", "Buscar palabras, significados o mazos recientes…", "ابحث في الكلمات أو المعاني الأخيرة…")
+    _add(T, "hist_search_ph", "搜索刚刚学过的单词、释义或词库…", "搜尋剛剛學過的單詞、釋義或詞庫…", "Search recent words, meanings, or decks…", "Zuletzt gelernte Wörter suchen…", "Rechercher dans l'historique récent…", "Поиск по недавно изученным словам…", "最近学習した単語・意味・デッキを検索…", "최근 학습한 단어·뜻·덱 검색…", "Buscar palabras, significados o mazos recientes…", "ابحث في الكلمات أو المعاني الأخيرة…")
     _add(T, "hist_empty", "暂无学习记录，背完或刷过单词后会实时记录在这里。", "暫無學習記錄，背完或刷過單詞後會即時記錄在這裡。", "No recent study logs yet. Words you study or review will appear here in real time.", "Noch kein Verlauf. Gelernte Wörter erscheinen hier in Echtzeit.", "Aucun historique récent. Les mots étudiés apparaîtront ici en temps réel.", "История пока пуста. Изученные слова будут появляться здесь в реальном времени.", "まだ学習履歴がありません。学習・復習した単語がリアルタイムで記録されます。", "아직 학습 기록이 없습니다. 학습한 단어가 실시간으로 여기에 표시됩니다.", "Sin historial todavía. Las palabras que estudies aparecerán aquí en tiempo real.", "لا يوجد سجل بعد. ستظهر الكلمات التي تدرسها هنا فورًا.")
     _add(T, "hist_view_all", "查看完整历史", "檢視完整歷史", "View Full History", "Gesamten Verlauf", "Tout l'historique", "Вся история", "全履歴を見る", "전체 기록 보기", "Ver historial completo", "عرض السجل الكامل")
     _add(T, "hist_count_sub", "实时本地保存 · 共 {n} 条记录（展示最近 {shown} 条）", "即時本機儲存 · 共 {n} 筆記錄（顯示最近 {shown} 筆）", "Saved locally in real time · {n} records (showing latest {shown})", "Lokal in Echtzeit gespeichert · {n} Einträge (neueste {shown})", "Enregistré localement en temps réel · {n} entrées ({shown} récentes)", "Сохранено локально · всего {n} записей (показаны {shown})", "ローカルにリアルタイム保存 · 計 {n} 件（最新 {shown} 件表示）", "로컬 실시간 저장 · 총 {n}건 (최근 {shown}건 표시)", "Guardado local en tiempo real · {n} registros (últimos {shown})", "محفوظ محليًا لحظيًا · {n} سجل (عرض أحدث {shown})")
@@ -270,7 +343,7 @@ def _build_translations() -> dict[str, dict[str, str]]:
     _add(T, "heat_go_quiz", "去自测", "去自測", "Take Quiz", "Zum Test", "Faire le test", "Пройти тест", "テストへ", "테스트하기", 'Ir al test', "بدء الاختبار")
 
     # ---- Settings Dialog (3 Tabs) ----
-    _add(T, "set_win_title", "Antiempty Desk · 设置", "Antiempty Desk · 設定", "Antiempty Desk · Settings", "Antiempty Desk · Einstellungen", "Antiempty Desk · Paramètres", "Antiempty Desk · Настройки", "Antiempty Desk · 設定", "Antiempty Desk · 설정", 'Antiempty Desk · Ajustes', "Antiempty Desk · الإعدادات")
+    _add(T, "set_win_title", "设置", "設定", "Settings", "Einstellungen", "Paramètres", "Настройки", "設定", "설정", 'Ajustes', "الإعدادات")
     _add(T, "set_title", "系统与学习设置", "系統與學習設定", "System & Learning Settings", "System- & Lerneinstellungen", "Paramètres système et d'étude", "Настройки системы и обучения", "システム・学習設定", "시스템 및 학습 설정", 'Ajustes del sistema y estudio', "إعدادات النظام والتعلم")
     _add(T, "set_tab_train", "训练设置", "訓練設定", "Training", "Training", "Entraînement", "Тренировка", "トレーニング", "학습 설정", 'Entrenamiento', "التدريب")
     _add(T, "set_tab_goal", "目标与词库", "目標與詞庫", "Goals & Decks", "Ziele & Stapel", "Objectifs & Paquets", "Цели и колоды", "目標とデッキ", "목표 및 덱", 'Metas y mazos', "الأهداف والمجموعات")
@@ -283,43 +356,54 @@ def _build_translations() -> dict[str, dict[str, str]]:
     _add(T, "set_opt_correct", "拼错后强制重拼巩固", "拼錯後強制重拼鞏固", "Require correction on typo", "Nach Fehler neu tippen", "Forcer la correction", "Повторный ввод при ошибке", "ミス時に正しい綴りを再入力", "오타 시 재입력 교정", 'Exigir corrección tras error', "إعادة الكتابة عند الخطأ")
     _add(T, "set_opt_flip", "拼写全对后自动翻面", "拼寫全對後自動翻面", "Auto-flip when correct", "Bei Richtigkeit automatisch wenden", "Retourner auto si correct", "Автопереворот при успехе", "正解後に自動で裏返す", "정답 시 자동 뒤집기", 'Voltear automáticamente al acertar', "قلب تلقائي عند الإجابة الصحيحة")
     _add(T, "set_opt_sound", "键盘对错提示音", "鍵盤對錯提示音", "Typing sound feedback", "Tastatur-Feedback-Töne", "Sons de saisie", "Звуковой отклик ввода", "入力時の効果音", "타이핑 효과음", 'Sonidos de teclado', "أصوات تنبيه الكتابة")
-    _add(T, "set_opt_tag_err", "拼错自动打「拼写易错」", "拼錯自動打「拼寫易錯」", "Auto-tag mistakes", "Fehler automatisch markieren", "Étiqueter auto les erreurs", "Автометка при ошибке", "誤答に自動で苦手タグ付与", "오답 시 자동 오답 태그 추가", 'Etiquetar errores automáticamente', "وسم الأخطاء تلقائيًا")
+    _add(T, "set_opt_tag_err", "拼错自动加入「拼写易错」", "拼錯自動加入「拼寫易錯」", "Auto-add typos to \"Spelling Mistakes\"", "Tippfehler automatisch zu „Rechtschreibfehler“ hinzufügen", "Ajouter automatiquement les fautes à « Fautes d'orthographe »", "Автодобавление опечаток в «Орфографические ошибки»", "誤入力は自動で「スペルミス」に追加", "오타를 자동으로 '철자 오류'에 추가", "Añadir errores tipográficos a «Errores de ortografía»", "إضافة الأخطاء الإملائية تلقائيًا إلى «أخطاء الإملاء»")
     _add(T, "set_opt_clear_err", "一次拼对移出「拼写易错」", "一次拼對移出「拼寫易錯」", "Auto-clear mistake tag on 1st try", "Fehlermarkierung bei erstem Erfolg entfernen", "Retirer le tag dès réussite", "Снимать метку при 1-й удаче", "一発正解で苦手タグを解除", "첫 시도 정답 시 오답 태그 해제", 'Quitar etiqueta de error al 1.er intento', "إزالة الوسم عند النجاح من أول مرة")
     _add(T, "set_opt_syl_back", "背面显示彩色音节", "背面顯示彩色音節", "Show colored syllables on back", "Farbige Silben hinten zeigen", "Syllabes colorées au verso", "Цветные слоги на обороте", "裏面にカラー音節を表示", "뒷면에 색상 음절 표시", 'Mostrar sílabas en color en el reverso', "إظهار المقاطع الملونة في الخلف")
     _add(T, "set_opt_fold_back", "背面默认折叠拓展内容（防滚屏）", "背面預設折疊拓展內容（防捲動）", "Fold extra sections on back", "Zusatzinfos hinten einklappen", "Replier les détails au verso", "Сворачивать доп. блоки", "裏面の詳細情報を折りたたむ", "뒷면 부가 정보 접기", 'Plegar detalles adicionales en el reverso', "طي التفاصيل الإضافية في الخلف")
     _add(T, "set_opt_accents", "宽容重音输入（匹配外文输入法）", "寬容重音輸入（匹配外文輸入法）", "Lenient accent matching", "Tolerante Akzentprüfung", "Tolérance des accents", "Терпимость к диакритике", "アクセント記号の入力を寛容判定", "악센트 기호 관대하게 판정", 'Tolerancia de acentos al escribir', "تسامح في علامات التشكيل")
     _add(T, "set_opt_heatmap", "首页显示打卡记录与倒计时", "首頁顯示打卡記錄與倒數計時", "Show check-in compass on Home", "Lernkompass auf Startseite zeigen", "Afficher le tableau de bord", "Показывать панель прогресса", "ホームに目標・進捗パネル表示", "홈에 출석 및 목표 패널 표시", 'Mostrar panel de progreso en Inicio', "إظهار لوحة التقدم في الرئيسية")
     _add(T, "set_auto_enrich", "导入词库或手动加词时，后台自动补全缺失释义、例句与真人发音", "匯入詞庫或手動加詞時，背景自動補全缺失釋義、例句與真人發音", "Auto-fill missing meanings, examples & native audio in background on import/add", "Fehlende Bedeutungen, Beispiele & Audio beim Import/Hinzufügen automatisch ergänzen", "Compléter auto sens, exemples et audio natif en arrière-plan à l'import/ajout", "Автодополнение переводов, примеров и озвучки в фоне при импорте и добавлении", "取込・単語追加時に不足する訳・例文・ネイティブ音声をバックグラウンド補完", "가져오기/단어 추가 시 누락된 뜻·예문·원어민 발음을 백그라운드 자동 보완", "Completar auto significados, ejemplos y audio nativo en segundo plano al importar/añadir", "إكمال المعاني والأمثلة والنطق الأصلي تلقائيًا في الخلفية عند الاستيراد أو الإضافة")
-    _add(T, "enr_start_batch", "检测到 {n} 张新卡片缺少释义/音标/例句或发音，正在后台自动补全…", "偵測到 {n} 張新卡片缺少釋義/音標/例句或發音，正在背景自動補全…", "Found {n} imported cards missing translation/example/audio — filling in background…", "{n} importierte Karten ohne Übersetzung/Beispiel/Audio – werden im Hintergrund ergänzt…", "{n} cartes importées incomplètes — enrichissement en arrière-plan…", "Найдено {n} неполных карточек — автодополнение в фоновом режиме…", "{n} 枚の取込カードに不足情報を検出 — バックグラウンドで自動補完中…", "가져온 카드 {n}장의 누락 항목 감지 — 백그라운드에서 자동 보완 중…", "Se detectaron {n} tarjetas incompletas — completando en segundo plano…", "تم اكتشاف {n} بطاقة ناقصة — جارٍ الإكمال التلقائي في الخلفية…")
-    _add(T, "enr_done_batch", "后台自动补全完成：已补充 {n} 张卡片（含 {h} 条真人发音）", "背景自動補全完成：已補充 {n} 張卡片（含 {h} 條真人發音）", "Background fill complete: enriched {n} cards ({h} native human recordings)", "Hintergrund-Ergänzung fertig: {n} Karten ergänzt ({h} Original-Aufnahmen)", "Enrichissement terminé : {n} cartes complétées ({h} voix natives)", "Фоновое дополнение завершено: {n} карт ({h} живых озвучек)", "バックグラウンド補完完了：{n} 枚を補充（ネイティブ真人音声 {h} 件）", "백그라운드 보완 완료: {n}장 보완 (원어민 육성 {h}건 포함)", "Completado en segundo plano: {n} tarjetas ({h} grabaciones nativas)", "اكتمل الإكمال التلقائي: تم إثراء {n} بطاقة ({h} تسجيل بشري أصلي)")
+    _add(T, "enr_start_batch", "检测到 {n} 个新词条缺少释义/音标/例句或发音，正在后台自动补全…", "偵測到 {n} 個新詞條缺少釋義/音標/例句或發音，正在背景自動補全…", "Found {n} imported cards missing translation/example/audio — filling in background…", "{n} importierte Karten ohne Übersetzung/Beispiel/Audio – werden im Hintergrund ergänzt…", "{n} cartes importées incomplètes — enrichissement en arrière-plan…", "Найдено {n} неполных карточек — автодополнение в фоновом режиме…", "{n} 枚の取込カードに不足情報を検出 — バックグラウンドで自動補完中…", "가져온 카드 {n}장의 누락 항목 감지 — 백그라운드에서 자동 보완 중…", "Se detectaron {n} tarjetas incompletas — completando en segundo plano…", "تم اكتشاف {n} بطاقة ناقصة — جارٍ الإكمال التلقائي في الخلفية…")
+    _add(T, "enr_done_batch", "后台自动补全完成：已补充 {n} 个词条（含 {h} 条真人发音）", "背景自動補全完成：已補充 {n} 個詞條（含 {h} 條真人發音）", "Background fill complete: enriched {n} cards ({h} native human recordings)", "Hintergrund-Ergänzung fertig: {n} Karten ergänzt ({h} Original-Aufnahmen)", "Enrichissement terminé : {n} cartes complétées ({h} voix natives)", "Фоновое дополнение завершено: {n} карт ({h} живых озвучек)", "バックグラウンド補完完了：{n} 枚を補充（ネイティブ真人音声 {h} 件）", "백그라운드 보완 완료: {n}장 보완 (원어민 육성 {h}건 포함)", "Completado en segundo plano: {n} tarjetas ({h} grabaciones nativas)", "اكتمل الإكمال التلقائي: تم إثراء {n} بطاقة ({h} تسجيل بشري أصلي)")
     _add(T, "enr_done_one", "已后台自动补全「{w}」的缺失词条与发音", "已背景自動補全「{w}」的缺失詞條與發音", 'Auto-filled missing details & audio for "{w}"', 'Fehlende Infos & Audio für „{w}“ ergänzt', 'Détails et audio complétés pour « {w} »', 'Данные и озвучка для «{w}» дополнены', "「{w}」の不足項目と音声を自動補完しました", "'{w}'의 누락 항목과 발음을 자동 보완했습니다", 'Se completaron los datos y el audio de «{w}»', 'تم إكمال البيانات والنطق تلقائيًا لـ «{w}»')
     _add(T, "set_manual_enrich_btn", "手动补全词库音频与释义…", "手動補全詞庫音訊與釋義…", "Manually Enrich Decks…", "Stapel manuell ergänzen…", "Enrichir les paquets manuellement…", "Дополнить колоды вручную…", "デッキを手動補完…", "덱 수동 보완…", "Completar mazos manualmente…", "إثراء المجموعات يدويًا…")
     _add(T, "dmenu_enrich", "✨ 补全缺失音频与释义…", "✨ 補全缺失音訊與釋義…", "✨ Enrich Missing Audio & Info…", "✨ Fehlende Audio & Infos ergänzen…", "✨ Compléter audio et infos…", "✨ Дополнить аудио и переводы…", "✨ 不足音声・訳を補完…", "✨ 누락 발음·뜻 보완…", "✨ Completar audio y datos…", "✨ إكمال النطق والبيانات…")
     _add(T, "enr_dlg_title", "手动补全词库音频与词条", "手動補全詞庫音訊與詞條", "Enrich Deck Audio & Entries", "Stapel-Audio & Einträge ergänzen", "Enrichir l'audio et les fiches", "Ручное дополнение аудио и карточек", "デッキ音声・項目の手動補完", "덱 발음 및 항목 수동 보완", "Completar audio y fichas de mazos", "إثراء نطق وبيانات المجموعات")
-    _add(T, "enr_dlg_sub", "扫描所选牌组中缺少发音、释义、音标或例句的词卡，联网补齐且绝不覆盖已有内容。", "掃描所選牌組中缺少發音、釋義、音標或例句的詞卡，連網補齊且絕不覆蓋已有內容。", "Scan selected deck(s) for missing audio, meanings, phonetics, or examples and backfill online without overwriting existing fields.", "Scannt ausgewählte Stapel nach fehlendem Audio, Bedeutungen oder Beispielen und ergänzt sie ohne vorhandene Inhalte zu überschreiben.", "Analyse les paquets sélectionnés et complète en ligne l'audio, les sens et les exemples manquants sans écraser vos données.", "Сканирует выбранные колоды и дополняет отсутствующее аудио, переводы и примеры без перезаписи ваших данных.", "選択デッキの不足音声・訳・発音記号・例文をスキャンし、既存内容を上書きせずオンライン補完します。", "선택한 덱에서 누락된 발음·뜻·발음기호·예문을 스캔해 기존 내용을 덮어쓰지 않고 온라인으로 보완합니다.", "Escanea los mazos seleccionados y completa online audio, significados y ejemplos faltantes sin sobrescribir tus datos.", "يفحص المجموعات المحددة ويكمل النطق والمعاني والأمثلة المفقودة عبر الإنترنت دون استبدال البيانات الموجودة.")
+    _add(T, "enr_dlg_sub", "扫描所选词库中缺少发音、释义、音标或例句的词卡并联网补齐。", "掃描所選詞庫中缺少發音、釋義、音標或例句的詞卡，並連網補齊。", "Scan the selected deck for cards missing audio, definitions, phonetics, or example sentences, and fill them in online.", "Durchsucht das gewählte Deck nach Karten ohne Audio, Definition, Lautschrift oder Beispielsatz und ergänzt sie online.", "Analyse le paquet sélectionné pour trouver les cartes sans audio, définition, phonétique ou exemple, puis les complète en ligne.", "Сканирует выбранную колоду на карточки без аудио, определений, транскрипции или примеров и дополняет их онлайн.", "選択したデッキ内で音声・意味・発音記号・例文が欠けているカードをスキャンし、オンラインで補完します。", "선택한 덱에서 발음, 뜻, 발음 기호 또는 예문이 없는 카드를 스캔하여 온라인으로 채웁니다.", "Analiza el mazo seleccionado en busca de tarjetas sin audio, definición, transcripción fonética o ejemplos y los completa en línea.", "يفحص المجموعة المحددة بحثًا عن البطاقات التي تفتقر إلى الصوت أو التعريف أو النطق الصوتي أو الأمثلة، ثم يكملها عبر الإنترنت.")
     _add(T, "enr_dlg_scope", "选择范围：", "選擇範圍：", "Target Scope:", "Zielbereich:", "Cible :", "Область:", "対象範囲：", "대상 범위:", "Alcance:", "النطاق:")
-    _add(T, "enr_dlg_all_decks", "全部词库（所有外语牌组）", "全部詞庫（所有外語牌組）", "All Decks (all supported language decks)", "Alle Stapel (alle unterstützten Sprachstapel)", "Tous les paquets (langues prises en charge)", "Все колоды (все поддерживаемые языки)", "すべてのデッキ（対応言語すべて）", "모든 덱 (지원 언어 전체)", "Todos los mazos (idiomas compatibles)", "جميع المجموعات (جميع اللغات المدعومة)")
-    _add(T, "enr_opt_audio", "补全缺失或损坏的发音（真人母语发音优先，自动回退自然 TTS）", "補全缺失或損壞的發音（真人母語發音優先，自動回退自然 TTS）", "Backfill missing/broken audio (native human recordings first, natural TTS fallback)", "Fehlendes/defektes Audio ergänzen (Muttersprachler zuerst, sonst TTS)", "Compléter l'audio manquant/corrompu (voix natives d'abord, puis TTS)", "Дополнить отсутствующее/битое аудио (носители сначала, затем TTS)", "不足・破損音声を補完（ネイティブ真人優先・自然TTS自動フォールバック）", "누락/손상 발음 보완 (원어민 육성 우선, 자연 TTS 자동 대체)", "Completar audio faltante/dañado (voces nativas primero, TTS de respaldo)", "إكمال النطق المفقود أو التالف (أصوات أصلية أولًا ثم TTS)")
-    _add(T, "enr_opt_text", "补全缺失的释义、音标与双语例句（保留已有内容）", "補全缺失的釋義、音標與雙語例句（保留已有內容）", "Backfill missing translation, phonetics & bilingual examples (keep existing)", "Fehlende Übersetzung, Lautschrift & Beispiele ergänzen (Vorhandenes behalten)", "Compléter sens, phonétique et exemples bilingues manquants (conserver l'existant)", "Дополнить переводы, транскрипцию и примеры (сохраняя текущие)", "不足する訳・発音記号・対訳例文を補完（既存内容は保持）", "누락된 뜻·발음기호·예문 보완 (기존 내용 유지)", "Completar traducciones, fonética y ejemplos faltantes (conservando lo existente)", "إكمال الترجمة والرموز الصوتية والأمثلة المفقودة (مع حفظ الموجود)")
+    _add(T, "enr_dlg_all_decks", "全部词库", "全部詞庫", "All Decks", "Alle Stapel", "Tous les paquets", "Все колоды", "すべてのデッキ", "모든 덱", "Todos los mazos", "جميع المجموعات")
+    _add(T, "enr_opt_audio", "补全缺失或损坏的发音资源", "補全缺失或損壞的發音資源", "Fill in missing or damaged audio resources", "Fehlende oder beschädigte Audiodateien ergänzen", "Compléter les ressources audio manquantes ou endommagées", "Дополнить отсутствующие или повреждённые аудиоресурсы", "不足または破損した音声リソースを補完", "누락되거나 손상된 발음 리소스 보완", "Completar recursos de audio faltantes o dañados", "استكمال موارد النطق المفقودة أو التالفة")
+    _add(T, "enr_opt_text", "补全缺失的释义、音标与双语例句", "補全缺少的釋義、音標與雙語例句", "Fill in missing definitions, phonetics, and bilingual examples", "Fehlende Definitionen, Lautschrift und zweisprachige Beispiele ergänzen", "Compléter les définitions, la phonétique et les exemples bilingues manquants", "Дополнить недостающие определения, транскрипцию и двуязычные примеры", "不足している語義・発音記号・対訳例文を補完", "누락된 뜻풀이, 발음기호, 이중 언어 예문 보완", "Completar definiciones, transcripción fonética y ejemplos bilingües faltantes", "إكمال التعريفات والرموز الصوتية والأمثلة ثنائية اللغة الناقصة")
     _add(T, "enr_scan_summary", "已扫描 {total} 张词卡：发现 {need} 张待补全（缺音频 {aud}、缺释义 {mean}、缺例句 {ex}）", "已掃描 {total} 張詞卡：發現 {need} 張待補全（缺音訊 {aud}、缺釋義 {mean}、缺例句 {ex}）", "Scanned {total} cards: {need} need enrichment ({aud} audio, {mean} meaning, {ex} example)", "{total} Karten gescannt: {need} zu ergänzen ({aud} Audio, {mean} Bedeutung, {ex} Beispiel)", "{total} cartes analysées : {need} à enrichir ({aud} audio, {mean} sens, {ex} exemple)", "Проверено {total} карт: к дополнению {need} (аудио: {aud}, перевод: {mean}, примеры: {ex})", "{total} 枚をスキャン：補完対象 {need} 枚（音声 {aud}・訳 {mean}・例文 {ex}）", "{total}장 스캔 완료: 보완 필요 {need}장 (발음 {aud}, 뜻 {mean}, 예문 {ex})", "Escaneadas {total} tarjetas: {need} por completar ({aud} audio, {mean} significado, {ex} ejemplo)", "تم فحص {total} بطاقة: {need} تحتاج إكمال ({aud} نطق، {mean} معنى، {ex} مثال)")
     _add(T, "enr_scan_clean", "已扫描 {total} 张词卡：全部内容与发音均已完整，无需补全。", "已掃描 {total} 張詞卡：全部內容與發音均已完整，無需補全。", "Scanned {total} cards: all entries and audio are already complete!", "{total} Karten gescannt: Alle Einträge und Audiodateien sind vollständig!", "{total} cartes analysées : toutes les fiches et l'audio sont déjà complets !", "Проверено {total} карт: все карточки и озвучка уже заполнены!", "{total} 枚をスキャン：すべての項目と音声が揃っています。", "{total}장 스캔 완료: 모든 항목과 발음이 이미 완비되어 있습니다.", "Escaneadas {total} tarjetas: todas las fichas y audios ya están completos.", "تم فحص {total} بطاقة: جميع البطاقات والصوتيات مكتملة بالفعل.")
     _add(T, "enr_btn_start", "开始补全", "開始補全", "Start Enrichment", "Ergänzung starten", "Lancer l'enrichissement", "Начать дополнение", "補完を開始", "보완 시작", "Iniciar completado", "بدء الإكمال")
     _add(T, "enr_btn_stop", "停止", "停止", "Stop", "Stoppen", "Arrêter", "Остановить", "停止", "중지", "Detener", "إيقاف")
     _add(T, "enr_btn_rescan", "重新扫描", "重新掃描", "Rescan", "Neu scannen", "Réanalyser", "Пересканировать", "再スキャン", "다시 스캔", "Reescanear", "إعادة الفحص")
-    _add(T, "enr_prog_working", "正在补全 ({cur}/{tot})：{w} · {lang}", "正在補全 ({cur}/{tot})：{w} · {lang}", "Enriching ({cur}/{tot}): {w} · {lang}", "Ergänze ({cur}/{tot}): {w} · {lang}", "Enrichissement ({cur}/{tot}) : {w} · {lang}", "Дополнение ({cur}/{tot}): {w} · {lang}", "補完中 ({cur}/{tot})：{w} · {lang}", "보완 중 ({cur}/{tot}): {w} · {lang}", "Completando ({cur}/{tot}): {w} · {lang}", "جارٍ الإكمال ({cur}/{tot}): {w} · {lang}")
-    _add(T, "enr_prog_done", "补全完成：已更新 {upd}/{tot} 张卡片（真人发音 {h} 条，自然 TTS {t} 条）", "補全完成：已更新 {upd}/{tot} 張卡片（真人發音 {h} 條，自然 TTS {t} 條）", "Finished: updated {upd}/{tot} cards ({h} native human audio, {t} natural TTS)", "Fertig: {upd}/{tot} Karten aktualisiert ({h} Original-Audio, {t} TTS)", "Terminé : {upd}/{tot} cartes mises à jour ({h} voix natives, {t} TTS)", "Готово: обновлено {upd}/{tot} карт (живых озвучек: {h}, TTS: {t})", "補完完了：{upd}/{tot} 枚を更新（ネイティブ真人 {h} 件・自然TTS {t} 件）", "보완 완료: {upd}/{tot}장 업데이트 (원어민 육성 {h}건, 자연 TTS {t}건)", "Finalizado: {upd}/{tot} tarjetas actualizadas ({h} audio nativo, {t} TTS)", "اكتمل: تم تحديث {upd}/{tot} بطاقة ({h} نطق أصلي، {t} TTS)")
-    _add(T, "enr_prog_stopped", "已停止（已保存前 {upd} 张卡片的补全结果）", "已停止（已保存前 {upd} 張卡片的補全結果）", "Stopped (saved {upd} enriched cards so far)", "Gestoppt ({upd} ergänzte Karten wurden gespeichert)", "Arrêté ({upd} cartes enrichies enregistrées)", "Остановлено (сохранено {upd} дополненных карт)", "停止しました（{upd} 枚の補完結果を保存済み）", "중지됨 ({upd}장 보완 결과 저장 완료)", "Detenido ({upd} tarjetas completadas guardadas)", "تم الإيقاف (تم حفظ {upd} بطاقة مكتملة)")
+    _add(T, "enr_prog_working", "正在补全 ({cur}/{tot})：{w} · {lname}", "正在補全 ({cur}/{tot})：{w} · {lname}", "Enriching ({cur}/{tot}): {w} · {lname}", "Ergänze ({cur}/{tot}): {w} · {lname}", "Enrichissement ({cur}/{tot}) : {w} · {lname}", "Дополнение ({cur}/{tot}): {w} · {lname}", "補完中 ({cur}/{tot})：{w} · {lname}", "보완 중 ({cur}/{tot}): {w} · {lname}", "Completando ({cur}/{tot}): {w} · {lname}", "جارٍ الإكمال ({cur}/{tot}): {w} · {lname}")
+    _add(T, "enr_prog_done", "补全完成：已更新 {upd}/{tot} 个词条（真人发音 {h} 条，自然 TTS {t} 条）", "補全完成：已更新 {upd}/{tot} 個詞條（真人發音 {h} 條，自然 TTS {t} 條）", "Finished: updated {upd}/{tot} cards ({h} native human audio, {t} natural TTS)", "Fertig: {upd}/{tot} Karten aktualisiert ({h} Original-Audio, {t} TTS)", "Terminé : {upd}/{tot} cartes mises à jour ({h} voix natives, {t} TTS)", "Готово: обновлено {upd}/{tot} карт (живых озвучек: {h}, TTS: {t})", "補完完了：{upd}/{tot} 枚を更新（ネイティブ真人 {h} 件・自然TTS {t} 件）", "보완 완료: {upd}/{tot}장 업데이트 (원어민 육성 {h}건, 자연 TTS {t}건)", "Finalizado: {upd}/{tot} tarjetas actualizadas ({h} audio nativo, {t} TTS)", "اكتمل: تم تحديث {upd}/{tot} بطاقة ({h} نطق أصلي، {t} TTS)")
+    _add(T, "enr_prog_stopped", "已停止（已保存前 {upd} 个词条的补全结果）", "已停止（已儲存前 {upd} 個詞條的補全結果）", "Stopped (saved {upd} enriched cards so far)", "Gestoppt ({upd} ergänzte Karten wurden gespeichert)", "Arrêté ({upd} cartes enrichies enregistrées)", "Остановлено (сохранено {upd} дополненных карт)", "停止しました（{upd} 枚の補完結果を保存済み）", "중지됨 ({upd}장 보완 결과 저장 완료)", "Detenido ({upd} tarjetas completadas guardadas)", "تم الإيقاف (تم حفظ {upd} بطاقة مكتملة)")
 
     _add(T, "set_goal_sec", "长期目标与考试倒计时", "長期目標與考試倒數計時", "Long-Term Goal & Exam Countdown", "Lernziel & Prüfungs-Countdown", "Objectif & Compte à rebours", "Цель и отсчёт до экзамена", "長期目標と試験カウントダウン", "장기 목표 및 시험 디데이", 'Objetivo a largo plazo y cuenta atrás', "الهدف طويل المدى والعد التنازلي")
     _add(T, "set_goal_name", "学习目标：", "學習目標：", "Goal Name:", "Lernziel:", "Objectif :", "Цель:", "学習目標：", "학습 목표:", 'Objetivo:', "اسم الهدف:")
     _add(T, "set_goal_date", "考试日期：", "考試日期：", "Target Date:", "Prüfungsdatum:", "Date cible :", "Дата экзамена:", "目標日：", "목표 날짜:", 'Fecha objetivo:', "تاريخ الهدف:")
     _add(T, "set_goal_ph", "例如：四级 / 雅思 / 德语 B1 / 西语 DELE / 日常词汇", "例如：四級 / 雅思 / 德語 B1 / 西語 DELE / 日常詞彙", "e.g., IELTS / DELE B2 / Daily Vocabulary", "z. B. Goethe B2 / TOEFL / Alltagswortschatz", "ex. : DELF B2 / TOEIC / Vocabulaire", "напр.: IELTS / DELE / Повседневная лексика", "例：TOEIC / 英語検定 / ドイツ語B1", "예: 토익 / 텝스 / 스페인어 DELE", 'ej.: DELE B2 / IELTS / Vocabulario diario', "مثال: آيلتس / مفردات يومية")
     _add(T, "set_date_ph", "YYYY-MM-DD（留空则仅显示目标名，不显示倒计时）", "YYYY-MM-DD（留空則僅顯示目標名，不顯示倒數）", "YYYY-MM-DD (leave blank for no countdown)", "YYYY-MM-DD (leer lassen ohne Countdown)", "AAAA-MM-JJ (laisser vide sans décompte)", "ГГГГ-ММ-ДД (пусто — без отсчёта)", "YYYY-MM-DD（空欄ならカウントダウン非表示）", "YYYY-MM-DD (비워두면 디데이 미표시)", 'AAAA-MM-DD (vacío para ocultar cuenta atrás)', "YYYY-MM-DD (اتركه فارغًا بدون عد تنازلي)")
-    _add(T, "set_bind_sec", "词库角色绑定（按内部 ID 追踪，重命名牌组不丢失）", "詞庫角色綁定（按內部 ID 追蹤，重新命名不遺失）", "Deck Role Bindings (ID-tracked, rename-safe)", "Stapelzuordnung (ID-basiert, umbenennungssicher)", "Rôles des paquets (suivi par ID)", "Привязка колод (безопасно при переименовании)", "デッキ役割の紐付け（ID追跡・名前変更に強い）", "덱 역할 연결 (ID 추적으로 이름 변경 안전)", 'Asignación de mazos (seguimiento por ID)', "ربط أدوار المجموعات (آمن عند إعادة التسمية)")
+    _add(T, "set_bind_sec", "词库角色绑定", "詞庫角色綁定", "Deck Role Binding", "Deck-Rollenbindung", "Liaison de rôle de paquet", "Привязка ролей колод", "デッキ役割の紐付け", "덱 역할 연결", "Vinculación de rol de mazo", "ربط أدوار المجموعات")
     _add(T, "set_role_core", "主攻核心词库：", "主攻核心詞庫：", "Core Deck:", "Hauptstapel:", "Paquet principal :", "Основная колода:", "メイン単語帳：", "핵심 단어장:", 'Mazo principal:', "المجموعة الرئيسية:")
     _add(T, "set_role_vocab", "我的生词本：", "我的生詞本：", "Vocab Notebook:", "Vokabelheft:", "Carnet de mots :", "Словарь новых слов:", "マイ単語帳：", "내 단어장:", 'Cuaderno de vocabulario:', "دفتر الكلمات:")
     _add(T, "set_role_phrase", "口语短语库：", "口語短語庫：", "Phrases Deck:", "Phrasen-Stapel:", "Paquet d'expressions :", "Разговорные фразы:", "フレーズ集：", "회화 표현집:", 'Mazo de frases:', "مجموعة العبارات:")
     _add(T, "set_role_adv", "进阶拓展词库：", "進階拓展詞庫：", "Advanced Deck:", "Aufbaustapel:", "Paquet avancé :", "Продвинутая колода:", "上級単語帳：", "심화 단어장:", 'Mazo avanzado:', "المجموعة المتقدمة:")
+
+    _add(T, "set_deck_sort_sec", "导入词库排序", "匯入詞庫排序", "Deck Display Order", "Stapelsortierung", "Ordre des paquets", "Сортировка колод", "デッキの表示順", "덱 정렬 순서", 'Orden de los mazos', "ترتيب المجموعات")
+    _add(T, "set_deck_sort_lbl", "排序方式：", "排序方式：", "Sort by:", "Sortieren nach:", "Trier par :", "Сортировка:", "並び替え：", "정렬 기준:", 'Ordenar por:', "الترتيب حسب:")
+    _add(T, "set_deck_sort_lang", "按目标语言（默认）", "依目標語言（預設）", "By target language (default)", "Nach Zielsprache (Standard)", "Par langue cible (par défaut)", "По целевому языку (по умолчанию)", "対象言語順（デフォルト）", "대상 언어순(기본값)", "Por idioma objetivo (predeterminado)", "حسب اللغة الهدف (افتراضي)")
+    _add(T, "set_deck_sort_name", "按词库名称（A–Z）", "按詞庫名稱（A–Z）", "By Deck Name (A–Z)", "Nach Stapelname (A–Z)", "Par nom de paquet (A–Z)", "По названию колоды (А–Я / A–Z)", "デッキ名順（A–Z）", "덱 이름순 (A–Z)", 'Por nombre del mazo (A–Z)', "حسب اسم المجموعة (A–Z)")
+    _add(T, "set_deck_sort_custom", "自定义顺序（手动调整）", "自訂順序（手動調整）", "Custom Order (Manual)", "Benutzerdefiniert (Manuell)", "Ordre personnalisé (manuel)", "Свой порядок (вручную)", "カスタム順（手動調整）", "사용자 지정 순서 (수동 조정)", 'Orden personalizado (manual)', "ترتيب مخصص (يدوي)")
+    _add(T, "set_deck_sort_hint", "目标语言排序为英→德→法→俄→中→日→韩→西→阿", "目標語言排序為英→德→法→俄→中→日→韓→西→阿", "Target language order: EN→DE→FR→RU→ZH→JA→KO→ES→AR", "Zielsprachen-Reihenfolge: EN→DE→FR→RU→ZH→JA→KO→ES→AR", "Ordre des langues cibles : EN→DE→FR→RU→ZH→JA→KO→ES→AR", "Порядок целевых языков: EN→DE→FR→RU→ZH→JA→KO→ES→AR", "対象言語の並び順：英→独→仏→露→中→日→韓→西→亜", "대상 언어 순서: 영→독→프→러→중→일→한→스→아", "Orden de idiomas objetivo: EN→DE→FR→RU→ZH→JA→KO→ES→AR", "ترتيب اللغات المستهدفة: EN→DE→FR→RU→ZH→JA→KO→ES→AR")
+    _add(T, "set_deck_sort_up", "上移", "上移", "Move Up", "Nach oben", "Monter", "Вверх", "上へ", "위로", 'Subir', "للأعلى")
+    _add(T, "set_deck_sort_down", "下移", "下移", "Move Down", "Nach unten", "Descendre", "Вниз", "下へ", "아래로", 'Bajar', "للأسفل")
+    _add(T, "set_deck_sort_reset", "按语言重置", "按語言重設", "Reset by Language", "Nach Sprache zurücksetzen", "Réinitialiser par langue", "Сбросить по языкам", "言語順に戻す", "언어순 초기화", 'Restablecer por idioma', "إعادة حسب اللغة")
+    _add(T, "set_deck_sort_empty", "当前暂无已导入词库", "目前尚無已匯入詞庫", "No imported decks yet", "Noch keine Stapel importiert", "Aucun paquet importé", "Нет импортированных колод", "インポート済みのデッキがありません", "가져온 덱이 없습니다", 'Aún no hay mazos importados', "لا توجد مجموعات مستوردة بعد")
 
     _add(T, "set_ota_sec", "外观主题与版本更新", "外觀主題與版本更新", "Appearance, Language & Updates", "Erscheinungsbild, Sprache & Updates", "Apparence, langue et mises à jour", "Тема, язык и обновления", "外観・言語とアップデート", "테마·언어 및 업데이트", 'Apariencia, idioma y actualizaciones', "المظهر واللغة والتحديثات")
     _add(T, "set_theme_lbl", "界面外观：", "介面外觀：", "Appearance:", "Erscheinungsbild:", "Apparence :", "Тема оформления:", "外観テーマ：", "화면 테마:", 'Apariencia:', "المظهر:")
@@ -329,18 +413,18 @@ def _build_translations() -> dict[str, dict[str, str]]:
     _add(T, "set_lang_lbl", "界面语言：", "介面語言：", "Language:", "Sprache:", "Langue :", "Язык интерфейса:", "表示言語：", "인터페이스 언어:", 'Idioma:', "لغة الواجهة:")
     _add(T, "set_cur_ver", "当前版本：v{v}", "目前版本：v{v}", "Current Version: v{v}", "Aktuelle Version: v{v}", "Version actuelle : v{v}", "Текущая версия: v{v}", "現在のバージョン：v{v}", "현재 버전: v{v}", 'Versión actual: v{v}', "الإصدار الحالي: v{v}")
     _add(T, "set_btn_upd", "检查 / 安装更新…", "檢查 / 安裝更新…", "Check / Install Updates…", "Nach Updates suchen…", "Vérifier les mises à jour…", "Проверить обновления…", "更新を確認 / 適用…", "업데이트 확인 / 설치…", 'Buscar / instalar actualizaciones…', "التحقق من التحديثات…")
-    _add(T, "set_auto_chk_upd", "启动时自动检查新版本通知", "啟動時自動檢查新版本通知", "Auto-check for updates on launch", "Beim Start automatisch auf Updates prüfen", "Vérifier les mises à jour au lancement", "Проверять обновления при запуске", "起動時に新しい更新を自動確認", "시작 시 새 버전 자동 확인", 'Buscar actualizaciones al iniciar', "التحقق التلقائي من التحديثات عند البدء")
+    _add(T, "set_auto_chk_upd", "启动时自动检查版本更新", "啟動時自動檢查版本更新", "Automatically check for updates on startup", "Beim Start automatisch nach Updates suchen", "Rechercher automatiquement les mises à jour au démarrage", "Автоматически проверять обновления при запуске", "起動時に自動でバージョン更新を確認", "시작 시 자동으로 버전 업데이트 확인", "Buscar actualizaciones automáticamente al iniciar", "التحقق تلقائيًا من تحديثات الإصدار عند بدء التشغيل")
     _add(T, "set_upd_url_lbl", "更新源：", "更新來源：", "Update URL:", "Update-URL:", "URL de mise à jour :", "Источник обновлений:", "更新元 URL：", "업데이트 URL:", 'Fuente:', "رابط التحديث:")
-    _add(T, "set_upd_url_ph", "可选：填写 version.json 地址（如 Gitee / OSS / GitHub）", "可選：填寫 version.json 位址（如 Gitee / OSS）", "Optional: version.json manifest URL", "Optional: URL zu version.json", "Optionnel : URL vers version.json", "Необязательно: URL файла version.json", "任意：version.json の URL", "선택: version.json 주소", 'Opcional: URL del manifiesto version.json', "اختياري: رابط version.json")
+    _add(T, "set_upd_url_ph", "填写更新源的 version.json 地址", "填寫更新來源的 version.json 網址", "Enter the version.json URL of the update source", "URL der version.json der Update-Quelle eingeben", "Saisissez l'URL du version.json de la source de mise à jour", "Укажите URL файла version.json источника обновлений", "更新元の version.json の URL を入力", "업데이트 소스의 version.json 주소 입력", "Introduce la URL del version.json de la fuente de actualización", "أدخل عنوان version.json لمصدر التحديثات")
 
-    _add(T, "set_pol_sec", "本地优先与云同步接口", "本機優先與雲同步介面", "Local-First Policy & Cloud Sync", "Lokale Daten & Cloud-Sync", "Politique locale et Synchro Cloud", "Локальный приоритет и облако", "ローカル優先とクラウド同期", "로컬 우선 정책 및 클라우드 동기화", 'Política local y sincronización en la nube', "السياسة المحلية والمزامنة السحابية")
+    _add(T, "set_pol_sec", "云端设置与同步接口", "雲端設定與同步介面", "Cloud settings & sync API", "Cloud-Einstellungen & Sync-Schnittstelle", "Paramètres cloud et interface de synchro", "Облачные настройки и интерфейс синхронизации", "クラウド設定と同期インターフェース", "클라우드 설정 및 동기화 인터페이스", "Ajustes en la nube e interfaz de sincronización", "إعدادات السحابة وواجهة المزامنة")
     _add(T, "set_block_off", "默认关闭官方软件及内置插件自动更新（推荐）", "預設關閉官方軟體及內建外掛自動更新（推薦）", "Disable upstream Anki & bundled add-on auto-updates (Rec.)", "Offizielle Anki- & Add-on-Auto-Updates deaktivieren (Empf.)", "Désactiver les mises à jour auto officielles Anki (Rec.)", "Отключить автообновления Anki и плагинов (Рек.)", "公式 Anki と内蔵アドオンの自動更新を無効化（推奨）", "공식 Anki 및 내장 애드온 자동 업데이트 차단 (추천)", 'Desactivar actualizaciones automáticas oficiales de Anki (Rec.)', "تعطيل تحديثات Anki الرسمية التلقائية (موصى به)")
-    _add(T, "set_show_sync", "在顶部栏显示云同步（AnkiWeb / 自建同步服务器）", "在頂部列顯示雲同步（AnkiWeb / 自建同步伺服器）", "Show Sync button in top toolbar", "Sync-Button in der oberen Leiste anzeigen", "Afficher Synchro dans la barre supérieure", "Показывать «Синхр.» на верхней панели", "上部バーに「同期」ボタンを表示", "상단 바에 클라우드 동기화 버튼 표시", 'Mostrar botón Sincronizar en la barra superior', "إظهار زر المزامنة في الشريط العلوي")
-    _add(T, "set_auto_sync", "启动与退出时自动同步（关闭可秒开秒关，建议仅手动同步）", "啟動與退出時自動同步（關閉可秒開秒關，建議僅手動同步）", "Auto-sync on startup/exit (keep off for instant launch)", "Beim Start/Beenden automatisch synchronisieren", "Synchro auto au démarrage/fermeture", "Автосинхронизация при запуске/выходе", "起動・終了時に自動同期（オフで高速起動）", "시작 및 종료 시 자동 동기화 (해제 시 빠른 실행)", 'Sincronizar al abrir/cerrar (desactívalo para inicio instantáneo)', "المزامنة التلقائية عند التشغيل/الإغلاق")
-    _add(T, "set_sync_url_lbl", "自建同步：", "自建同步：", "Custom Server:", "Eigener Server:", "Serveur perso :", "Свой сервер:", "独自サーバー：", "자체 서버:", 'Servidor propio:', "خادم مخصص:")
-    _add(T, "set_sync_url_ph", "可选：自建同步服务器地址，留空则仅使用 AnkiWeb/本地", "可選：自建同步伺服器位址，留空則僅使用 AnkiWeb/本機", "Optional: custom sync server URL", "Optional: eigene Sync-Server-URL", "Optionnel : URL de serveur de synchro", "Необязательно: URL своего сервера", "任意：セルフホスト同期サーバー URL", "선택: 자체 동기화 서버 주소", 'Opcional: URL de servidor de sincronización propio', "اختياري: رابط خادم المزامنة المخصص")
-    _add(T, "set_sync_logged_in", "已登录同步账号：{uname}", "已登入同步帳號：{uname}", "Signed in: {uname}", "Angemeldet: {uname}", "Connecté : {uname}", "Вход выполнен: {uname}", "ログイン中：{uname}", "로그인됨: {uname}", 'Conectado: {uname}', "مسجل الدخول: {uname}")
-    _add(T, "set_sync_logged_in_noname", "已登录同步账号", "已登入同步帳號", "Signed in to Sync", "Angemeldet", "Connecté", "Вход выполнен", "同期アカウント接続済み", "동기화 계정 연결됨", 'Sesión de sincronización activa', "تم تسجيل الدخول للمزامنة")
+    _add(T, "set_show_sync", "在顶部栏显示快捷云同步按钮（AnkiWeb）", "在頂部列顯示快速雲端同步按鈕（AnkiWeb）", "Show quick cloud sync button in top bar (AnkiWeb)", "Schnelle Cloud-Synchronisierung in der oberen Leiste anzeigen (AnkiWeb)", "Afficher le bouton de synchronisation cloud rapide dans la barre supérieure (AnkiWeb)", "Показывать кнопку быстрой облачной синхронизации в верхней панели (AnkiWeb)", "上部バーにクイッククラウド同期ボタンを表示（AnkiWeb）", "상단 표시줄에 빠른 클라우드 동기화 버튼 표시(AnkiWeb)", "Mostrar botón de sincronización rápida en la nube en la barra superior (AnkiWeb)", "إظهار زر المزامنة السحابية السريعة في الشريط العلوي (AnkiWeb)")
+    _add(T, "set_auto_sync", "启动与退出时自动进行云端同步（推荐关闭）", "啟動與結束時自動進行雲端同步（建議關閉）", "Auto cloud sync on launch and exit (recommended: off)", "Automatische Cloud-Synchronisierung beim Start und Beenden (empfohlen: aus)", "Synchronisation cloud automatique au démarrage et à la fermeture (recommandé : désactivé)", "Автосинхронизация с облаком при запуске и выходе (рекомендуется: выкл.)", "起動時と終了時にクラウドへ自動同期（オフ推奨）", "시작 및 종료 시 클라우드 자동 동기화(끄기 권장)", "Sincronización automática con la nube al iniciar y salir (recomendado: desactivado)", "مزامنة سحابية تلقائية عند البدء والخروج (يُوصى بإيقافها)")
+    _add(T, "set_sync_url_lbl", "自建云端：", "自建雲端：", "Custom cloud:", "Eigene Cloud:", "Cloud personnalisé :", "Своё облако:", "自前クラウド：", "자체 클라우드:", "Nube propia:", "سحابة مخصصة:")
+    _add(T, "set_sync_url_ph", "填写你的自建同步服务器地址，留空则仅使用 AnkiWeb 同步", "填寫你的自建同步伺服器位址，留空則僅使用 AnkiWeb 同步", "Enter your self-hosted sync server URL; leave blank to use AnkiWeb sync only", "URL deines eigenen Sync-Servers eingeben; leer lassen für nur AnkiWeb-Sync", "Saisissez l’URL de votre serveur de synchronisation auto-hébergé ; laissez vide pour utiliser uniquement AnkiWeb", "Укажите адрес собственного сервера синхронизации; оставьте пустым, чтобы использовать только AnkiWeb", "自前の同期サーバーのURLを入力。空欄の場合はAnkiWeb同期のみ使用", "자체 동기화 서버 주소를 입력하세요. 비워 두면 AnkiWeb 동기화만 사용합니다", "Introduce la URL de tu servidor de sincronización propio; déjalo vacío para usar solo AnkiWeb", "أدخل عنوان خادم المزامنة الخاص بك؛ اتركه فارغًا لاستخدام مزامنة AnkiWeb فقط")
+    _add(T, "set_sync_logged_in", "已登录云端账号：{uname}", "已登入雲端帳號：{uname}", "Signed in to cloud account: {uname}", "Bei Cloud-Konto angemeldet: {uname}", "Connecté au compte cloud : {uname}", "Выполнен вход в облачную учётную запись: {uname}", "クラウドアカウントにログイン済み：{uname}", "클라우드 계정 로그인됨: {uname}", "Sesión iniciada en la cuenta en la nube: {uname}", "تم تسجيل الدخول إلى حساب السحابة: {uname}")
+    _add(T, "set_sync_logged_in_noname", "已登录云端账号", "已登入雲端帳號", "Signed in to cloud account", "Bei Cloud-Konto angemeldet", "Connecté au compte cloud", "Вход в облачный аккаунт выполнен", "クラウドアカウントにログイン済み", "클라우드 계정에 로그인됨", "Sesión iniciada en la cuenta en la nube", "تم تسجيل الدخول إلى حساب السحابة")
     _add(T, "set_sync_logged_out", "当前未登录 Anki 账号（纯本地离线）", "目前未登入 Anki 帳號（純本機離線）", "Not signed in (local offline mode)", "Nicht angemeldet (lokal offline)", "Non connecté (mode hors ligne local)", "Вход не выполнен (локальный режим)", "未ログイン（ローカルオフライン）", "로그인 안 됨 (로컬 오프라인 모드)", 'Sin iniciar sesión (modo local sin conexión)', "غير مسجل الدخول (وضع محلي)")
     _add(T, "set_sync_do_sync", "同步数据", "同步資料", "Sync Now", "Jetzt synchronisieren", "Synchroniser", "Синхронизировать", "今すぐ同期", "데이터 동기화", 'Sincronizar ahora', "مزامنة الآن")
     _add(T, "set_sync_do_login", "登录账号", "登入帳號", "Sign In", "Anmelden", "Se connecter", "Войти", "ログイン", "로그인", 'Iniciar sesión', "تسجيل الدخول")
@@ -356,10 +440,10 @@ def _build_translations() -> dict[str, dict[str, str]]:
     _add(T, "tool_check_db", "检查数据库", "檢查資料庫", "Check DB", "Datenbank prüfen", "Vérifier BD", "Проверить БД", "DB をチェック", "DB 검사", 'Comprobar BD', "فحص القاعدة")
     _add(T, "tool_check_media", "清理媒体", "清理媒體", "Check Media", "Medien prüfen", "Vérifier médias", "Очистка медиа", "メディア整理", "미디어 정리", 'Comprobar medios', "فحص الوسائط")
     _add(T, "tool_note_types", "笔记模板", "筆記模板", "Note Types", "Notiztypen", "Types de notes", "Типы записей", "ノートタイプ", "노트 유형", 'Tipos de nota', "أنواع الملاحظات")
-    _add(T, "tool_switch_profile", "切换用户档", "切換使用者設定檔", "Switch Profile", "Profil wechseln", "Changer profil", "Сменить профиль", "プロファイル切替", "프로필 전환", 'Cambiar perfil', "تبديل الملف")
+    _add(T, "tool_switch_profile", "账户管理器", "帳戶管理員", "Account Manager", "Kontoverwaltung", "Gestionnaire de comptes", "Диспетчер учётных записей", "アカウントマネージャー", "계정 관리자", "Gestor de cuentas", "مدير الحسابات")
     _add(T, "tool_engine_prefs", "底层引擎设置", "底層引擎設定", "Engine Prefs", "Basis-Einstellungen", "Préférences moteur", "Настройки движка", "エンジン設定", "엔진 기본 설정", 'Ajustes del motor', "إعدادات المحرك")
-    _add(T, "tool_onboarding", "使用须知与新手引导", "使用須知與新手引導", "Notice & Onboarding", "Hinweise & Guide", "Notice & Guide", "Правила и гид", "利用規約とガイド", "이용안내 및 가이드", 'Aviso y guía inicial', "الإرشادات والدليل")
-    _add(T, "set_show_menubar", "临时显示传统顶部菜单栏（Ctrl+Shift+M）", "臨時顯示傳統頂部選單列（Ctrl+Shift+M）", "Show classic menu bar (Ctrl+Shift+M)", "Klassische Menüleiste anzeigen (Strg+Umschalt+M)", "Afficher barre de menus classique (Ctrl+Maj+M)", "Показать классическое меню (Ctrl+Shift+M)", "従来のメニューバーを表示 (Ctrl+Shift+M)", "기존 상단 메뉴바 표시 (Ctrl+Shift+M)", 'Mostrar barra de menú clásica (Ctrl+Shift+M)', "إظهار شريط القوائم التقليدي (Ctrl+Shift+M)")
+    _add(T, "tool_onboarding", "使用须知与引导", "使用須知與引導", "Usage Notes & Guide", "Hinweise & Einführung", "Consignes et guide", "Инструкция и руководство", "利用案内とガイド", "사용 안내 및 가이드", "Avisos y guía de uso", "إرشادات الاستخدام والدليل")
+    _add(T, "set_show_menubar", "显示传统顶部菜单栏（Ctrl+Shift+M）", "顯示傳統頂部選單列（Ctrl+Shift+M）", "Show classic top menu bar (Ctrl+Shift+M)", "Klassische obere Menüleiste anzeigen (Ctrl+Shift+M)", "Afficher la barre de menus classique en haut (Ctrl+Shift+M)", "Показывать классическую верхнюю строку меню (Ctrl+Shift+M)", "従来の上部メニューバーを表示（Ctrl+Shift+M）", "기존 상단 메뉴 막대 표시(Ctrl+Shift+M)", "Mostrar barra de menú superior clásica (Ctrl+Shift+M)", "إظهار شريط القوائم العلوي التقليدي (Ctrl+Shift+M)")
     _add(T, "set_data_dir_lbl", "独立学习数据目录：{path}", "獨立學習資料目錄：{path}", "Portable Data Folder: {path}", "Lern-Datenordner: {path}", "Dossier de données : {path}", "Папка данных: {path}", "学習データフォルダ：{path}", "학습 데이터 폴더: {path}", 'Carpeta de datos local: {path}', "مجلد البيانات: {path}")
     _add(T, "set_agpl_lbl", "Antiempty Desk基于开源项目Anki（GNU AGPLv3）与FSRS算法构建，遵循AGPL-3.0协议。", "Antiempty Desk 基於開源專案 Anki（GNU AGPLv3）與 FSRS 演算法建構，遵循 AGPL-3.0 協議。", "Built on open-source Anki (GNU AGPLv3) & FSRS algorithm, licensed under AGPL-3.0.", "Basiert auf Open-Source Anki (GNU AGPLv3) & FSRS, lizenziert unter AGPL-3.0.", "Basé sur Anki (GNU AGPLv3) et l'algorithme FSRS, sous licence AGPL-3.0.", "Основано на Anki (GNU AGPLv3) и алгоритме FSRS под лицензией AGPL-3.0.", "オープンソース Anki (GNU AGPLv3) と FSRS に基づき構築（AGPL-3.0）。", "오픈소스 Anki (GNU AGPLv3)와 FSRS 알고리즘 기반으로 구축 (AGPL-3.0).", 'Basado en Anki (GNU AGPLv3) y FSRS, licenciado bajo AGPL-3.0.', "مبني على مشروع Anki مفتوح المصدر (GNU AGPLv3) وخوارزمية FSRS.")
     _add(T, "set_mistake_book", "错词本", "錯詞本", "Mistakes", "Fehlerbuch", "Erreurs", "Ошибки", "苦手語リスト", "오답노트", 'Errores', "دفتر الأخطاء")
@@ -368,7 +452,7 @@ def _build_translations() -> dict[str, dict[str, str]]:
     # ---- Software Update Dialog ----
     _add(T, "upd_win_title", "检查与推送更新", "檢查與推播更新", "Software Updates", "Software-Updates", "Mises à jour", "Обновления программы", "ソフトウェア更新", "소프트웨어 업데이트", 'Actualizaciones de software', "تحديثات البرنامج")
     _add(T, "upd_title", "Antiempty Desk 软件更新", "Antiempty Desk 軟體更新", "Antiempty Desk Updates", "Antiempty Desk Updates", "Mises à jour Antiempty Desk", "Обновления Antiempty Desk", "Antiempty Desk アップデート", "Antiempty Desk 소프트웨어 업데이트", 'Actualizaciones de Antiempty Desk', "تحديثات Antiempty Desk")
-    _add(T, "upd_local_ver", "当前本地版本：v{v}", "目前本機版本：v{v}", "Installed Version: v{v}", "Installierte Version: v{v}", "Version installée : v{v}", "Текущая версия: v{v}", "現在のローカルバージョン：v{v}", "현재 설치 버전: v{v}", 'Versión instalada: v{v}', "الإصدار المثبت: v{v}")
+    _add(T, "upd_local_ver", "本地版本：v{v}", "本機版本：v{v}", "Local version: v{v}", "Lokale Version: v{v}", "Version locale : v{v}", "Локальная версия: v{v}", "ローカルバージョン：v{v}", "로컬 버전: v{v}", "Versión local: v{v}", "الإصدار المحلي: v{v}")
     _add(T, "upd_btn_check", "立即检查更新", "立即檢查更新", "Check for Updates", "Auf Updates prüfen", "Vérifier les mises à jour", "Проверить обновления", "今すぐ更新を確認", "지금 업데이트 확인", 'Buscar actualizaciones', "التحقق من التحديثات الآن")
     _add(T, "upd_btn_apply", "一键下载并更新", "一鍵下載並更新", "Download & Install", "Herunterladen & Installieren", "Télécharger et installer", "Скачать и обновить", "ダウンロードして更新", "다운로드 및 업데이트", 'Descargar e instalar', "تنزيل وتثبيت التحديث")
     _add(T, "upd_btn_local", "安装本地更新包 (.zip)", "安裝本機更新包 (.zip)", "Install Local Package (.zip)", "Lokales Paket (.zip) installieren", "Installer un paquet local (.zip)", "Установить из локального .zip", "ローカル更新 (.zip) を適用", "로컬 패키지 설치 (.zip)", 'Instalar paquete local (.zip)', "تثبيت حزمة محلية (.zip)")
@@ -432,7 +516,7 @@ def _build_translations() -> dict[str, dict[str, str]]:
     _add(T, "dmenu_plan", "调整学习计划…", "調整學習計畫…", "Adjust Study Plan…", "Lernplan anpassen…", "Plan d'étude…", "План обучения…", "学習プラン設定…", "학습 계획 조정…", 'Plan de estudio…', "تعديل خطة الدراسة…")
     _add(T, "dmenu_rename", "重命名", "重新命名", "Rename", "Umbenennen", "Renommer", "Переименовать", "名前を変更", "이름 바꾸기", 'Renombrar', "إعادة التسمية")
     _add(T, "dmenu_export", "导出词库", "匯出詞庫", "Export Deck", "Exportieren", "Exporter", "Экспорт", "エクスポート", "내보내기", 'Exportar mazo', "تصدير")
-    _add(T, "dmenu_delete", "删除牌组", "刪除牌組", "Delete Deck", "Löschen", "Supprimer", "Удалить", "削除", "삭제", 'Eliminar mazo', "حذف")
+    _add(T, "dmenu_delete", "删除词库", "刪除詞庫", "Delete Deck", "Löschen", "Supprimer", "Удалить", "削除", "삭제", 'Eliminar mazo', "حذف")
 
     # ---- Stats Overview / Self-Test / Free Practice / Quick Add ----
     _add(T, "stats_title", "学习数据与进度总览", "學習數據與進度總覽", "Learning Overview & Analytics", "Lernübersicht & Analyse", "Aperçu et analyses", "Обзор обучения", "学習データ概要", "학습 데이터 및 진행 현황", 'Resumen de estudio y análisis', "نظرة عامة على التعلم")
@@ -470,19 +554,19 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
     _add(T, "study_lang_de_short", "德", "德", "DE", "DE", "DE", "DE", "独", "DE", "DE", "DE")
     _add(T, "study_lang_ru_short", "俄", "俄", "RU", "RU", "RU", "RU", "露", "RU", "RU", "RU")
 
-    _add(T, "bottom_deck_options", "牌组选项", "牌組選項", "Deck Options", "Stapeloptionen", "Options du paquet", "Опции колоды", "デッキ設定", "덱 옵션", "Opciones", "خيارات المجموعة")
+    _add(T, "bottom_deck_options", "词库选项", "詞庫選項", "Deck Options", "Stapeloptionen", "Options du paquet", "Опции колоды", "デッキ設定", "덱 옵션", "Opciones", "خيارات المجموعة")
     _add(T, "br_sidebar_filter", "侧边栏筛选条件", "側邊欄篩選條件", "Sidebar filter", "Seitenleistenfilter", "Filtre de la barre latérale", "Фильтр боковой панели", "サイドバーフィルタ", "사이드바 필터", "Filtro de barra lateral", "تصفية الشريط الجانبي")
     _add(T, "br_col_sort_field", "排序字段", "排序欄位", "Sort Field", "Sortierfeld", "Champ de tri", "Поле сортировки", "ソートフィールド", "정렬 필드", "Campo de orden", "حقل الفرز")
-    _add(T, "br_col_card_template", "卡片模板", "卡片範本", "Card", "Karte", "Carte", "Карточка", "カード", "카드", "Tarjeta", "البطاقة")
+    _add(T, "br_col_card_template", "词条模板", "詞條範本", "Card", "Karte", "Carte", "Карточка", "カード", "카드", "Tarjeta", "البطاقة")
     _add(T, "br_col_due", "到期", "到期", "Due", "Fällig", "Échéance", "Срок", "期日", "예정", "Vencimiento", "الاستحقاق")
-    _add(T, "br_col_deck", "牌组", "牌組", "Deck", "Stapel", "Paquet", "Колода", "デッキ", "덱", "Mazo", "المجموعة")
+    _add(T, "br_col_deck", "词库", "詞庫", "Deck", "Stapel", "Paquet", "Колода", "デッキ", "덱", "Mazo", "المجموعة")
     _add(T, "br_col_tags", "标签", "標籤", "Tags", "Schlagwörter", "Étiquettes", "Метки", "タグ", "태그", "Etiquetas", "الوسوم")
     _add(T, "br_col_notetype", "笔记模板", "筆記範本", "Note Type", "Notiztyp", "Type de note", "Тип записи", "ノートタイプ", "노트 유형", "Tipo de nota", "نوع الملاحظة")
     _add(T, "br_col_ivl", "间隔", "間隔", "Interval", "Intervall", "Intervalle", "Интервал", "間隔", "간격", "Intervalo", "الفاصل")
     _add(T, "br_col_ease", "简易度", "簡易度", "Ease", "Leichtigkeit", "Facilité", "Лёгкость", "易しさ", "난이도", "Facilidad", "السهولة")
     _add(T, "br_col_lapses", "遗忘", "遺忘", "Lapses", "Fehlschläge", "Oublis", "Провалы", "忘却", "오답", "Fallos", "الأخطاء")
     _add(T, "br_col_reps", "复习", "複習", "Reviews", "Wiederholungen", "Révisions", "Повторы", "復習回数", "복습", "Repasos", "المراجعات")
-    _add(T, "br_due_new_fmt", "新卡片 #{n}", "新卡片 #{n}", "New #{n}", "Neu #{n}", "Nouvelle #{n}", "Новая #{n}", "新規 #{n}", "새 카드 #{n}", "Nueva #{n}", "جديدة #{n}")
+    _add(T, "br_due_new_fmt", "新词 #{n}", "新詞 #{n}", "New #{n}", "Neu #{n}", "Nouvelle #{n}", "Новая #{n}", "新規 #{n}", "새 카드 #{n}", "Nueva #{n}", "جديدة #{n}")
 
     # ---- Weekdays & Short Dates ----
     _add(T, "wk_mon", "周一", "週一", "Mon", "Mo", "Lun", "Пн", "月曜", "월요일", "Lun", "الإثنين")
@@ -606,7 +690,7 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
     _add(T, "ov_3d_obs_fmt", "读{r}/拼{s}/听{l}", "讀{r}/拼{s}/聽{l}", "R{r}/S{s}/L{l}", "L{r}/S{s}/H{l}", "L{r}/O{s}/É{l}", "Ч{r}/П{s}/А{l}", "読{r}/綴{s}/聴{l}", "읽{r}/철{s}/듣{l}", "L{r}/O{s}/E{l}", "ق{r}/ت{s}/س{l}")
     _add(T, "ov_3d_weak", "待补强：", "待補強：", "Needs work: ", "Zu festigen: ", "À renforcer : ", "Подтянуть: ", "要補強：", "보강 필요: ", "A reforzar: ", "بحاجة لتقوية: ")
     _add(T, "ov_3d_advice", "建议：", "建議：", "Advice: ", "Empfehlung: ", "Conseil : ", "Совет: ", "提案：", "추천: ", "Consejo: ", "نصيحة: ")
-    _add(T, "ov_mode_title", "各训练模式独立进度（永久累计）", "各訓練模式獨立進度（永久累計）", "Progress by Study Mode (All-Time)", "Fortschritt je Lernmodus (Gesamt)", "Progression par mode (Cumulée)", "Прогресс по режимам (Всего)", "モード別累計進捗", "학습 모드별 누적 진행도", "Progreso por modo (Acumulado)", "التقدم حسب الوضع (تراكمي)")
+    _add(T, "ov_mode_title", "各训练模式独立进度", "各訓練模式獨立進度", "Separate progress per training mode", "Eigener Fortschritt je Trainingsmodus", "Progression distincte par mode d'entraînement", "Отдельный прогресс для каждого режима", "トレーニングモードごとに個別の進捗", "훈련 모드별 개별 진행률", "Progreso independiente por modo de entrenamiento", "تقدّم مستقل لكل وضع تدريب")
     _add(T, "ov_mode_fam", "熟悉度", "熟悉度", "Familiar", "Vertraut", "Familier", "Знакомо", "定着度", "친숙도", "Familiar", "مألوف")
     _add(T, "ov_mode_first", "首拼", "首拼", "1st-Try", "1. Vers.", "1er coup", "С 1-й", "一発", "첫시도", "1.º", "الأولى")
     _add(T, "ov_mode_row", "{u} 词（今日 {t}）", "{u} 詞（今日 {t}）", "{u} ({t} today)", "{u} ({t} heute)", "{u} ({t} auj.)", "{u} (сег. {t})", "{u} 語（今日 {t}）", "{u}단어 (오늘 {t})", "{u} ({t} hoy)", "{u} ({t} اليوم)")
@@ -619,7 +703,7 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
     _add(T, "ov_tr14_title", "近 14 天学习趋势", "近 14 天學習趨勢", "Last 14 Days Activity", "Aktivität der letzten 14 Tage", "Tendance des 14 derniers jours", "Активность за 14 дней", "直近14日間の学習推移", "최근 14일 학습 추이", "Actividad de últimos 14 días", "نشاط آخر 14 يومًا")
     _add(T, "ov_tr14_sub", "活跃 {act}/14 天 · 累计 {tot} 词次", "活躍 {act}/14 天 · 累計 {tot} 詞次", "Active {act}/14d · {tot} reviews", "Aktiv {act}/14T · {tot} Wdh.", "Actif {act}/14j · {tot} rép.", "Активно {act}/14 дн. · {tot} отв.", "学習 {act}/14 日 · 計 {tot} 回", "활동 {act}/14일 · 총 {tot}회", "Activo {act}/14 d. · {tot} rep.", "نشط {act}/14ي · {tot} مراجعة")
     _add(T, "ov_stage_title", "词库记忆阶段分布", "詞庫記憶階段分佈", "Card Maturity Breakdown", "Karten-Reifegrade", "Répartition des stades de mémoire", "Распределение карточек по этапам", "記憶ステージ分布", "기억 단계별 분포", "Distribución de madurez", "توزيع مراحل الذاكرة")
-    _add(T, "ov_stage_sub", "总计 {tot} 张卡片", "總計 {tot} 張卡片", "{tot} cards total", "Gesamt {tot} Karten", "{tot} cartes au total", "Всего {tot} карточек", "計 {tot} 枚", "총 {tot}장", "{tot} tarjetas en total", "إجمالي {tot} بطاقة")
+    _add(T, "ov_stage_sub", "总计 {tot} 个词条", "總計 {tot} 個詞條", "{tot} cards total", "Gesamt {tot} Karten", "{tot} cartes au total", "Всего {tot} карточек", "計 {tot} 枚", "총 {tot}장", "{tot} tarjetas en total", "إجمالي {tot} بطاقة")
     _add(T, "ov_stage_new", "未学习", "未學習", "Unseen", "Neu", "Nouvelles", "Новые", "未学習", "미학습", "Nuevas", "جديدة")
     _add(T, "ov_stage_learn", "学习中", "學習中", "Learning", "Lernen", "En cours", "Изучаются", "学習中", "학습 중", "Aprendiendo", "قيد التعلم")
     _add(T, "ov_stage_young", "巩固中 (<21天)", "鞏固中 (<21天)", "Young (<21d)", "Jung (<21T)", "Jeunes (<21j)", "Молодые (<21д)", "定着中 (<21日)", "정착 중 (<21일)", "Jóvenes (<21d)", "قيد التثبيت (<21ي)")
@@ -632,24 +716,24 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
     _add(T, "ov_native_tip", "打开 Anki 原生高级统计报表（热力图、记忆曲线与未来负荷）", "開啟 Anki 原生進階統計報表（熱力圖、記憶曲線與未來負荷）", "Open native Anki advanced stats (retention, curves, future due)", "Native Anki-Detailstatistiken öffnen", "Ouvrir les statistiques avancées natives d'Anki", "Открыть расширенную статистику Anki", "Anki 標準の詳細統計レポートを開く", "Anki 기본 고급 통계 리포트 열기", "Abrir estadísticas nativas avanzadas de Anki", "فتح إحصائيات Anki المتقدمة")
 
     # ---- FSRS Helper Dialog ----
-    _add(T, "fsrs_sub", "全局调度微调、异常修复与常用自动选项（FSRS 助手功能已整合至此）", "全域排程微調、異常修復與常用自動選項（FSRS 助手功能已整合至此）", "Global FSRS rescheduling, maintenance fixes, and automation options", "FSRS-Neuplanung, Wartung und Automatik-Optionen", "Replanification FSRS, maintenance et options automatiques", "Перепланирование FSRS, исправление и автоматизация", "FSRS 一括再スケジュール・修復・自動設定", "FSRS 일괄 재조정, 오류 복구 및 자동 옵션", "Reprogramación global FSRS, mantenimiento y automatización", "أدوات جدولة FSRS والصيانة والخيارات التلقائية")
+    _add(T, "fsrs_sub", "全局调度微调、异常修复与常用自动选项", "全域排程微調、異常修復與常用自動選項", "Global scheduling tuning, anomaly repair, and common automation options", "Globale Planungsfeinabstimmung, Fehlerbehebung und gängige Automatikoptionen", "Réglage global de la planification, réparation des anomalies et options d'automatisation courantes", "Глобальная настройка планирования, исправление сбоев и общие параметры автоматизации", "全体スケジュールの微調整、異常修復、よく使う自動オプション", "전역 스케줄링 미세 조정, 이상 복구 및 자주 쓰는 자동 옵션", "Ajuste global de la planificación, reparación de anomalías y opciones de automatización habituales", "ضبط دقيق للجدولة الشاملة وإصلاح الأعطال وخيارات الأتمتة الشائعة")
     _add(T, "fsrs_sec_batch", "批量调度工具", "批次排程工具", "Batch Scheduling Tools", "Stapel-Planungstools", "Outils de planification par lot", "Пакетное планирование", "一括スケジュールツール", "일괄 스케줄링 도구", "Herramientas por lotes", "أدوات الجدولة الجماعية")
     _add(T, "fsrs_sec_fix", "异常修复与维护", "異常修復與維護", "Fixes & Maintenance", "Korrekturen & Wartung", "Corrections et maintenance", "Исправления и уход", "修復とメンテナンス", "오류 복구 및 유지관리", "Reparación y mantenimiento", "الإصلاح والصيانة")
     _add(T, "fsrs_sec_auto", "常用自动选项", "常用自動選項", "Automation Options", "Automatik-Optionen", "Options automatiques", "Автоматические опции", "自動オプション", "자동화 옵션", "Opciones automáticas", "خيارات تلقائية")
-    _add(T, "fsrs_btn_resched_all", "重排全部卡片", "重排全部卡片", "Reschedule All Cards", "Alle Karten neu planen", "Replanifier tout", "Перепланировать всё", "全カードを再スケジュール", "전체 카드 재조정", "Reprogramar todas", "إعادة جدولة الكل")
-    _add(T, "fsrs_btn_resched_rec", "重排近 {d} 天卡片", "重排近 {d} 天卡片", "Reschedule Last {d}d", "Letzte {d}T neu planen", "Replanifier ({d}j)", "Перепланировать ({d} д.)", "直近 {d} 日分を再調整", "최근 {d}일 카드 재조정", "Reprogramar ({d} d.)", "إعادة جدولة آخر {d}ي")
+    _add(T, "fsrs_btn_resched_all", "重排全部词条", "重排全部詞條", "Reschedule All Cards", "Alle Karten neu planen", "Replanifier tout", "Перепланировать всё", "全カードを再スケジュール", "전체 카드 재조정", "Reprogramar todas", "إعادة جدولة الكل")
+    _add(T, "fsrs_btn_resched_rec", "重排近 {d} 天词条", "重排近 {d} 天詞條", "Reschedule Last {d}d", "Letzte {d}T neu planen", "Replanifier ({d}j)", "Перепланировать ({d} д.)", "直近 {d} 日分を再調整", "최근 {d}일 카드 재조정", "Reprogramar ({d} d.)", "إعادة جدولة آخر {d}ي")
     _add(T, "fsrs_btn_free_days", "安排休息日", "安排休息日", "Set Free Days", "Freie Tage festlegen", "Jours de repos", "Дни отдыха", "休養日を設定", "휴식일 설정", "Días libres", "تحديد أيام الراحة")
     _add(T, "fsrs_btn_postpone", "推迟复习", "延後複習", "Postpone Reviews", "Verschieben", "Reporter", "Отложить", "復習を延期", "복습 미루기", "Posponer repasos", "تأجيل المراجعات")
     _add(T, "fsrs_btn_advance", "提前复习", "提前複習", "Advance Reviews", "Vorziehen", "Avancer", "Приблизить", "復習を前倒し", "복습 앞당기기", "Adelantar repasos", "تقديم المراجعات")
     _add(T, "fsrs_btn_flatten", "展平未来负载", "展平未來負載", "Flatten Future Load", "Last glätten", "Lisser la charge", "Выровнять нагрузку", "今後の負荷を平滑化", "향후 복습량 평탄화", "Suavizar carga futura", "توزيع الحمل المستقبلي")
-    _add(T, "fsrs_btn_disperse", "分散关联卡片", "分散關聯卡片", "Disperse Siblings", "Geschwister verteilen", "Disperser les cartes liées", "Разнести связанные", "関連カードを分散", "연관 카드 분산", "Dispersar tarjetas hermanas", "تفريق البطاقات المرتبطة")
+    _add(T, "fsrs_btn_disperse", "分散关联词条", "分散關聯詞條", "Disperse Siblings", "Geschwister verteilen", "Disperser les cartes liées", "Разнести связанные", "関連カードを分散", "연관 카드 분산", "Dispersar tarjetas hermanas", "تفريق البطاقات المرتبطة")
     _add(T, "fsrs_btn_easy_days", "应用轻松日", "套用輕鬆日", "Apply Easy Days", "Leichte Tage anwenden", "Appliquer jours légers", "Применить лёгкие дни", "ゆとり日を適用", "여유일 적용", "Aplicar días ligeros", "تطبيق الأيام الخفيفة")
     _add(T, "fsrs_btn_fix_hard", "修复「困难」误用记录", "修復「困難」誤用記錄", 'Remedy "Hard" Misuse', '„Schwer“-Fehlnutzung beheben', 'Corriger abus de « Difficile »', 'Исправить «Трудно»', "「難しい」誤用を修復", "'어려움' 오용 기록 복구", 'Corregir abuso de «Difícil»', 'إصلاح إساءة «صعب»')
     _add(T, "fsrs_btn_undo_hard", "撤销「困难」误用修复", "撤銷「困難」誤用修復", 'Undo "Hard" Remedy', '„Schwer“-Korrektur rückgängig', 'Annuler correction « Difficile »', 'Отменить испр. «Трудно»', "「難しい」修復を取消", "'어려움' 복구 취소", 'Deshacer corr. «Difícil»', 'التراجع عن إصلاح «صعب»')
     _add(T, "fsrs_btn_del_red", "删除冗余重排记录", "刪除冗餘重排記錄", "Remove Redundant Reschedules", "Redundante Einträge löschen", "Supprimer entrées redondantes", "Удалить лишние записи", "重複スケジュール履歴を削除", "중복 재조정 기록 삭제", "Eliminar registros redundantes", "حذف سجلات الجدولة المكررة")
     _add(T, "fsrs_btn_clear_custom", "清除自定义调度数据", "清除自訂排程資料", "Clear Custom Data", "Benutzerdaten löschen", "Effacer données perso", "Очистить custom-данные", "カスタムデータを消去", "사용자 지정 데이터 삭제", "Borrar datos personalizados", "مسح البيانات المخصصة")
-    _add(T, "fsrs_chk_sync", "同步后自动重排卡片", "同步後自動重排卡片", "Auto-reschedule cards reviewed on other devices after sync", "Nach Sync automatisch neu planen", "Replanifier auto après synchro", "Автоперепланирование после синхр.", "同期後に他端末の復習分を自動再調整", "동기화 후 카드 자동 재조정", "Reprogramar auto tras sincronizar", "إعادة جدولة تلقائية بعد المزامنة")
-    _add(T, "fsrs_chk_disperse", "复习时自动分散关联卡片", "複習時自動分散關聯卡片", "Auto-disperse siblings when reviewed", "Geschwister beim Lernen automatisch verteilen", "Disperser auto les cartes liées", "Авторазнос связанных карточек", "復習時に関連カードを自動分散", "복습 시 연관 카드 자동 분산", "Dispersar tarjetas hermanas auto", "تفريق تلقائي عند المراجعة")
+    _add(T, "fsrs_chk_sync", "同步后自动重排词条", "同步後自動重排詞條", "Auto-reschedule cards reviewed on other devices after sync", "Nach Sync automatisch neu planen", "Replanifier auto après synchro", "Автоперепланирование после синхр.", "同期後に他端末の復習分を自動再調整", "동기화 후 카드 자동 재조정", "Reprogramar auto tras sincronizar", "إعادة جدولة تلقائية بعد المزامنة")
+    _add(T, "fsrs_chk_disperse", "复习时自动分散关联词条", "複習時自動分散關聯詞條", "Auto-disperse siblings when reviewed", "Geschwister beim Lernen automatisch verteilen", "Disperser auto les cartes liées", "Авторазнос связанных карточек", "復習時に関連カードを自動分散", "복습 시 연관 카드 자동 분산", "Dispersar tarjetas hermanas auto", "تفريق تلقائي عند المراجعة")
     _add(T, "fsrs_chk_true_ret", "统计中显示真实保留率", "統計中顯示真實保留率", "Show True Retention in Stats", "Echte Behaltensquote in Statistik zeigen", "Afficher la rétention réelle", "Показывать реальное удержание", "統計に真の定着率を表示", "통계에 실제 기억 유지율 표시", "Mostrar retención real en estadísticas", "إظهار الاحتفاظ الحقيقي في الإحصائيات")
     _add(T, "fsrs_chk_dsr", "复习时显示记忆状态 (DSR)", "複習時顯示記憶狀態 (DSR)", "Display Memory State (DSR) during review", "Speicherzustand (DSR) beim Lernen zeigen", "Afficher l'état mémoire (DSR)", "Показывать состояние памяти (DSR)", "復習時に記憶状態 (DSR) を表示", "복습 시 기억 상태(DSR) 표시", "Mostrar estado de memoria (DSR)", "إظهار حالة الذاكرة (DSR)")
     _add(T, "fsrs_missing", "未检测到 FSRS 功能：{name}", "未偵測到 FSRS 功能：{name}", "FSRS action not found: {name}", "FSRS-Funktion fehlt: {name}", "Fonction FSRS introuvable : {name}", "Функция FSRS не найдена: {name}", "FSRS 機能が見つかりません：{name}", "FSRS 기능을 찾을 수 없음: {name}", "Función FSRS no encontrada: {name}", "وظيفة FSRS غير متوفرة: {name}")
@@ -659,7 +743,7 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
     # ---- Deck Study Plan Dialog ----
     _add(T, "plan_cur_deck", "当前词库", "目前詞庫", "Current Deck", "Aktueller Stapel", "Paquet actuel", "Текущая колода", "現在のデッキ", "현재 단어장", "Mazo actual", "المجموعة الحالية")
     _add(T, "plan_title", "学习计划 · {name}", "學習計畫 · {name}", "Study Plan · {name}", "Lernplan · {name}", "Plan d'étude · {name}", "План обучения · {name}", "学習プラン · {name}", "학습 계획 · {name}", "Plan de estudio · {name}", "خطة الدراسة · {name}")
-    _add(T, "plan_preset_sec", "学习方案（预设）", "學習方案（預設）", "Preset", "Vorlage (Preset)", "Préréglage", "Пресет настроек", "学習プリセット", "학습 프리셋", "Preajuste", "الإعداد المسبق")
+    _add(T, "plan_preset_sec", "学习方案", "學習方案", "Study Plan", "Lernplan", "Plan d'étude", "План обучения", "学習プラン", "학습 계획", "Plan de estudio", "خطة الدراسة")
     _add(T, "plan_preset_fmt", "方案 {id}", "方案 {id}", "Preset {id}", "Vorlage {id}", "Préréglage {id}", "Пресет {id}", "プリセット {id}", "프리셋 {id}", "Preajuste {id}", "قالب {id}")
     _add(T, "plan_preset_default", "系统默认", "系統預設", "Default", "Standard", "Par défaut", "По умолчанию", "デフォルト", "기본값", "Predeterminado", "افتراضي")
     _add(T, "plan_pace_sec", "每日节奏", "每日節奏", "Daily Pace", "Tagesrhythmus", "Rythme quotidien", "Ежедневный темп", "1日のペース", "일일 학습 리듬", "Ritmo diario", "الوتيرة اليومية")
@@ -667,25 +751,25 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
     _add(T, "plan_rev_limit", "每日复习上限", "每日複習上限", "Max reviews / day", "Max. Wdh. / Tag", "Max révisions / jour", "Макс. повторов / день", "1日の復習上限", "일일 복습 한도", "Máx. repasos / día", "أقصى مراجعات / يوم")
     _add(T, "plan_new_sfx", " 词/天", " 詞/天", " /day", " /Tag", " /jour", " /день", " 語/日", " 개/일", " /día", " /يوم")
     _add(T, "plan_rev_sfx", " 次/天", " 次/天", " /day", " /Tag", " /jour", " /день", " 回/日", " 회/일", " /día", " /يوم")
-    _add(T, "plan_rev_hint", "建议 100~200，保证待复习不堆积", "建議 100~200，確保待複習不堆積", "Recommended 100–200 to prevent review backlog", "Empfohlen 100–200, damit kein Rückstau entsteht", "Recommandé : 100–200 pour éviter l'accumulation", "Рекомендуется 100–200, чтобы не копить долги", "100〜200 推奨（復習の溜まり込みを防止）", "복습이 밀리지 않도록 100~200 권장", "Recomendado 100–200 para evitar retrasos", "يوصى بـ 100–200 لمنع تراكم المراجعات")
+    _add(T, "plan_rev_hint", "建议 100~200", "建議 100~200", "Suggested 100–200", "Empfohlen 100–200", "Suggéré 100–200", "Рекомендуется 100–200", "推奨 100～200", "권장 100~200", "Sugerido 100–200", "مقترح 100–200")
     _add(T, "plan_ret_lbl", "记忆保留率", "記憶保留率", "Desired Retention", "Ziel-Behaltensquote", "Rétention visée", "Целевое удержание", "目標定着率", "목표 기억 유지율", "Retención deseada", "معدل الاحتفاظ المطلوب")
     _add(T, "plan_lang_lbl", "词库语种", "詞庫語種", "Deck Language", "Stapelsprache", "Langue du paquet", "Язык колоды", "デッキ言語", "덱 언어", "Idioma del mazo", "لغة المجموعة")
     _add(T, "plan_lang_auto", "自动识别（当前：{name}）", "自動識別（目前：{name}）", "Auto-detect ({name})", "Automatisch ({name})", "Auto ({name})", "Авто ({name})", "自動判別（現在：{name}）", "자동 감지 (현재: {name})", "Automático ({name})", "تلقائي ({name})")
-    _add(T, "plan_ret_85", "85% · 轻松省力（复习量少）", "85% · 輕鬆省力（複習量少）", "85% · Light (fewer reviews)", "85% · Leicht (weniger Wdh.)", "85 % · Léger (moins de rép.)", "85% · Лёгкий (меньше повторов)", "85% · 軽め（復習少なめ）", "85% · 가볍게 (복습량 적음)", "85% · Ligero (menos repasos)", "85% · خفيف (مراجعات أقل)")
-    _add(T, "plan_ret_90", "90% · 平衡推荐（记忆与负担最佳）", "90% · 平衡推薦（記憶與負擔最佳）", "90% · Balanced (Recommended)", "90% · Ausgewogen (Empfohlen)", "90 % · Équilibré (Recommandé)", "90% · Баланс (Рекомендуется)", "90% · バランス推奨（最適）", "90% · 균형 추천 (최적)", "90% · Equilibrado (Rec.)", "90% · متوازن (موصى به)")
-    _add(T, "plan_ret_93", "93% · 考前冲刺（更扎实，复习略多）", "93% · 考前衝刺（更紮實，複習略多）", "93% · Exam Sprint (higher workload)", "93% · Prüfungs-Sprint (intensiver)", "93 % · Sprint examen (plus soutenu)", "93% · Интенсив (чаще повторы)", "93% · 試験直前（定着重視）", "93% · 시험 대비 (복습량 증가)", "93% · Sprint examen (más intenso)", "93% · مكثف للامتحان")
+    _add(T, "plan_ret_85", "85% · 轻松省力", "85% · 輕鬆省力", "85% · Easy & relaxed", "85 % · Mühelos", "85 % · Sans effort", "85 % · Легко и просто", "85%・らくらく", "85% · 편안하게", "85 % · Sin esfuerzo", "85% · بسهولة ويسر")
+    _add(T, "plan_ret_90", "90% · 平衡推荐", "90% · 均衡推薦", "90% · Balanced", "90 % · Ausgewogen", "90 % · Équilibré", "90% · Сбалансированный", "90%・バランス推奨", "90% · 균형 추천", "90 % · Equilibrado", "90% · موصى به متوازن")
+    _add(T, "plan_ret_93", "93% · 考前冲刺", "93% · 考前衝刺", "93% · Exam Sprint", "93 % · Prüfungs-Endspurt", "93 % · Sprint avant examen", "93 % · Рывок перед экзаменом", "93% · 試験直前対策", "93% · 시험 직전 스퍼트", "93 % · Sprint preexamen", "93% · اندفاع ما قبل الاختبار")
     _add(T, "plan_ret_custom", "{p}% · 当前方案自定义", "{p}% · 目前方案自訂", "{p}% · Custom preset value", "{p}% · Benutzerdefiniert", "{p} % · Personnalisé", "{p}% · Своё значение", "{p}% · カスタム設定", "{p}% · 사용자 지정", "{p}% · Personalizado", "{p}% · قيمة مخصصة")
-    _add(T, "plan_easy_sec", "每周轻松日（勾选后当天复习量自动减半，不堆债）", "每週輕鬆日（勾選後當天複習量自動減半，不堆債）", "Weekly Easy Days (halves review load on checked days)", "Leichte Wochentage (halbiert Wiederholungen)", "Jours légers (réduit de moitié les révisions)", "Лёгкие дни недели (вдвое меньше повторов)", "ゆとり日（選択した曜日の復習量を半減）", "주간 여유일 (선택한 요일 복습량 절반 감소)", "Días ligeros (reduce repasos a la mitad)", "أيام خفيفة أسبوعيًا (تخفض المراجعات للنصف)")
-    _add(T, "plan_share_only", "当前仅本词库使用此学习方案", "目前僅本詞庫使用此學習方案", "Only this deck uses this preset", "Nur dieser Stapel nutzt diese Vorlage", "Utilisé uniquement par ce paquet", "Пресет используется только этой колодой", "このプリセットはこのデッキ専用です", "이 단어장만 이 프리셋을 사용 중입니다", "Solo este mazo usa este preajuste", "هذه المجموعة فقط تستخدم هذا القالب")
-    _add(T, "plan_share_multi", "此方案当前被 {n} 个词库共用（{names}），修改会同步生效", "此方案目前被 {n} 個詞庫共用（{names}），修改會同步生效", "Shared by {n} decks ({names}); changes apply to all", "Geteilt von {n} Stapeln ({names}); gilt für alle", "Partagé par {n} paquets ({names}) ; s'applique à tous", "Общий для {n} колод ({names}); применится ко всем", "{n} デッキで共有中（{names}）。変更は一括反映されます", "{n}개 단어장 공유 중 ({names}) — 변경 시 일괄 적용", "Compartido por {n} mazos ({names}); se aplica a todos", "مشترك بين {n} مجموعات ({names})؛ التغيير يطبق على الجميع")
+    _add(T, "plan_easy_sec", "每周轻松日", "每週輕鬆日", "Weekly Easy Day", "Wöchentlicher Leicht-Tag", "Journée facile hebdo", "Лёгкий день недели", "週1の軽めの日", "주간 가벼운 날", "Día fácil semanal", "يوم خفيف أسبوعي")
+    _add(T, "plan_share_only", "当前仅本词库使用此学习方案", "目前僅此詞庫使用此學習方案", "Only this deck uses this study plan", "Nur dieses Deck nutzt diesen Lernplan", "Seul ce paquet utilise ce plan d'étude", "Этот план обучения используется только этой колодой", "この学習プランはこのデッキのみで使用中", "이 학습 계획은 이 덱에서만 사용 중", "Solo este mazo usa este plan de estudio", "هذه المجموعة فقط تستخدم خطة الدراسة هذه")
+    _add(T, "plan_share_multi", "此方案当前被 {n} 个词库共用（{names}）", "此方案目前由 {n} 個詞庫共用（{names}）", "This plan is currently shared by {n} decks ({names})", "Dieser Plan wird derzeit von {n} Deck-Sammlungen geteilt ({names})", "Ce plan est actuellement partagé par {n} banques de mots ({names})", "Этот план сейчас используется в {n} колодах ({names})", "このプランは現在 {n} 個の単語帳で共有されています（{names}）", "이 플랜은 현재 {n}개의 단어장에서 공유 중입니다({names})", "Este plan se comparte actualmente en {n} mazos ({names})", "تتم مشاركة هذه الخطة حاليًا بين {n} من مجموعات المفردات ({names})")
     _add(T, "plan_share_default", "修改将同步更新此方案下的每日配额", "修改將同步更新此方案下的每日配額", "Saving updates daily quotas for this preset", "Speichern aktualisiert diese Vorlage", "Enregistrer met à jour ce préréglage", "Сохранение обновит этот пресет", "保存するとこのプリセットの設定が更新されます", "저장 시 이 프리셋의 일일 한도가 업데이트됩니다", "Al guardar se actualizará este preajuste", "الحفظ يحدّث الحصص اليومية لهذا القالب")
     _add(T, "plan_native_btn", "原生完整设置", "原生完整設定", "Native Deck Options", "Native Stapeloptionen", "Options natives", "Нативные опции", "詳細設定 (Anki)", "기본 전체 옵션", "Opciones nativas", "خيارات Anki الكاملة")
     _add(T, "plan_saved_toast", "已保存学习计划（每日 {n} 新词 · 复习上限 {r}）", "已儲存學習計畫（每日 {n} 新詞 · 複習上限 {r}）", "Study plan saved ({n} new/day · {r} max reviews)", "Lernplan gespeichert ({n} neu/Tag · {r} max. Wdh.)", "Plan enregistré ({n} nouv./j · {r} max rép.)", "План сохранён ({n} новых/д · макс. {r})", "学習プランを保存（新規 {n} / 復習上限 {r}）", "학습 계획 저장됨 (새 단어 {n} · 복습 한도 {r})", "Plan guardado ({n} nuevas/d · máx. {r})", "تم حفظ الخطة ({n} جديدة · أقصى مراجعة {r})")
 
     # ---- Mistake Book / Today Stats / Sync / Backup / Menus / Toasts ----
     _add(T, "err_title", "拼写错词本", "拼寫錯詞本", "Mistake Book", "Fehlerbuch", "Carnet d'erreurs", "Книга ошибок", "苦手単語帳", "오답노트", "Cuaderno de errores", "دفتر الأخطاء")
-    _add(T, "err_cnt_badge", "{n} 张卡片", "{n} 張卡片", "{n} cards", "{n} Karten", "{n} cartes", "{n} карт.", "{n} 枚", "{n}장", "{n} tarjetas", "{n} بطاقة")
-    _add(T, "err_desc", "当前共有 {n} 张拼写易错卡片（标签：{tag}）。\n建议点击「立即回炉特训」，在自由练习中一次拼对后将自动移出错词本。", "目前共有 {n} 張拼寫易錯卡片（標籤：{tag}）。\n建議點擊「立即回炉特訓」，在自由練習中一次拼對後將自動移出錯詞本。", "{n} cards in your Mistake Book (tag: {tag}).\nStart a drill below — nailing a word on the 1st try removes it automatically.", "{n} Karten im Fehlerbuch (Tag: {tag}).\nÜben Sie jetzt – beim ersten Treffer wird ein Wort automatisch entfernt.", "{n} cartes dans votre carnet d'erreurs (tag : {tag}).\nLancez la session — une réussite du 1er coup les retire automatiquement.", "{n} карточек в книге ошибок (метка: {tag}).\nЗапустите тренировку — ввод с 1-й попытки автоматически снимет метку.", "苦手単語が {n} 枚あります（タグ：{tag}）。\n下のボタンで特訓開始。一発正解すると自動で解除されます。", "오답노트에 {n}장의 카드가 있습니다 (태그: {tag}).\n특훈을 시작해 첫 시도에 맞추면 자동으로 목록에서 제거됩니다.", "Tienes {n} tarjetas en Errores (etiqueta: {tag}).\nInicia la práctica — acertar al 1.er intento las elimina automáticamente.", "لديك {n} بطاقة في دفتر الأخطاء (الوسم: {tag}).\nابدأ التدريب — الإجابة من أول محاولة تزيلها تلقائيًا.")
+    _add(T, "err_cnt_badge", "{n} 个词条", "{n} 個詞條", "{n} cards", "{n} Karten", "{n} cartes", "{n} карт.", "{n} 枚", "{n}장", "{n} tarjetas", "{n} بطاقة")
+    _add(T, "err_desc", "当前共有 {n} 个拼写易错词条（标签：{tag}）。\n建议点击「立即回炉特训」，在自由练习中一次拼对后将自动移出错词本。", "目前共有 {n} 個拼寫易錯詞條（標籤：{tag}）。\n建議點擊「立即回炉特訓」，在自由練習中一次拼對後將自動移出錯詞本。", "{n} cards in your Mistake Book (tag: {tag}).\nStart a drill below — nailing a word on the 1st try removes it automatically.", "{n} Karten im Fehlerbuch (Tag: {tag}).\nÜben Sie jetzt – beim ersten Treffer wird ein Wort automatisch entfernt.", "{n} cartes dans votre carnet d'erreurs (tag : {tag}).\nLancez la session — une réussite du 1er coup les retire automatiquement.", "{n} карточек в книге ошибок (метка: {tag}).\nЗапустите тренировку — ввод с 1-й попытки автоматически снимет метку.", "苦手単語が {n} 枚あります（タグ：{tag}）。\n下のボタンで特訓開始。一発正解すると自動で解除されます。", "오답노트에 {n}장의 카드가 있습니다 (태그: {tag}).\n특훈을 시작해 첫 시도에 맞추면 자동으로 목록에서 제거됩니다.", "Tienes {n} tarjetas en Errores (etiqueta: {tag}).\nInicia la práctica — acertar al 1.er intento las elimina automáticamente.", "لديك {n} بطاقة في دفتر الأخطاء (الوسم: {tag}).\nابدأ التدريب — الإجابة من أول محاولة تزيلها تلقائيًا.")
     _add(T, "err_btn_browse", "在浏览器中查看", "在瀏覽器中檢視", "Open in Browser", "Im Browser öffnen", "Voir dans Parcourir", "Открыть в браузере", "ブラウザで表示", "브라우저에서 보기", "Ver en el explorador", "عرض في المتصفح")
     _add(T, "err_btn_drill", "立即回炉特训", "立即回爐特訓", "Start Mistake Drill", "Fehler-Drill starten", "Lancer la révision", "Начать разбор", "今すぐ特訓開始", "지금 오답 특훈", "Iniciar repaso", "ابدأ تدريب الأخطاء")
     _add(T, "err_empty_toast", "目前还没有拼写易错词，继续保持", "目前還沒有拼寫易錯詞，繼續保持", "No mistakes recorded yet — keep it up!", "Noch keine Fehler – weiter so!", "Aucune erreur pour l'instant, bravo !", "Ошибок пока нет — так держать!", "現在、苦手単語はありません。その調子！", "아직 오답 단어가 없습니다. 잘하고 계세요!", "Aún no hay errores — ¡sigue así!", "لا توجد أخطاء مسجلة بعد — استمر!")
@@ -703,41 +787,41 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
     _add(T, "sync_checking", "正在连接同步服务器校验账号…", "正在連線同步伺服器校驗帳號…", "Verifying credentials with sync server…", "Anmeldedaten werden geprüft…", "Vérification auprès du serveur…", "Проверка учётных данных…", "同期サーバーで認証中…", "동기화 서버 인증 중…", "Verificando credenciales…", "جارٍ التحقق من الحساب…")
     _add(T, "sync_need_cred", "请输入 AnkiWeb 账号和密码。", "請輸入 AnkiWeb 帳號和密碼。", "Please enter your AnkiWeb account and password.", "Bitte Konto und Passwort eingeben.", "Veuillez saisir votre identifiant et mot de passe.", "Введите логин и пароль AnkiWeb.", "アカウントとパスワードを入力してください。", "계정과 비밀번호를 입력하세요.", "Introduce tu cuenta y contraseña de AnkiWeb.", "يرجى إدخال الحساب وكلمة المرور.")
     _add(T, "sync_no_col", "当前未打开本地词库，无法执行登录。", "目前未開啟本機詞庫，無法執行登入。", "No active collection open.", "Keine Sammlung geöffnet.", "Aucune collection ouverte.", "Коллекция не открыта.", "コレクションが開かれていません。", "열린 컬렉션이 없습니다.", "No hay ninguna colección abierta.", "لا توجد مجموعة مفتوحة حاليًا.")
-    _add(T, "sync_ok_toast", "已登录同步账号：{u}，需要时点击「同步数据」即可", "已登入同步帳號：{u}，需要時點擊「同步資料」即可", "Signed in as {u}. Click Sync anytime.", "Angemeldet als {u}. Synchronisieren Sie bei Bedarf.", "Connecté en tant que {u}. Cliquez sur Synchro au besoin.", "Вход выполнен: {u}. Нажмите «Синхр.» при необходимости.", "{u} でログインしました。必要時に「同期」を押してください。", "{u} 계정으로 로그인됨. 필요 시 동기화를 누르세요.", "Sesión iniciada como {u}. Pulsa Sincronizar cuando quieras.", "تم الدخول باسم {u}. اضغط مزامنة عند الحاجة.")
+    _add(T, "sync_ok_toast", "已登录云端账号：{u}，需要时点击「同步数据」即可", "已登入雲端帳號：{u}，需要時點擊「同步資料」即可", "Signed in to cloud account: {u}. Click \"Sync Data\" whenever needed.", "Bei Cloud-Konto angemeldet: {u}. Klicken Sie bei Bedarf auf „Daten synchronisieren“.", "Connecté au compte cloud : {u}. Cliquez sur « Synchroniser les données » si nécessaire.", "Вы вошли в облачную учётную запись: {u}. При необходимости нажмите «Синхронизировать данные».", "クラウドアカウントにログイン済み：{u}。必要に応じて「データを同期」をクリックしてください。", "클라우드 계정에 로그인됨: {u}. 필요할 때 \"데이터 동기화\"를 클릭하세요.", "Sesión iniciada en la cuenta en la nube: {u}. Haz clic en «Sincronizar datos» cuando sea necesario.", "تم تسجيل الدخول إلى حساب السحابة: {u}. انقر على «مزامنة البيانات» عند الحاجة.")
     _add(T, "sync_fail_cred", "账号或密码错误，或网络无法连接 AnkiWeb", "帳號或密碼錯誤，或網路無法連線 AnkiWeb", "Invalid credentials or unable to reach AnkiWeb", "Ungültige Daten oder keine Verbindung zu AnkiWeb", "Identifiants invalides ou AnkiWeb inaccessible", "Неверный логин/пароль или нет связи с AnkiWeb", "認証エラー、または AnkiWeb に接続できません", "계정/비밀번호 오류 또는 AnkiWeb 연결 불가", "Credenciales incorrectas o sin conexión a AnkiWeb", "بيانات غير صحيحة أو تعذر الاتصال بـ AnkiWeb")
     _add(T, "sync_fail_prefix", "登录失败：{msg}", "登入失敗：{msg}", "Sign-in failed: {msg}", "Anmeldung fehlgeschlagen: {msg}", "Échec de connexion : {msg}", "Ошибка входа: {msg}", "ログイン失敗：{msg}", "로그인 실패: {msg}", "Error al iniciar sesión: {msg}", "فشل تسجيل الدخول: {msg}")
     _add(T, "sync_logout_toast", "已退出 Anki 同步账号（本地词库与进度完好保留）", "已登出 Anki 同步帳號（本機詞庫與進度完好保留）", "Signed out (local decks & progress remain intact)", "Abgemeldet (lokale Daten bleiben erhalten)", "Déconnecté (vos données locales restent intactes)", "Выход выполнен (локальные данные сохранены)", "ログアウトしました（ローカルデータは安全に保持）", "로그아웃됨 (로컬 데이터는 안전하게 유지됩니다)", "Sesión cerrada (tus datos locales permanecen intactos)", "تم تسجيل الخروج (بياناتك المحلية محفوظة)")
 
     _add(T, "set_auto_detect", "自动识别（{name}）", "自動識別（{name}）", "Auto-detect ({name})", "Automatisch ({name})", "Auto ({name})", "Авто ({name})", "自動検出（{name}）", "자동 인식 ({name})", "Automático ({name})", "تلقائي ({name})")
     _add(T, "set_auto_detect_none", "自动识别（未检测到）", "自動識別（未偵測到）", "Auto-detect (None)", "Automatisch (Keine)", "Auto (Aucun)", "Авто (Не найдено)", "自動検出（なし）", "자동 인식 (없음)", "Automático (Ninguno)", "تلقائي (لا يوجد)")
-    _add(T, "set_date_err", "考试日期格式应为 YYYY-MM-DD，例如 2027-06-12（也可留空）", "考試日期格式應為 YYYY-MM-DD，例如 2027-06-12（也可留空）", "Target date must be YYYY-MM-DD (e.g., 2027-06-12) or empty", "Datum muss JJJJ-MM-TT sein (z. B. 2027-06-12) oder leer", "Format attendu : AAAA-MM-JJ (ex. 2027-06-12) ou vide", "Формат даты: ГГГГ-ММ-ДД (напр. 2027-06-12) или пусто", "日付形式は YYYY-MM-DD（例：2027-06-12）または空欄", "날짜 형식은 YYYY-MM-DD (예: 2027-06-12) 또는 공란이어야 합니다", "La fecha debe ser AAAA-MM-DD (ej. 2027-06-12) o vacía", "يجب أن يكون التاريخ بصيغة YYYY-MM-DD أو فارغًا")
+    _add(T, "set_date_err", "请填写有效的完整日期，例如 2027-06-12（单月/单日无需补 0，也可留空）", "請填寫有效的完整日期，例如 2027-06-12（單月/單日無需補 0，也可留空）", "Enter a valid full date (e.g., 2027-06-12; single-digit month/day allowed) or leave blank", "Gültiges vollständiges Datum eingeben (z. B. 2027-06-12) oder leer lassen", "Saisissez une date complète valide (ex. 2027-06-12) ou laissez vide", "Введите корректную полную дату (напр. 2027-06-12) или оставьте пустым", "有効な日付を入力してください（例：2027-06-12、空欄も可）", "유효한 전체 날짜를 입력하거나(예: 2027-06-12) 비워 두세요", "Introduce una fecha completa válida (ej. 2027-06-12) o déjala vacía", "أدخل تاريخًا كاملاً صالحًا (مثل 2027-06-12) أو اتركه فارغًا")
     _add(T, "bak_done_toast", "已完成一次本地集合备份", "已完成一次本機集合備份", "Local collection backup created", "Lokale Sicherung erstellt", "Sauvegarde locale créée", "Локальная резервная копия создана", "ローカルバックアップを作成しました", "로컬 컬렉션 백업이 완료되었습니다", "Copia de seguridad local creada", "تم إنشاء نسخة احتياطية محلية")
-    _add(T, "bak_import", "导入词库 (.apkg)", "匯入詞庫 (.apkg)", "Import Deck (.apkg)", "Stapel importieren (.apkg)", "Importer (.apkg)", "Импорт (.apkg)", "単語帳インポート (.apkg)", "단어장 가져오기 (.apkg)", "Importar mazo (.apkg)", "استيراد (.apkg)")
+    _add(T, "bak_import", "导入词库（支持多格式自动转换）", "匯入詞庫（支援多格式自動轉換）", "Import Deck (Auto-Convert Formats)", "Stapel importieren (Auto-Konvertierung)", "Importer un paquet (conversion auto)", "Импорт колоды (автоконвертация)", "単語帳を取込（多形式自動変換）", "단어장 가져오기 (자동 형식 변환)", "Importar mazo (conversión automática)", "استيراد حزمة (تحويل تلقائي)")
     _add(T, "bak_export", "导出词库 / 备份 (.apkg / .colpkg)", "匯出詞庫 / 備份 (.apkg / .colpkg)", "Export Deck / Backup (.apkg / .colpkg)", "Export / Sicherung (.apkg / .colpkg)", "Exporter / Sauvegarder (.apkg / .colpkg)", "Экспорт / Бэкап (.apkg / .colpkg)", "エクスポート / バックアップ", "내보내기 / 백업 (.apkg / .colpkg)", "Exportar / Copia (.apkg / .colpkg)", "تصدير / نسخ احتياطي")
     _add(T, "bak_now", "立即创建本地备份", "立即建立本機備份", "Create Local Backup Now", "Lokale Sicherung jetzt erstellen", "Créer une sauvegarde locale", "Создать локальный бэкап", "今すぐローカルバックアップ", "지금 로컬 백업 생성", "Crear copia local ahora", "إنشاء نسخة محلية الآن")
     _add(T, "bak_open_dir", "打开学习数据目录", "開啟學習資料目錄", "Open Data Folder", "Datenordner öffnen", "Ouvrir le dossier de données", "Открыть папку данных", "データフォルダを開く", "학습 데이터 폴더 열기", "Abrir carpeta de datos", "فتح مجلد البيانات")
 
     _add(T, "ahead_badge_fmt", "⏩ 提前复习 · {w}%低权重", "⏩ 提前複習 · {w}%低權重", "⏩ Ahead · {w}% weight", "⏩ Vorgezogen · {w}% Gew.", "⏩ Anticipée · poids {w} %", "⏩ Заранее · вес {w}%", "⏩ 前倒し · 重み {w}%", "⏩ 선행 복습 · 가중치 {w}%", "⏩ Anticipado · peso {w}%", "⏩ مراجعة مبكرة · وزن {w}%")
     _add(T, "toast_mode_switched", "已切换为「{name}」", "已切換為「{name}」", "Switched to {name}", "Gewechselt zu {name}", "Mode : {name}", "Режим: {name}", "「{name}」に切替ました", "'{name}' 모드로 전환됨", "Modo cambiado a {name}", "تم التبديل إلى {name}")
-    _add(T, "toast_temp_cleared", "已将卡片安全归还并收起临时练习", "已將卡片安全歸還並收合臨時練習", "Temporary practice closed & cards returned safely", "Temporäre Übung beendet & Karten zurückgelegt", "Session temporaire fermée et cartes remises", "Временная практика закрыта, карточки возвращены", "臨時練習を終了しカードを元に戻しました", "임시 연습을 종료하고 카드를 안전하게 복귀했습니다", "Práctica temporal cerrada; tarjetas devueltas", "تم إغلاق التدريب المؤقت وإرجاع البطاقات")
+    _add(T, "toast_temp_cleared", "已将词条安全归还并收起临时练习", "已將詞條安全歸還並收合臨時練習", "Temporary practice closed & cards returned safely", "Temporäre Übung beendet & Karten zurückgelegt", "Session temporaire fermée et cartes remises", "Временная практика закрыта, карточки возвращены", "臨時練習を終了しカードを元に戻しました", "임시 연습을 종료하고 카드를 안전하게 복귀했습니다", "Práctica temporal cerrada; tarjetas devueltas", "تم إغلاق التدريب المؤقت وإرجاع البطاقات")
     _add(T, "toast_no_temp", "当前没有需要收起的临时练习", "目前沒有需要收合的臨時練習", "No active temporary practice to close", "Keine aktive temporäre Übung vorhanden", "Aucune session temporaire active", "Нет активной временной практики", "終了する臨時練習はありません", "정리할 임시 연습이 없습니다", "No hay ninguna práctica temporal activa", "لا يوجد تدريب مؤقت نشط")
     _add(T, "toast_ahead_saved", "提前复习已计入进度（{w}%权重 · 下次间隔 {ivl} 天）", "提前複習已計入進度（{w}%權重 · 下次間隔 {ivl} 天）", "Ahead review saved ({w}% weight · next in {ivl}d)", "Vorgezogen gespeichert ({w}% Gew. · nächstes in {ivl}T)", "Révision anticipée enregistrée ({w} % · +{ivl}j)", "Сохранено ({w}% вес · след. через {ivl} дн.)", "前倒し復習を記録（重み {w}% · 次回 {ivl} 日後）", "선행 복습 반영됨 ({w}% 가중치 · 다음 {ivl}일 후)", "Repaso anticipado guardado ({w}% · +{ivl} d.)", "حُفظت المراجعة المبكرة (وزن {w}% · التالي بعد {ivl}ي)")
     _add(T, "toast_main_done", "今日主线已完成，可选组自由加练", "今日主線已完成，可選組自由加練", "Today's main queue is done — try Groups for extra practice", "Heutiges Pensum erledigt – nutze Gruppen zum Weiterüben", "File principale terminée — essayez les Groupes", "Основной план выполнен — можно практиковаться по группам", "今日のメインは完了です。グループ練習もどうぞ", "오늘 핵심 학습 완료! 그룹 학습을 이용해 보세요", "Cola principal lista — practica por Grupos", "انتهت قائمة اليوم — جرّب المجموعات")
     _add(T, "toast_no_phrase", "未找到口语短语词库，可在设置→目标与词库指定", "未找到口語短語詞庫，可在設定→目標與詞庫指定", "No phrases deck found — bind one in Settings → Goals & Decks", "Kein Phrasen-Stapel gefunden – in Einstellungen zuordnen", "Aucun paquet d'expressions — définissez-le dans Paramètres", "Колода фраз не найдена — укажите её в настройках", "フレーズ集が見つかりません（設定→目標とデッキで指定）", "회화 단어장이 없습니다 (설정→목표 및 덱에서 지정)", "No se halló mazo de frases — asígnalo en Ajustes", "لا توجد مجموعة عبارات — عيّنها في الإعدادات")
-    _add(T, "toast_no_ahead_30", "未来 30 天暂无已学到期卡片", "未來 30 天暫無已學到期卡片", "No studied cards due within the next 30 days", "Keine gelernten Karten in den nächsten 30 Tagen fällig", "Aucune carte étudiée prévue sous 30 jours", "Нет изученных карточек со сроком в ближайшие 30 дней", "今後30日間に予定された復習カードはありません", "향후 30일 내 복습 예정 카드가 없습니다", "No hay tarjetas previstas en los próximos 30 días", "لا توجد بطاقات مستحقة خلال 30 يومًا")
+    _add(T, "toast_no_ahead_30", "未来 30 天暂无已学到期词条", "未來 30 天暫無已學到期詞條", "No studied cards due within the next 30 days", "Keine gelernten Karten in den nächsten 30 Tagen fällig", "Aucune carte étudiée prévue sous 30 jours", "Нет изученных карточек со сроком в ближайшие 30 дней", "今後30日間に予定された復習カードはありません", "향후 30일 내 복습 예정 카드가 없습니다", "No hay tarjetas previstas en los próximos 30 días", "لا توجد بطاقات مستحقة خلال 30 يومًا")
     _add(T, "toast_no_today_words", "今天还没有学过的词，先学几个再来盲听检验", "今天還沒有學過的詞，先學幾個再來盲聽檢驗", "No words studied today yet — study a few first", "Heute noch keine Wörter gelernt – erst einige lernen", "Aucun mot étudié aujourd'hui pour le moment", "Сегодня ещё нет изученных слов", "今日学んだ単語がまだありません", "오늘 학습한 단어가 아직 없습니다", "Aún no has estudiado palabras hoy", "لم تدرس كلمات اليوم بعد")
     _add(T, "toast_all_done", "今日学习任务已全部完成", "今日學習任務已全部完成", "All study tasks for today are complete!", "Alle Aufgaben für heute erledigt!", "Toutes les tâches du jour sont terminées !", "Все задачи на сегодня выполнены!", "今日の学習タスクは全て完了しました", "오늘의 모든 학습이 완료되었습니다", "¡Todas las tareas de hoy están completas!", "اكتملت جميع مهام اليوم!")
     _add(T, "toast_no_unfinished", "暂无未完成的练习", "暫無未完成的練習", "No unfinished session to resume", "Keine offene Übung vorhanden", "Aucune session en cours", "Нет незавершённой практики", "未完了の練習はありません", "미완료된 연습이 없습니다", "No hay sesiones pendientes", "لا توجد جلسة غير مكتملة")
-    _add(T, "toast_group_empty", "该组暂无可练习卡片", "該組暫無可練習卡片", "No cards available in this group", "Keine Karten in dieser Gruppe", "Aucune carte dans ce groupe", "В этой группе нет карточек", "このグループに練習可能なカードがありません", "이 그룹에 연습할 카드가 없습니다", "No hay tarjetas en este grupo", "لا توجد بطاقات في هذه المجموعة")
-    _add(T, "toast_no_ahead_hint", "未来 30 天暂无已学到期卡片，可点「选组」自由练", "未來 30 天暫無已學到期卡片，可點「選組」自由練", "No cards due in 30 days — use Groups to practice freely", "Keine Karten in 30 Tagen fällig – nutze Gruppen", "Aucune carte sous 30 jours — essayez les Groupes", "Нет карточек на 30 дней — попробуйте «Группы»", "30日以内に復習予定なし。「グループ」から練習できます", "30일 내 복습 카드 없음 — 그룹 학습을 이용해 보세요", "Sin repasos en 30 días — prueba Grupos", "لا بطاقات خلال 30 يومًا — استخدم المجموعات")
+    _add(T, "toast_group_empty", "该组暂无可练习词条", "該組暫無可練習詞條", "No cards available in this group", "Keine Karten in dieser Gruppe", "Aucune carte dans ce groupe", "В этой группе нет карточек", "このグループに練習可能なカードがありません", "이 그룹에 연습할 카드가 없습니다", "No hay tarjetas en este grupo", "لا توجد بطاقات في هذه المجموعة")
+    _add(T, "toast_no_ahead_hint", "未来 30 天暂无已学到期词条，可点「选组」自由练", "未來 30 天暫無已學到期詞條，可點「選組」自由練", "No cards due in 30 days — use Groups to practice freely", "Keine Karten in 30 Tagen fällig – nutze Gruppen", "Aucune carte sous 30 jours — essayez les Groupes", "Нет карточек на 30 дней — попробуйте «Группы»", "30日以内に復習予定なし。「グループ」から練習できます", "30일 내 복습 카드 없음 — 그룹 학습을 이용해 보세요", "Sin repasos en 30 días — prueba Grupos", "لا بطاقات خلال 30 يومًا — استخدم المجموعات")
     _add(T, "toast_no_today_hint", "今天还没有学过的词，先点「随机20词」或「选组」吧", "今天還沒有學過的詞，先點「隨機20詞」或「選組」吧", "No words studied today — try Random 20 or Groups", "Heute noch nichts gelernt – probiere Zufällige 20 oder Gruppen", "Aucun mot étudié aujourd'hui — essayez 20 aléatoires ou Groupes", "Сегодня нет изученных слов — выберите «Случайные 20» или «Группы»", "今日学んだ単語がありません。「ランダム20語」や「グループ」をどうぞ", "오늘 학습 기록 없음 — 무작위 20단어나 그룹을 선택해 보세요", "Sin palabras hoy — prueba 20 al azar o Grupos", "لم تدرس اليوم بعد — جرّب 20 عشوائية أو المجموعات")
-    _add(T, "toast_no_cards", "暂无可用卡片", "暫無可用卡片", "No cards available", "Keine Karten verfügbar", "Aucune carte disponible", "Нет доступных карточек", "利用可能なカードがありません", "사용 가능한 카드가 없습니다", "No hay tarjetas disponibles", "لا توجد بطاقات متاحة")
-    _add(T, "toast_deck_no_cards", "当前牌组暂无可用卡片", "目前牌組暫無可用卡片", "No cards available in this deck", "Keine Karten in diesem Stapel", "Aucune carte dans ce paquet", "В этой колоде нет карточек", "このデッキにカードがありません", "현재 단어장에 카드가 없습니다", "No hay tarjetas en este mazo", "لا توجد بطاقات في هذه المجموعة")
+    _add(T, "toast_no_cards", "暂无可用词条", "暫無可用詞條", "No cards available", "Keine Karten verfügbar", "Aucune carte disponible", "Нет доступных карточек", "利用可能なカードがありません", "사용 가능한 카드가 없습니다", "No hay tarjetas disponibles", "لا توجد بطاقات متاحة")
+    _add(T, "toast_deck_no_cards", "当前词库暂无可用词条", "目前詞庫暫無可用詞條", "No cards available in this deck", "Keine Karten in diesem Stapel", "Aucune carte dans ce paquet", "В этой колоде нет карточек", "このデッキにカードがありません", "현재 단어장에 카드가 없습니다", "No hay tarjetas en este mazo", "لا توجد بطاقات في هذه المجموعة")
     _add(T, "toast_session_saved", "本轮练习已保存，已回到首页", "本輪練習已儲存，已回到首頁", "Session saved — back to Home", "Sitzung gespeichert – zurück zur Startseite", "Session enregistrée — retour à l'accueil", "Сессия сохранена — возврат на главную", "練習を保存しホームへ戻りました", "연습이 저장되어 홈으로 돌아왔습니다", "Sesión guardada — vuelta al inicio", "تم حفظ الجلسة والعودة للرئيسية")
     _add(T, "toast_no_core", "未找到主攻核心词库，可在设置→目标与词库指定", "未找到主攻核心詞庫，可在設定→目標與詞庫指定", "No core deck found — bind one in Settings → Goals & Decks", "Kein Hauptstapel gefunden – in Einstellungen zuordnen", "Aucun paquet principal — définissez-le dans Paramètres", "Основная колода не найдена — укажите в настройках", "メイン単語帳が見つかりません（設定→目標とデッキで指定）", "핵심 단어장이 없습니다 (설정→목표 및 덱에서 지정)", "No se halló mazo principal — asígnalo en Ajustes", "لا توجد مجموعة رئيسية — عيّنها في الإعدادات")
-    _add(T, "toast_no_due_days", "未来 {d} 天暂无待复习卡片，试试点「选组」自由练", "未來 {d} 天暫無待複習卡片，試試點「選組」自由練", "No reviews due in {d} days — try Groups", "Keine Karten in {d} Tagen fällig – nutze Gruppen", "Aucune révision sous {d} jours — essayez les Groupes", "Нет повторов на {d} дн. — попробуйте «Группы»", "今後 {d} 日間に復習予定なし。「グループ」をお試しください", "향후 {d}일간 복습 카드 없음 — 그룹 학습을 이용해 보세요", "Sin repasos en {d} días — prueba Grupos", "لا مراجعات خلال {d} يومًا — جرّب المجموعات")
-    _add(T, "toast_deck_no_ahead", "该牌组未来 {d} 天暂无已学到期卡片", "該牌組未來 {d} 天暫無已學到期卡片", "No cards due in this deck for the next {d} days", "In diesem Stapel sind {d} Tage keine Karten fällig", "Aucune carte prévue dans ce paquet sous {d} jours", "В этой колоде нет сроков на ближайшие {d} дн.", "このデッキの今後 {d} 日間に復習予定はありません", "이 덱의 향후 {d}일간 복습 예정 카드가 없습니다", "Sin tarjetas previstas en este mazo en {d} días", "لا بطاقات مستحقة بهذه المجموعة خلال {d} يومًا")
-    _add(T, "toast_deck_new_done", "该牌组的新词已全部学完，可点击「选组」或「提前复习」巩固", "該牌組的新詞已全部學完，可點擊「選組」或「提前複習」鞏固", "All new words in this deck are done — try Groups or Review Ahead", "Alle neuen Wörter gelernt – nutze Gruppen oder Vorziehen", "Tous les nouveaux mots sont vus — essayez Groupes ou Anticipée", "Все новые слова изучены — используйте «Группы» или «Заранее»", "このデッキの新規単語は全て完了。グループ練習や前倒し復習へどうぞ", "이 덱의 새 단어를 모두 학습했습니다 — 그룹이나 선행 복습을 이용하세요", "Todas las nuevas completadas — usa Grupos o Repaso anticipado", "اكتملت كل الكلمات الجديدة — جرّب المجموعات أو المراجعة المبكرة")
+    _add(T, "toast_no_due_days", "未来 {d} 天暂无待复习词条，试试点「选组」自由练", "未來 {d} 天暫無待複習詞條，試試點「選組」自由練", "No reviews due in {d} days — try Groups", "Keine Karten in {d} Tagen fällig – nutze Gruppen", "Aucune révision sous {d} jours — essayez les Groupes", "Нет повторов на {d} дн. — попробуйте «Группы»", "今後 {d} 日間に復習予定なし。「グループ」をお試しください", "향후 {d}일간 복습 카드 없음 — 그룹 학습을 이용해 보세요", "Sin repasos en {d} días — prueba Grupos", "لا مراجعات خلال {d} يومًا — جرّب المجموعات")
+    _add(T, "toast_deck_no_ahead", "该词库未来 {d} 天暂无已学到期词条", "該詞庫未來 {d} 天暫無已學到期詞條", "No cards due in this deck for the next {d} days", "In diesem Stapel sind {d} Tage keine Karten fällig", "Aucune carte prévue dans ce paquet sous {d} jours", "В этой колоде нет сроков на ближайшие {d} дн.", "このデッキの今後 {d} 日間に復習予定はありません", "이 덱의 향후 {d}일간 복습 예정 카드가 없습니다", "Sin tarjetas previstas en este mazo en {d} días", "لا بطاقات مستحقة بهذه المجموعة خلال {d} يومًا")
+    _add(T, "toast_deck_new_done", "该词库的新词已全部学完，可点击「选组」或「提前复习」巩固", "該詞庫的新詞已全部學完，可點擊「選組」或「提前複習」鞏固", "All new words in this deck are done — try Groups or Review Ahead", "Alle neuen Wörter gelernt – nutze Gruppen oder Vorziehen", "Tous les nouveaux mots sont vus — essayez Groupes ou Anticipée", "Все новые слова изучены — используйте «Группы» или «Заранее»", "このデッキの新規単語は全て完了。グループ練習や前倒し復習へどうぞ", "이 덱의 새 단어를 모두 학습했습니다 — 그룹이나 선행 복습을 이용하세요", "Todas las nuevas completadas — usa Grupos o Repaso anticipado", "اكتملت كل الكلمات الجديدة — جرّب المجموعات أو المراجعة المبكرة")
 
     # ---- Tools Submenu Labels ----
     _add(T, "menu_root", "拼写训练", "拼寫訓練", "Spelling & Desk", "Schreibtraining", "Orthographe & Desk", "Тренажёр", "スペル学習", "철자 학습", "Ortografía y Desk", "تدريب التهجئة")
@@ -754,16 +838,16 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
 
 
     # ---- Onboarding Step 4 Prominent Import Banner ----
-    _add(T, "onb_import_banner_t", "已有 .apkg 词库？一键导入立即开背", "已有 .apkg 詞庫？一鍵匯入立即開背", "Have an .apkg deck? Import now to start right away", "Schon einen .apkg-Stapel? Direkt importieren & starten", "Vous avez un paquet .apkg ? Importez-le pour démarrer", "Есть колода .apkg? Импортируйте и начните сразу", ".apkg 単語帳をお持ちですか？今すぐ取り込んで学習開始", ".apkg 단어장이 있나요? 바로 가져와서 학습 시작", "¿Tienes un mazo .apkg? Impórtalo y empieza ahora", "هل لديك حزمة .apkg؟ استوردها وابدأ فورًا")
-    _add(T, "onb_import_banner_d", "自动识别英 / 德 / 法 / 俄 / 西语种，并激活音节切分与双源发音；也可稍后在首页导入", "自動識別英 / 德 / 法 / 俄 / 西語種，並啟用音節切分與雙源發音；也可稍後在首頁匯入", "Auto-detects EN / DE / FR / RU / ES with syllables & audio — or import later from Home", "Erkennt EN / DE / FR / RU / ES automatisch inkl. Audio – oder später auf der Startseite", "Détecte EN / DE / FR / RU / ES avec syllabes et audio — ou importez plus tard depuis l'accueil", "Автоопределение EN / DE / FR / RU / ES со слогами и озвучкой — или импортируйте позже", "英・独・仏・露・西を自動判定して音節・音声を有効化（後からホームでも取込可能）", "영/독/프/러/스 자동 인식 및 음절·발음 활성화 (나중에 홈에서도 가능)", "Detecta EN / DE / FR / RU / ES con sílabas y audio — o impórtalo luego desde Inicio", "يتعرف تلقائيًا على اللغات الخمس مع المقاطع والنطق — أو استورد لاحقًا من الرئيسية")
+    _add(T, "onb_import_banner_t", "已有词库文件？一键导入自动识别转换", "已有詞庫檔案？一鍵匯入自動識別轉換", "Have a deck or wordlist? Import with auto-conversion", "Schon einen Stapel oder eine Wortliste? Direkt importieren", "Vous avez un paquet ou une liste ? Import avec conversion auto", "Есть колода или список слов? Автоимпорт и конвертация", "単語帳・語彙リストを自動変換インポート", "단어장 파일이 있나요? 자동 변환 가져오기", "¿Tienes un mazo o lista? Importación con conversión automática", "هل لديك حزمة أو قائمة كلمات؟ استيراد بتحويل تلقائي")
+    _add(T, "onb_import_banner_d", "支持 .apkg 与 Excel / CSV / Word / PDF / Markdown / Quizlet 自动识别，覆盖全球 9 大语种并自动补全发音与释义", "支援 .apkg 與 Excel / CSV / Word / PDF / Markdown / Quizlet 自動識別，涵蓋全球 9 大語種並自動補全發音與釋義", "Supports .apkg plus Excel, CSV, Word, PDF, Markdown & Quizlet across 9 global languages with auto audio & meanings", "Unterstützt .apkg sowie Excel, CSV, Word, PDF, Markdown & Quizlet für 9 Sprachen inkl. Audio & Übersetzung", "Prend en charge .apkg, Excel, CSV, Word, PDF, Markdown et Quizlet sur 9 langues avec audio et traduction auto", "Поддержка .apkg, Excel, CSV, Word, PDF, Markdown и Quizlet для 9 языков с автоозвучкой и переводом", ".apkg に加え Excel / CSV / Word / PDF / Markdown 等を自動変換し、9言語の音声・意味を補完", ".apkg 및 Excel / CSV / Word / PDF / Markdown 자동 변환, 9개 언어 발음·뜻 보완", "Compatible con .apkg, Excel, CSV, Word, PDF, Markdown y Quizlet en 9 idiomas con audio y traducción", "يدعم .apkg وExcel وCSV وWord وPDF وMarkdown وQuizlet عبر 9 لغات مع الصوت والمعاني")
 
     # ---- App Theme: Overview Actions & Finished Overview ----
     _add(T, "ov_act_finish", "完成并返回首页", "完成並返回首頁", "Finish & Return Home", "Beenden & Startseite", "Terminer et accueil", "Завершить на главную", "終了してホームへ", "완료 및 홈으로", "Finalizar e ir al inicio", "إنهاء والعودة للرئيسية")
     _add(T, "ov_act_next_grp", "换一组继续练", "換一組繼續練", "Try Another Group", "Andere Gruppe wählen", "Autre groupe", "Другая группа", "別のグループへ", "다른 그룹 학습", "Probar otro grupo", "مجموعة أخرى")
     _add(T, "ov_act_more", "更多练习方式（按组选词 · 提前复习 · 加学新词）", "更多練習方式（按組選詞 · 提前複習 · 加學新詞）", "More Practice Options (Groups · Ahead · +New)", "Weitere Übungsmodi (Gruppen · Vorziehen · +Neu)", "Plus d'options (Groupes · Anticipée · +Nouveaux)", "Ещё варианты (Группы · Заранее · +Новые)", "その他の練習（グループ・前倒し・新規追加）", "더 많은 학습 (그룹 · 선행 복습 · 새 단어 추가)", "Más opciones (Grupos · Anticipado · +Nuevas)", "خيارات أكثر (مجموعات · مبكر · +جديدة)")
     _add(T, "ov_act_groups", "按组选词", "按組選詞", "Pick Group", "Gruppe wählen", "Choisir groupe", "Выбрать группу", "グループ選択", "그룹 선택", "Elegir grupo", "اختيار مجموعة")
-    _add(T, "ov_act_ahead", "提前复习本牌组", "提前複習本牌組", "Review Deck Ahead", "Stapel vorziehen", "Réviser ce paquet", "Повторить заранее", "このデッキを前倒し", "이 덱 선행 복습", "Repasar mazo antes", "مراجعة مبكرة")
-    _add(T, "ov_act_plus10", "本牌组 +10 新词", "本牌組 +10 新詞", "+10 New in Deck", "+10 Neu im Stapel", "+10 Nouveaux ici", "+10 Новых здесь", "このデッキ +10 語", "이 덱 +10 새 단어", "+10 nuevas aquí", "+10 جديدة هنا")
+    _add(T, "ov_act_ahead", "提前复习本词库", "提前複習本詞庫", "Review Deck Ahead", "Stapel vorziehen", "Réviser ce paquet", "Повторить заранее", "このデッキを前倒し", "이 덱 선행 복습", "Repasar mazo antes", "مراجعة مبكرة")
+    _add(T, "ov_act_plus10", "本词库 +10 新词", "本詞庫 +10 新詞", "+10 New in Deck", "+10 Neu im Stapel", "+10 Nouveaux ici", "+10 Новых здесь", "このデッキ +10 語", "이 덱 +10 새 단어", "+10 nuevas aquí", "+10 جديدة هنا")
     _add(T, "ov_act_rand20", "随机练 20 词", "隨機練 20 詞", "Random 20", "Zufällige 20", "20 aléatoires", "Случайные 20", "ランダム20語", "무작위 20단어", "20 al azar", "20 عشوائية")
     _add(T, "fin_prog_lbl", "词库总进度：", "詞庫總進度：", "Deck Progress: ", "Stapel-Fortschritt: ", "Progression : ", "Прогресс колоды: ", "デッキ進捗：", "단어장 진도: ", "Progreso del mazo: ", "تقدم المجموعة: ")
     _add(T, "fin_prog_val", "已学 <b>{s}</b> / {t} 词（{p}%）", "已學 <b>{s}</b> / {t} 詞（{p}%）", "Studied <b>{s}</b> / {t} ({p}%)", "Gelernt <b>{s}</b> / {t} ({p}%)", "Étudiés <b>{s}</b> / {t} ({p}%)", "Изучено <b>{s}</b> / {t} ({p}%)", "学習済 <b>{s}</b> / {t} 語（{p}%）", "학습 <b>{s}</b> / {t} ({p}%)", "Estudiadas <b>{s}</b> / {t} ({p}%)", "مدروس <b>{s}</b> / {t} ({p}%)")
@@ -777,13 +861,13 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
     _add(T, "fin_sub", "今日已学 {r} 次 · 连续打卡 {d} 天", "今日已學 {r} 次 · 連續打卡 {d} 天", "{r} reviews today · {d}-day streak", "Heute {r} Wdh. · {d} Tage Serie", "{r} révisions aujourd'hui · série de {d} j", "Сегодня {r} отв. · серия {d} дн.", "本日 {r} 回 · 連続 {d} 日", "오늘 {r}회 학습 · 연속 {d}일", "{r} repasos hoy · racha de {d} d.", "{r} مراجعة اليوم · سلسلة {d} يوم")
     _add(T, "fin_home", "返回首页", "返回首頁", "Back to Home", "Zur Startseite", "Retour à l'accueil", "На главную", "ホームへ戻る", "홈으로", "Volver al inicio", "العودة للرئيسية")
     _add(T, "fin_more", "更多选项", "更多選項", "More Options", "Weitere Optionen", "Plus d'options", "Ещё опции", "詳細オプション", "더 보기", "Más opciones", "خيارات إضافية")
-    _add(T, "fin_rand20_deck", "随机自由练本牌组 20 词", "隨機自由練本牌組 20 詞", "Random 20 from This Deck", "20 Zufällige aus diesem Stapel", "20 aléatoires de ce paquet", "20 случайных из этой колоды", "このデッキからランダム20語", "이 덱에서 무작위 20단어", "20 al azar de este mazo", "20 عشوائية من هذه المجموعة")
+    _add(T, "fin_rand20_deck", "随机自由练本词库 20 词", "隨機自由練本詞庫 20 詞", "Random 20 from This Deck", "20 Zufällige aus diesem Stapel", "20 aléatoires de ce paquet", "20 случайных из этой колоды", "このデッキからランダム20語", "이 덱에서 무작위 20단어", "20 al azar de este mazo", "20 عشوائية من هذه المجموعة")
     _add(T, "fin_plan", "学习计划", "學習計畫", "Study Plan", "Lernplan", "Plan d'étude", "План обучения", "学習プラン", "학습 계획", "Plan de estudio", "خطة الدراسة")
     _add(T, "fin_custom", "原生自定义学习", "原生自訂學習", "Custom Study", "Benutzerdef. Lernen", "Étude personnalisée", "Своё обучение", "カスタム学習", "사용자 지정 학습", "Estudio personalizado", "دراسة مخصصة")
     _add(T, "home_bar_title", "训练", "訓練", "Mode", "Modus", "Mode", "Режим", "モード", "모드", "Modo", "الوضع")
     _add(T, "home_bar_err_tip", "当前有 {n} 个拼写易错词，点击回炉特训", "目前有 {n} 個拼寫易錯詞，點擊回爐特訓", "{n} words in Mistake Book — click to drill", "{n} Fehler im Fehlerbuch – zum Üben klicken", "{n} erreurs — cliquez pour réviser", "{n} ошибок — нажмите для тренировки", "苦手単語 {n} 語（クリックで特訓）", "오답 {n}단어 — 클릭하여 특훈", "{n} errores — clic para repasar", "{n} أخطاء — انقر للتدريب")
     _add(T, "home_bar_err_idle_tip", "错词回炉特训 / 查看错词本", "錯詞回爐特訓 / 檢視錯詞本", "Mistake drill / Open Mistake Book", "Fehler-Drill / Fehlerbuch", "Réviser / Ouvrir carnet d'erreurs", "Разбор ошибок / Книга ошибок", "苦手単語特訓 / リストを開く", "오답 특훈 / 오답노트 보기", "Repasar / abrir cuaderno de errores", "تدريب / فتح دفتر الأخطاء")
-    _add(T, "home_ahead_tip", "提前复习未来 {d} 天内到期卡片（计入正式进度，按 {w}% 低权重折算）", "提前複習未來 {d} 天內到期卡片（計入正式進度，按 {w}% 低權重折算）", "Review cards due in {d} days (counts toward FSRS at {w}% weight)", "Karten der nächsten {d} Tage vorziehen ({w}% FSRS-Gewicht)", "Réviser les cartes sous {d}j (poids FSRS {w} %)", "Повторить карточки на {d} дн. вперёд (вес FSRS {w}%)", "今後 {d} 日以内のカードを前倒し（FSRS 重み {w}%）", "향후 {d}일 내 카드 선행 복습 (FSRS 가중치 {w}%)", "Adelantar tarjetas de {d} días (peso FSRS {w}%)", "مراجعة بطاقات {d} أيام قادمة (وزن {w}%)")
+    _add(T, "home_ahead_tip", "提前复习未来 {d} 天内到期词条（计入正式进度，按 {w}% 低权重折算）", "提前複習未來 {d} 天內到期詞條（計入正式進度，按 {w}% 低權重折算）", "Review cards due in {d} days (counts toward FSRS at {w}% weight)", "Karten der nächsten {d} Tage vorziehen ({w}% FSRS-Gewicht)", "Réviser les cartes sous {d}j (poids FSRS {w} %)", "Повторить карточки на {d} дн. вперёд (вес FSRS {w}%)", "今後 {d} 日以内のカードを前倒し（FSRS 重み {w}%）", "향후 {d}일 내 카드 선행 복습 (FSRS 가중치 {w}%)", "Adelantar tarjetas de {d} días (peso FSRS {w}%)", "مراجعة بطاقات {d} أيام قادمة (وزن {w}%)")
     _add(T, "home_retrain_today", "🔁 重练今日已学", "🔁 重練今日已學", "🔁 Replay Today", "🔁 Heute wiederholen", "🔁 Revoir aujourd'hui", "🔁 Повторить сегодня", "🔁 今日分を再練習", "🔁 오늘 단어 복습", "🔁 Repasar hoy", "🔁 إعادة اليوم")
     _add(T, "home_cleanup_btn", "收起临时练习", "收合臨時練習", "Close Temp Session", "Temp. Übung schließen", "Fermer session temp.", "Закрыть временную", "臨時練習を閉じる", "임시 연습 닫기", "Cerrar sesión temp.", "إغلاق المؤقت")
 
@@ -849,14 +933,14 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
     _add(T, "fp_lbl_rev_cnt", "复习数量：", "複習數量：", "Limit:", "Limit:", "Limite :", "Лимит:", "枚数上限：", "복습 수량:", "Límite:", "الحد:")
     _add(T, "fp_lbl_weight", "调度权重：", "調度權重：", "Weight:", "Gewicht:", "Poids :", "Вес:", "重み係数：", "가중치:", "Peso:", "الوزن:")
     _add(T, "fp_btn_ahead", "⏩ 开始提前复习", "⏩ 開始提前複習", "⏩ Start Review Ahead", "⏩ Vorgezogen starten", "⏩ Lancer anticipée", "⏩ Начать заранее", "⏩ 前倒し復習を開始", "⏩ 선행 복습 시작", "⏩ Iniciar anticipado", "⏩ بدء المراجعة المبكرة")
-    _add(T, "fp_btn_cleanup", "🧹 收起临时练习牌组", "🧹 收合臨時練習牌組", "🧹 Close Temporary Practice", "🧹 Temporäre Übung schließen", "🧹 Fermer session temporaire", "🧹 Закрыть временную практику", "🧹 臨時練習を閉じる", "🧹 임시 연습 덱 정리", "🧹 Cerrar práctica temporal", "🧹 إغلاق التدريب المؤقت")
+    _add(T, "fp_btn_cleanup", "🧹 收起临时练习词库", "🧹 收合臨時練習詞庫", "🧹 Close Temporary Practice", "🧹 Temporäre Übung schließen", "🧹 Fermer session temporaire", "🧹 Закрыть временную практику", "🧹 臨時練習を閉じる", "🧹 임시 연습 덱 정리", "🧹 Cerrar práctica temporal", "🧹 إغلاق التدريب المؤقت")
     _add(T, "fp_grp_item", "第 {idx:02d} 组 ({s}~{e})   [已学 {st}/{tot}]   {prev}", "第 {idx:02d} 組 ({s}~{e})   [已學 {st}/{tot}]   {prev}", "Group {idx:02d} ({s}–{e})   [{st}/{tot} studied]   {prev}", "Gruppe {idx:02d} ({s}–{e})   [{st}/{tot} gelernt]   {prev}", "Groupe {idx:02d} ({s}–{e})   [{st}/{tot} étudiés]   {prev}", "Группа {idx:02d} ({s}–{e})   [{st}/{tot} изуч.]   {prev}", "第 {idx:02d} 群 ({s}〜{e})   [学習済 {st}/{tot}]   {prev}", "{idx:02d}그룹 ({s}~{e})   [학습 {st}/{tot}]   {prev}", "Grupo {idx:02d} ({s}–{e})   [{st}/{tot} est.]   {prev}", "مجموعة {idx:02d} ({s}–{e})   [{st}/{tot}]   {prev}")
     _add(T, "fp_err_pick_grp", "请先选择一组单词", "請先選擇一組單詞", "Please select a group first", "Bitte zuerst eine Gruppe wählen", "Veuillez choisir un groupe", "Сначала выберите группу", "先にグループを選択してください", "먼저 그룹을 선택하세요", "Selecciona un grupo primero", "يرجى اختيار مجموعة أولاً")
-    _add(T, "fp_err_empty_filter", "当前筛选条件下没有符合的卡片，换个范围试试", "目前篩選條件下沒有符合的卡片，換個範圍試試", "No cards match this filter — try a different scope", "Keine passenden Karten – anderen Bereich wählen", "Aucune carte pour ce filtre — essayez une autre portée", "Нет подходящих карточек — смените диапазон", "条件に合うカードがありません。範囲を変更してください", "조건에 맞는 카드가 없습니다. 다른 범위를 시도해 보세요", "Ninguna tarjeta coincide — prueba otro alcance", "لا توجد بطاقات مطابقة — جرّب نطاقًا آخر")
-    _add(T, "fp_err_no_ahead", "未来 {d} 天暂无已学到期卡片，试试扩大天数或按组选练", "未來 {d} 天暫無已學到期卡片，試試擴大天數或按組選練", "No studied cards due in {d} days — try a wider window or Groups", "Keine Karten in {d} Tagen fällig – Zeitraum erweitern", "Aucune carte sous {d} jours — élargissez la période", "Нет карточек на {d} дн. — увеличьте период", "今後 {d} 日間に予定カードなし。日数を広げてください", "향후 {d}일간 복습 카드 없음 — 기간을 늘려보세요", "Sin tarjetas en {d} días — amplía el rango o usa Grupos", "لا بطاقات خلال {d} يومًا — وسّع النطاق أو اختر مجموعة")
+    _add(T, "fp_err_empty_filter", "当前筛选条件下没有符合的词条，换个范围试试", "目前篩選條件下沒有符合的詞條，換個範圍試試", "No cards match this filter — try a different scope", "Keine passenden Karten – anderen Bereich wählen", "Aucune carte pour ce filtre — essayez une autre portée", "Нет подходящих карточек — смените диапазон", "条件に合うカードがありません。範囲を変更してください", "조건에 맞는 카드가 없습니다. 다른 범위를 시도해 보세요", "Ninguna tarjeta coincide — prueba otro alcance", "لا توجد بطاقات مطابقة — جرّب نطاقًا آخر")
+    _add(T, "fp_err_no_ahead", "未来 {d} 天暂无已学到期词条，试试扩大天数或按组选练", "未來 {d} 天暫無已學到期詞條，試試擴大天數或按組選練", "No studied cards due in {d} days — try a wider window or Groups", "Keine Karten in {d} Tagen fällig – Zeitraum erweitern", "Aucune carte sous {d} jours — élargissez la période", "Нет карточек на {d} дн. — увеличьте период", "今後 {d} 日間に予定カードなし。日数を広げてください", "향후 {d}일간 복습 카드 없음 — 기간을 늘려보세요", "Sin tarjetas en {d} días — amplía el rango o usa Grupos", "لا بطاقات خلال {d} يومًا — وسّع النطاق أو اختر مجموعة")
 
     # ---- Quick Add Dialog ----
-    _add(T, "qa_intro", "选择语种并输入单词后点「🔍 自动查词」，自动补全释义与原声发音（支持英/西/法/德/俄）：", "選擇語種並輸入單詞後點「🔍 自動查詞」，自動補全釋義與原聲發音（支援英/西/法/德/俄）：", "Pick a language, type a word, and click Auto Lookup to fetch definitions & audio (EN/ES/FR/DE/RU):", "Sprache wählen, Wort eingeben & Nachschlagen für Definition und Audio (EN/ES/FR/DE/RU):", "Choisissez la langue, saisissez un mot puis cliquez sur Rechercher (EN/ES/FR/DE/RU) :", "Выберите язык, введите слово и нажмите «Автопоиск» для значения и озвучки:", "言語を選び単語を入力後「🔍 自動検索」で意味と音声を自動補完（英/西/仏/独/露対応）：", "언어를 선택하고 단어를 입력한 뒤 '자동 검색'을 누르면 뜻과 발음을 채워줍니다:", "Elige idioma, escribe la palabra y pulsa Buscar para completar significado y audio:", "اختر اللغة واكتب الكلمة ثم اضغط بحث تلقائي لجلب المعنى والنطق:")
+    _add(T, "qa_intro", "选择语种并输入单词后点「🔍 自动查词」，自动补全释义与原声发音（支持全球 9 大语种）：", "選擇語種並輸入單詞後點「🔍 自動查詞」，自動補全釋義與原聲發音（支援全球 9 大語種）：", "Pick a language, type a word, and click Auto Lookup to fetch definitions & audio (9 global languages):", "Sprache wählen, Wort eingeben & Nachschlagen für Definition und Audio (9 Sprachen):", "Choisissez la langue, saisissez un mot puis cliquez sur Rechercher (9 langues) :", "Выберите язык, введите слово и нажмите «Автопоиск» для значения и озвучки (9 языков):", "言語を選び単語を入力後「🔍 自動検索」で意味と音声を自動補完（9言語対応）：", "언어를 선택하고 단어를 입력한 뒤 '자동 검색'을 누르면 뜻과 발음을 채워줍니다 (9개 언어):", "Elige idioma, escribe la palabra y pulsa Buscar para completar significado y audio (9 idiomas):", "اختر اللغة واكتب الكلمة ثم اضغط بحث تلقائي لجلب المعنى والنطق (9 لغات):")
     _add(T, "qa_lbl_lang", "学习语种", "學習語種", "Language", "Sprache", "Langue", "Язык", "学習言語", "학습 언어", "Idioma", "اللغة")
     _add(T, "qa_lbl_word", "外语单词 *", "外語單詞 *", "Word *", "Wort *", "Mot *", "Слово *", "単語 *", "단어 *", "Palabra *", "الكلمة *")
     _add(T, "qa_lbl_mean", "释义 *", "釋義 *", "Meaning *", "Bedeutung *", "Sens *", "Значение *", "意味 *", "뜻 *", "Significado *", "المعنى *")
@@ -872,7 +956,7 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
     _add(T, "qa_ph_ex_tr", "可选，例句翻译", "可選，例句翻譯", "Optional example translation", "Optionale Übersetzung", "Traduction de l'exemple (opt.)", "Перевод примера (необяз.)", "任意・例文訳", "선택, 예문 번역", "Traducción del ejemplo (opc.)", "ترجمة المثال (اختياري)")
     _add(T, "qa_err_req", "请填写外语单词和释义。", "請填寫外語單詞和釋義。", "Please enter both the word and its meaning.", "Bitte Wort und Bedeutung eingeben.", "Veuillez saisir le mot et son sens.", "Введите слово и его значение.", "単語と意味を入力してください。", "단어와 뜻을 모두 입력하세요.", "Introduce la palabra y su significado.", "يرجى إدخال الكلمة والمعنى.")
     _add(T, "qa_err_model", "未找到可用的外语词卡模板（需包含 Word 或 Front 字段）。", "未找到可用的外語詞卡範本（需包含 Word 或 Front 欄位）。", "No compatible note type found (requires Word or Front field).", "Kein kompatibler Notiztyp gefunden (Word oder Front benötigt).", "Aucun type de note compatible trouvé (champ Word ou Front requis).", "Подходящий тип записи не найден (нужно поле Word или Front).", "対応するノートタイプが見つかりません（Word または Front が必要）。", "사용 가능한 노트 유형이 없습니다 (Word 또는 Front 필드 필요).", "No se halló tipo de nota compatible (requiere Word o Front).", "لم يُعثر على نوع ملاحظة متوافق.")
-    _add(T, "qa_err_no_col", "当前未打开牌组集合。", "目前未開啟牌組集合。", "No collection is currently open.", "Keine Sammlung geöffnet.", "Aucune collection ouverte.", "Коллекция не открыта.", "コレクションが開かれていません。", "열린 컬렉션이 없습니다.", "No hay colección abierta.", "لا توجد مجموعة مفتوحة.")
+    _add(T, "qa_err_no_col", "当前未打开词库集合。", "目前未開啟詞庫集合。", "No collection is currently open.", "Keine Sammlung geöffnet.", "Aucune collection ouverte.", "Коллекция не открыта.", "コレクションが開かれていません。", "열린 컬렉션이 없습니다.", "No hay colección abierta.", "لا توجد مجموعة مفتوحة.")
     _add(T, "qa_err_empty_lookup", "请先输入要查询的单词。", "請先輸入要查詢的單詞。", "Please type a word to look up first.", "Bitte zuerst ein Wort eingeben.", "Saisissez d'abord un mot à rechercher.", "Сначала введите слово для поиска.", "先に検索する単語を入力してください。", "먼저 검색할 단어를 입력하세요.", "Escribe primero una palabra para buscar.", "أدخل كلمة للبحث أولاً.")
     _add(T, "qa_looking_up", "查询中…", "查詢中…", "Searching…", "Suche…", "Recherche…", "Поиск…", "検索中…", "검색 중…", "Buscando…", "جارٍ البحث…")
     _add(T, "qa_looking_msg", "正在联网查询释义…", "正在聯網查詢釋義…", "Looking up online dictionary…", "Schlage im Online-Wörterbuch nach…", "Recherche dans le dictionnaire en ligne…", "Поиск в онлайн-словаре…", "オンライン辞書を検索中…", "온라인 사전 검색 중…", "Consultando diccionario en línea…", "جارٍ البحث في القاموس…")
@@ -932,7 +1016,7 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
     _add(T, "st_ek_word", "仅单词", "僅單詞", "Words Only", "Nur Wörter", "Mots uniquement", "Только слова", "単語のみ", "단어만", "Solo palabras", "كلمات فقط")
     _add(T, "st_ek_phrase", "仅词组", "僅片語", "Phrases Only", "Nur Wendungen", "Expressions", "Только фразы", "熟語のみ", "숙어만", "Solo frases", "عبارات فقط")
     _add(T, "st_ek_sentence", "仅短句", "僅短句", "Sentences Only", "Nur Sätze", "Phrases complètes", "Только предложения", "短文のみ", "문장만", "Solo oraciones", "جمل فقط")
-    _add(T, "st_empty_entry_kind", "当前范围内没有符合所选类型（单词/词组/短句）的卡片", "目前範圍內沒有符合所選類型（單詞/片語/短句）的卡片", "No cards match the selected content type in this scope", "Keine Karten für den gewählten Inhaltstyp gefunden", "Aucune carte ne correspond au type sélectionné", "Нет карточек выбранного типа в этом диапазоне", "選択した種類（単語/熟語/短文）に該当するカードがありません", "선택한 유형(단어/숙어/문장)에 해당하는 카드가 없습니다", "No hay tarjetas del tipo seleccionado en este rango", "لا توجد بطاقات تطابق النوع المحدد في هذا النطاق")
+    _add(T, "st_empty_entry_kind", "当前范围内没有符合所选类型（单词/词组/短句）的词条", "目前範圍內沒有符合所選類型（單詞/片語/短句）的詞條", "No cards match the selected content type in this scope", "Keine Karten für den gewählten Inhaltstyp gefunden", "Aucune carte ne correspond au type sélectionné", "Нет карточек выбранного типа в этом диапазоне", "選択した種類（単語/熟語/短文）に該当するカードがありません", "선택한 유형(단어/숙어/문장)에 해당하는 카드가 없습니다", "No hay tarjetas del tipo seleccionado en este rango", "لا توجد بطاقات تطابق النوع المحدد في هذا النطاق")
     _add(T, "st_lbl_style", "题型", "題型", "Format", "Format", "Format", "Формат", "出題形式", "유형", "Formato", "النوع")
     _add(T, "st_lbl_deck", "词库", "詞庫", "Deck", "Stapel", "Paquet", "Колода", "デッキ", "단어장", "Mazo", "المجموعة")
     _add(T, "st_opt_studied", "已学词抽测（当前 {n} 词）", "已學詞抽測（目前 {n} 詞）", "Studied Words ({n} available)", "Gelernte Wörter ({n} verfügbar)", "Mots étudiés ({n} dispo)", "Изученные слова ({n} шт.)", "学習済みテスト（現在 {n} 語）", "학습 단어 추출 (현재 {n}어)", "Palabras estudiadas ({n} disp.)", "الكلمات المدروسة ({n})")
@@ -1053,7 +1137,7 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
     _add(T, "wa_js_typo", "🔁 拼写有误，请对照正确词形重拼一次", "🔁 拼寫有誤，請對照正確詞形重拼一次", "🔁 Typo — retype once to lock it in", "🔁 Tippfehler – einmal richtig nachschreiben", "🔁 Erreur — retapez une fois pour mémoriser", "🔁 Ошибка — введите слово ещё раз правильно", "🔁 ミスあり・正しい綴りをもう一度入力", "🔁 오타 — 올바른 철자를 한 번 더 입력하세요", "🔁 Error — vuelve a escribirla para fijarla", "🔁 خطأ إملائي — أعد الكتابة للتثبيت")
     _add(T, "wa_js_syl", "音节：", "音節：", "Syllables: ", "Silben: ", "Syllabes : ", "Слоги: ", "音節：", "음절: ", "Sílabas: ", "المقاطع: ")
     _add(T, "wa_js_ime_warn", "⌨️ 检测到中文输入法，按 Shift 切回英文拼写更流畅", "⌨️ 偵測到中文輸入法，按 Shift 切回英文拼寫更流暢", "⌨️ IME composition active — press Shift to switch to direct typing", "⌨️ IME aktiv – Shift drücken für direkte Eingabe", "⌨️ Saisie IME active — appuyez sur Maj pour taper directement", "⌨️ Активен ввод IME — переключите раскладку для набора", "⌨️ IME入力が有効です。半角英数に切り替えると入力しやすくなります", "⌨️ IME 조합 입력 중 — 영문 입력으로 전환하세요", "⌨️ IME activo — cambia a entrada directa para escribir mejor", "⌨️ محرر IME نشط — بدّل إلى لوحة المفاتيح المباشرة")
-    _add(T, "wa_js_corr_retry", "🔁 纠错巩固：刚才有拼错或提示，趁热完整重拼一遍！（空框按 Enter 可直接翻面）", "🔁 糾錯鞏固：剛才有拼錯或提示，趁熱完整重拼一遍！（空框按 Enter 可直接翻面）", "🔁 Retype once cleanly to lock it in! (Press Enter on empty input to flip)", "🔁 Einmal sauber wiederholen zum Festigen! (Leeres Feld + Enter zeigt Antwort)", "🔁 Retapez le mot sans erreur pour le mémoriser ! (Entrée à vide pour retourner)", "🔁 Введите слово ещё раз без ошибок для закрепления! (Enter на пустом — ответ)", "🔁 復習のためもう一度ミスなしで入力しましょう（空欄 Enter で裏面へ）", "🔁 기억 정착을 위해 한 번 더 정확히 입력하세요! (빈칸 Enter로 뒤집기)", "🔁 ¡Escríbela otra vez sin fallos para fijarla! (Enter vacío para voltear)", "🔁 أعد كتابة الكلمة كاملة دون أخطاء للتثبيت! (اضغط Enter فارغًا للقلب)")
+    _add(T, "wa_js_corr_retry", "🔁 纠错巩固：刚才有拼写错误或查看了提示，趁热完整重拼一遍！", "🔁 糾錯鞏固：剛才拼錯或看了提示，趁熱完整重拼一次！", "🔁 Error review: You had a typo or viewed a hint—retype the full word while it's fresh!", "🔁 Fehlerkorrektur: Tippfehler oder Hinweis gesehen – jetzt das ganze Wort noch einmal tippen!", "🔁 Correction : faute de frappe ou indice consulté – retapez le mot complet tant que c'est frais !", "🔁 Работа над ошибками: была опечатка или вы смотрели подсказку — наберите слово целиком, пока свежо в памяти!", "🔁 ミス訂正：入力ミスやヒントの確認がありました。今のうちに単語を最後まで打ち直しましょう！", "🔁 오류 복습: 방금 오타가 있었거나 힌트를 봤어요. 지금 바로 단어 전체를 다시 입력하세요!", "🔁 Repaso de errores: hubo una errata o viste una pista; ¡vuelve a escribir la palabra completa ahora que está fresca!", "🔁 مراجعة الأخطاء: كان هناك خطأ إملائي أو اطّلعت على تلميح — أعد كتابة الكلمة كاملة الآن بينما هي طازجة في ذهنك!")
     _add(T, "wa_js_corr_done", "🔁 纠错巩固完成！", "🔁 糾錯鞏固完成！", "🔁 Correction complete!", "🔁 Korrektur abgeschlossen!", "🔁 Correction terminée !", "🔁 Закрепление выполнено!", "🔁 修正練習完了！", "🔁 교정 복습 완료!", "🔁 ¡Corrección completada!", "🔁 اكتمل التصحيح!")
     _add(T, "wa_js_blind_pass", "✅ 盲拼一次全对！", "✅ 盲拼一次全對！", "✅ Blind dictation perfect!", "✅ Blinddiktat sofort richtig!", "✅ Dictée réussie du 1er coup !", "✅ Слепой диктант верен с 1-й попытки!", "✅ ブラインド入力一発正解！", "✅ 블라인드 받아쓰기 한 번에 정답!", "✅ ¡Dictado perfecto al 1.er intento!", "✅ إملاء سمعي صحيح من أول محاولة!")
     _add(T, "wa_js_blind_corr", "🔁 盲拼纠错完成！", "🔁 盲拼糾錯完成！", "🔁 Blind correction complete!", "🔁 Blinddiktat korrigiert!", "🔁 Correction de dictée terminée !", "🔁 Ошибка диктанта исправлена!", "🔁 ブラインド修正完了！", "🔁 블라인드 교정 완료!", "🔁 ¡Corrección de dictado lista!", "🔁 اكتمل تصحيح الإملاء!")
@@ -1090,9 +1174,486 @@ def _build_extended_translations(T: dict[str, dict[str, str]]) -> None:
     _add(T, "upd_err_missing", "未找到所选更新包文件", "未找到所選更新包檔案", "Selected update file not found", "Ausgewählte Datei nicht gefunden", "Fichier sélectionné introuvable", "Выбранный файл не найден", "選択した更新ファイルが見つかりません", "선택한 업데이트 파일을 찾을 수 없습니다", "Archivo de actualización no encontrado", "ملف التحديث المحدد غير موجود")
     _add(T, "upd_err_read", "读取更新包失败：{err}", "讀取更新包失敗：{err}", "Failed to read package: {err}", "Paket konnte nicht gelesen werden: {err}", "Impossible de lire le paquet : {err}", "Не удалось прочитать пакет: {err}", "パッケージ読込失敗：{err}", "패키지 읽기 실패: {err}", "Error al leer el paquete: {err}", "فشل قراءة الحزمة: {err}")
     _add(T, "tts_offline_msg", "当前离线，请点击旁边的系统离线朗读按钮播放", "目前離線，請點擊旁邊的系統離線朗讀按鈕播放", "Currently offline — use the local pronunciation button instead", "Derzeit offline – bitte lokale Aussprache verwenden", "Hors ligne — utilisez la prononciation locale", "Нет сети — используйте локальную озвучку", "オフラインのためローカル発音をご利用ください", "오프라인 상태입니다. 로컬 발음 버튼을 이용해 주세요", "Sin conexión — usa la pronunciación local", "غير متصل — استخدم النطق المحلي")
+    _add(T, "enr_scanning", "正在快速扫描词库…", "正在快速掃描詞庫…", "Scanning decks…", "Stapel werden gescannt…", "Analyse des paquets…", "Сканирование колод…", "デッキをスキャン中…", "덱 스캔 중…", "Escaneando mazos…", "جارٍ فحص المجموعات…")
+
+    # ---- Global Multilingual Study Languages (East Asian & Arabic) & L1 Localization ----
+    _add(T, "study_lang_zh", "中文", "中文", "Chinese", "Chinesisch", "Chinois", "Китайский", "中国語", "중국어", "Chino", "الصينية")
+    _add(T, "study_lang_zh_short", "中文", "中文", "ZH", "ZH", "ZH", "ZH", "中国語", "중국어", "ZH", "صينية")
+    _add(T, "study_lang_ja", "日语", "日語", "Japanese", "Japanisch", "Japonais", "Японский", "日本語", "일본어", "Japonés", "اليابانية")
+    _add(T, "study_lang_ja_short", "日语", "日語", "JA", "JA", "JA", "JA", "日本語", "일본어", "JA", "يابانية")
+    _add(T, "study_lang_ko", "韩语", "韓語", "Korean", "Koreanisch", "Coréen", "Корейский", "韓国語", "한국어", "Coreano", "الكورية")
+    _add(T, "study_lang_ko_short", "韩语", "韓語", "KO", "KO", "KO", "KO", "韓国語", "한국어", "KO", "كورية")
+    _add(T, "study_lang_ar", "阿拉伯语", "阿拉伯語", "Arabic", "Arabisch", "Arabe", "Арабский", "アラビア語", "아랍어", "Árabe", "العربية")
+    _add(T, "study_lang_ar_short", "阿语", "阿語", "AR", "AR", "AR", "AR", "アラビア語", "아랍어", "AR", "عربية")
+    _add(T, "set_study_lang_lbl", "学习语言:", "學習語言:", "Study Language:", "Lernsprache:", "Langue d'étude :", "Язык обучения:", "学習言語:", "학습 언어:", "Idioma de estudio:", "لغة التعلّم:")
+    _add(T, "set_study_lang_tip", "学习语言应为你所熟练使用的语言，用以增强词库本地化和使用体验", "學習語言應為你熟練使用的語言，用以強化詞庫在地化與使用體驗", "Set your study language to one you're fluent in to improve vocabulary localization and your experience.", "Wähle als Lernsprache eine Sprache, die du fließend beherrschst, um Lokalisierung und Nutzungserlebnis des Wortschatzes zu verbessern.", "Choisissez comme langue d'étude une langue que vous maîtrisez pour améliorer la localisation du vocabulaire et votre expérience.", "Выберите языком обучения тот, которым вы свободно владеете, чтобы улучшить локализацию словаря и удобство работы.", "学習言語は、語彙のローカライズと使い勝手を高めるため、習熟している言語を設定してください。", "학습 언어는 어휘 현지화와 사용 경험을 높이기 위해 능숙하게 사용하는 언어로 설정하세요.", "Elige como idioma de estudio uno que domines para mejorar la localización del vocabulario y tu experiencia.", "اختر لغة دراسة تتقنها لتحسين توطين المفردات وتجربة الاستخدام.")
+    _add(T, "enr_opt_localize", "将卡片释义与例句本地化为当前学习语言（{lname}）", "將卡片釋義與例句本地化為目前的學習語言（{lname}）", "Localize card definitions and example sentences into the current learning language ({lname})", "Kartendefinitionen und Beispielsätze in die aktuelle Lernsprache ({lname}) lokalisieren", "Localiser les définitions et exemples des cartes dans la langue d'apprentissage actuelle ({lname})", "Локализовать определения и примеры на карточках на текущий изучаемый язык ({lname})", "カードの語義と例文を現在の学習言語（{lname}）にローカライズ", "카드 뜻풀이와 예문을 현재 학습 언어({lname})로 현지화", "Localizar las definiciones y frases de ejemplo de las tarjetas al idioma de aprendizaje actual ({lname})", "توطين تعريفات البطاقات والأمثلة إلى لغة التعلم الحالية ({lname})")
+    _add(T, "enr_scan_summary_loc", "共扫描 {total} 条词卡：需处理 {need} 条（缺发音 {aud} · 缺释义 {mean} · 缺例句 {ex} · 待本地化 {loc}）", "共掃描 {total} 條詞卡：需處理 {need} 條（缺發音 {aud} · 缺釋義 {mean} · 缺例句 {ex} · 待本地化 {loc}）", "Scanned {total} notes: {need} to update (missing audio {aud} · meaning {mean} · example {ex} · localize {loc})", "{total} Karten geprüft: {need} zu aktualisieren (Audio {aud} · Bedeutung {mean} · Beispiel {ex} · Übersetzen {loc})", "{total} cartes analysées : {need} à traiter (audio {aud} · sens {mean} · exemple {ex} · traduire {loc})", "Проверено {total}: к обработке {need} (аудио {aud} · перевод {mean} · пример {ex} · локализ. {loc})", "{total} 件スキャン：対象 {need} 件（音声 {aud} · 意味 {mean} · 例文 {ex} · 翻訳 {loc}）", "{total}개 스캔: {need}개 처리 필요 (음성 {aud} · 뜻 {mean} · 예문 {ex} · 번역 {loc})", "{total} tarjetas: {need} pendientes (audio {aud} · significado {mean} · ejemplo {ex} · traducir {loc})", "تم فحص {total} بطاقة: {need} للتحديث (صوت {aud} · معنى {mean} · مثال {ex} · ترجمة {loc})")
+    _add(T, "enr_loc_prompt_title", "词库语言本地化提示", "詞庫語言本地化提示", "Localize Deck Meanings?", "Stapel-Bedeutungen übersetzen?", "Traduire les définitions ?", "Перевести колоды?", "デッキの意味を翻訳しますか？", "단어장 뜻을 번역할까요?", "¿Traducir significados de mazos?", "ترجمة معاني المجموعات؟")
+    _add(T, "enr_loc_prompt_body", "检测到当前词库中约有 {n} 张词卡释义并非你的学习语言「{lname}」。\n是否立即打开“补全缺失音频与释义”联网翻译并存入本地缓存？", "偵測到目前詞庫中約有 {n} 張詞卡釋義並非你的學習語言「{lname}」。\n是否立即開啟「補全缺失音頻與釋義」聯網翻譯並存入本機快取？", "About {n} cards in your decks do not yet have meanings in {lname}.\nOpen Enrich & Localize now to translate them into your local cache?", "Etwa {n} Karten enthalten noch keine Bedeutungen auf {lname}.\nJetzt das Ergänzungs- und Übersetzungstool öffnen, um sie lokal zwischenzuspeichern?", "Environ {n} cartes n'ont pas encore de définitions en {lname}.\nOuvrir l'outil d'enrichissement pour les traduire dans votre cache local ?", "Около {n} карточек ещё не переведены на язык обучения ({lname}).\nОткрыть инструмент локального перевода, чтобы сохранить их в кеш?", "現在の学習言語「{lname}」の訳がまだないカードが約 {n} 枚見つかりました。\n今すぐ補完・翻訳ツールを開いてローカルキャッシュへ翻訳しますか？", "현재 학습 언어({lname}) 뜻이 아직 없는 카드가 약 {n}장 감지되었습니다.\n지금 보완/번역 도구를 열어 로컬 캐시에 번역할까요?", "Unas {n} tarjetas aún no tienen significados en {lname}.\n¿Abrir ahora la herramienta de traducción para guardarlos en la caché local?", "يوجد نحو {n} بطاقة لا تحتوي بعد على معانٍ بلغة التعلّم ({lname}).\nهل تريد فتح أداة الإكمال والترجمة الآن لحفظها في الذاكرة المحلية؟")
+    _add(T, "enr_loc_prompt_go", "立即翻译词库…", "立即翻譯詞庫…", "Translate Decks Now…", "Jetzt übersetzen…", "Traduire maintenant…", "Перевести сейчас…", "今すぐ翻訳する…", "지금 번역하기…", "Traducir ahora…", "ترجمة الآن…")
+    _add(T, "enr_loc_prompt_later", "稍后再说", "稍後再說", "Later", "Später", "Plus tard", "Позже", "あとで", "나중에", "Más tarde", "لاحقًا")
+    _add(T, "i18n_sync_done", "已联网补全 {n} 条界面翻译并写入本地缓存", "已聯網補全 {n} 條介面翻譯並寫入本機快取", "Synced {n} missing UI translations to local cache", "{n} fehlende UI-Übersetzungen lokal gespeichert", "{n} traductions d'interface synchronisées en cache local", "Загружено недостающих переводов интерфейса: {n}", "不足していた UI 翻訳 {n} 件を同期・保存しました", "누락된 UI 번역 {n}건을 동기화하여 저장했습니다", "Se sincronizaron {n} traducciones de interfaz", "تمت مزامنة {n} ترجمة واجهة مفقودة محليًا")
+    _add(T, "wa_loc_badge", "本地化释义", "本地化釋義", "Localized Gloss", "Lokale Übersetzung", "Traduction locale", "Локальный перевод", "ローカル翻訳", "로컬 번역", "Traducción local", "ترجمة محلية")
+
+    # ---- Onboarding Reopen + Personalized Study Plan Builder ----
+    _add(T, "onb_p1_reopen_ready", "✓ 您之前已同意本须知内容，可直接点击「同意并继续」查看后续配置", "✓ 您先前已同意本須知內容，可直接點擊「同意並繼續」查看後續設定", "✓ You've already agreed to this notice. Click \"Agree and Continue\" to view the remaining setup.", "✓ Sie haben diesem Hinweis bereits zugestimmt. Klicken Sie auf „Zustimmen und weiter“, um die weitere Einrichtung anzuzeigen.", "✓ Vous avez déjà accepté cet avis. Cliquez sur « Accepter et continuer » pour voir la suite de la configuration.", "✓ Вы уже приняли это уведомление. Нажмите «Принять и продолжить», чтобы перейти к дальнейшей настройке.", "✓ この注意事項にはすでに同意済みです。「同意して続行」をクリックすると、以降の設定を確認できます。", "✓ 이미 이 안내 사항에 동의하셨습니다. 「동의하고 계속」을 클릭하면 다음 설정을 확인할 수 있습니다.", "✓ Ya aceptó este aviso. Haga clic en «Aceptar y continuar» para ver el resto de la configuración.", "✓ لقد وافقت على هذا الإشعار مسبقًا. انقر على «موافقة ومتابعة» لعرض بقية الإعدادات.")
+    _add(T, "onb_plan_sec", "学习目标与计划", "學習目標與計畫", "Learning Goals & Plan", "Lernziele & Plan", "Objectifs et plan d'apprentissage", "Цели и план обучения", "学習目標と計画", "학습 목표 및 계획", "Objetivos y plan de estudio", "أهداف التعلم والخطة")
+    _add(T, "onb_plan_tlang_lbl", "目标语言：", "目標語言：", "Target Language:", "Zielsprache:", "Langue cible :", "Изучаемый язык:", "目標言語：", "목표 언어:", "Idioma objetivo:", "اللغة المستهدفة:")
+    _add(T, "onb_plan_scene_lbl", "学习目的：", "學習目的：", "Main Goal:", "Hauptziel:", "Objectif principal :", "Главная цель:", "学習目的：", "학습 목적:", "Objetivo principal:", "الهدف الرئيسي:")
+    _add(T, "onb_plan_sub_lbl", "细分方向：", "細分方向：", "Focus Area:", "Schwerpunkt:", "Spécialité :", "Направление:", "詳細分野：", "세부 분야:", "Enfoque:", "المجال الفرعي:")
+    _add(T, "onb_plan_mins_lbl", "每日空闲：", "每日空閒：", "Daily Time:", "Zeit pro Tag:", "Temps / jour :", "Время в день:", "1日の時間：", "일일 학습 시간:", "Tiempo diario:", "الوقت اليومي:")
+    _add(T, "onb_plan_level_lbl", "期望成果：", "期望成果：", "Target Level:", "Zielniveau:", "Niveau visé :", "Целевой уровень:", "目標レベル：", "목표 수준:", "Nivel meta:", "المستوى المستهدف:")
+    _add(T, "onb_plan_date_lbl", "预期达成日：", "預期達成日：", "Target Date:", "Zieldatum:", "Date cible :", "Целевая дата:", "達成予定日：", "목표 달성일:", "Fecha objetivo:", "التاريخ المستهدف:")
+    _add(T, "onb_plan_auto_date", "推荐日期", "推薦日期", "Auto Date", "Vorschlagen", "Suggérer", "Автодата", "推奨日を計算", "추천일 계산", "Sugerir fecha", "تاريخ مقترح")
+    _add(T, "onb_plan_advice_title", "智能节奏建议与可行性评估", "智慧節奏建議與可行性評估", "Personalized Plan & Feasibility", "Lernempfehlung & Machbarkeit", "Conseil personnalisé et faisabilité", "Персональный совет и оценка", "おすすめペースと達成度評価", "맞춤 추천 및 달성 가능성 평가", "Consejo y viabilidad del plan", "توصية الخطة وتقييم الجدوى")
+    _add(T, "onb_plan_prefs_sec", "外观与默认模式", "外觀與預設模式", "Appearance & Default Mode", "Design & Standardmodus", "Apparence et mode par défaut", "Тема и режим по умолчанию", "外観と基本モード", "외관 및 기본 학습 모드", "Apariencia y modo predeterminado", "المظهر والوضع الافتراضي")
+
+    _add(T, "plan_sc_exam", "考试升学 / 考证", "考試升學 / 考證", "Exams & Certifications", "Prüfungen & Zertifikate", "Examens & Certifications", "Экзамены и сертификаты", "試験・資格対策", "시험·자격증 대비", "Exámenes y certificaciones", "الاختبارات والشهادات")
+    _add(T, "plan_sc_work", "职场办公 / 学术", "職場辦公 / 學術", "Career, Business & Tech", "Beruf, Business & Technik", "Travail, affaires & tech", "Работа, бизнес и наука", "ビジネス・専門・学術", "직장·비즈니스·학술", "Trabajo, negocios y academia", "العمل والأعمال والأكاديمية")
+    _add(T, "plan_sc_travel", "旅游出行 / 留学生活", "旅遊出行 / 留學生活", "Travel & Living Abroad", "Reisen & Leben im Ausland", "Voyage & Vie à l'étranger", "Путешествия и переезд", "旅行・海外生活", "여행·해외 생활", "Viajes y vida en el extranjero", "السفر والعيش بالخارج")
+    _add(T, "plan_sc_social", "交友交流 / 口语表达", "交友交流 / 口語表達", "Socializing & Speaking", "Freunde & Konversation", "Rencontres & Conversation", "Общение и разговорная речь", "交流・会話力アップ", "교류·회화 표현", "Socializar y conversación", "التعارف والمحادثة")
+    _add(T, "plan_sc_hobby", "兴趣爱好 / 影视阅读", "興趣愛好 / 影視閱讀", "Hobbies, Media & Culture", "Hobbys, Medien & Kultur", "Loisirs, médias & culture", "Хобби, фильмы и чтение", "趣味・映画・読書", "취미·영상·독서", "Aficiones, medios y lectura", "الهوايات والأفلام والقراءة")
+
+    # Cascading sub-focus options
+    _add(T, "plan_sub_exam_cet", "四六级 / 考研 / 校内考试", "四六級 / 考研 / 校內考試", "University & Entrance Exams", "Hochschul- & Aufnahmeprüfungen", "Examens universitaires", "Вузовские и вступительные", "大学入試・定期試験", "대학·편입·수능 시험", "Exámenes universitarios", "الاختبارات الجامعية")
+    _add(T, "plan_sub_exam_ielts", "雅思 / 托福 / GRE / SAT", "雅思 / 托福 / GRE / SAT", "IELTS / TOEFL / GRE / SAT", "IELTS / TOEFL / GRE / SAT", "IELTS / TOEFL / GRE / SAT", "IELTS / TOEFL / GRE / SAT", "IELTS / TOEFL / GRE / SAT", "IELTS / TOEFL / GRE / SAT", "IELTS / TOEFL / GRE / SAT", "IELTS / TOEFL / GRE / SAT")
+    _add(T, "plan_sub_exam_en_biz", "托业 / BEC / 剑桥英语", "多益 / BEC / 劍橋英語", "TOEIC / BEC / Cambridge", "TOEIC / BEC / Cambridge", "TOEIC / BEC / Cambridge", "TOEIC / BEC / Cambridge", "TOEIC / BEC / ケンブリッジ英検", "TOEIC / BEC / 캠브리지 영어", "TOEIC / BEC / Cambridge", "TOEIC / BEC / Cambridge")
+    _add(T, "plan_sub_exam_ja_base", "JLPT N5–N3（基础与进阶）", "JLPT N5–N3（基礎與進階）", "JLPT N5–N3 (Foundation)", "JLPT N5–N3 (Grundlagen)", "JLPT N5–N3 (Bases)", "JLPT N5–N3 (Базовый)", "JLPT N5〜N3（基礎・中級）", "JLPT N5~N3 (기초·중급)", "JLPT N5–N3 (Base)", "JLPT N5–N3 (الأساسي)")
+    _add(T, "plan_sub_exam_ja_adv", "JLPT N2–N1（高阶与留学）", "JLPT N2–N1（高階與留學）", "JLPT N2–N1 (Advanced)", "JLPT N2–N1 (Fortgeschritten)", "JLPT N2–N1 (Avancé)", "JLPT N2–N1 (Продвинутый)", "JLPT N2〜N1（上級・留学）", "JLPT N2~N1 (고급·유학)", "JLPT N2–N1 (Avanzado)", "JLPT N2–N1 (المتقدم)")
+    _add(T, "plan_sub_exam_ja_eju", "EJU 留考 / 考研日语 / J.TEST", "EJU 留考 / 考研日語 / J.TEST", "EJU / J.TEST / Academic", "EJU / J.TEST / Studium", "EJU / J.TEST / Universitaire", "EJU / J.TEST / Академический", "EJU / J.TEST / 大学入試", "EJU / J.TEST / 대학 입시", "EJU / J.TEST / Académico", "EJU / J.TEST / أكاديمي")
+    _add(T, "plan_sub_exam_ko_1", "TOPIK I（1–2 级基础）", "TOPIK I（1–2 級基礎）", "TOPIK I (Levels 1–2)", "TOPIK I (Stufen 1–2)", "TOPIK I (Niveaux 1–2)", "TOPIK I (Уровни 1–2)", "TOPIK I（1〜2 級）", "TOPIK I (1~2급 초급)", "TOPIK I (Niveles 1–2)", "TOPIK I (المستوى 1–2)")
+    _add(T, "plan_sub_exam_ko_2", "TOPIK II（3–6 级进阶）", "TOPIK II（3–6 級進階）", "TOPIK II (Levels 3–6)", "TOPIK II (Stufen 3–6)", "TOPIK II (Niveaux 3–6)", "TOPIK II (Уровни 3–6)", "TOPIK II（3〜6 級）", "TOPIK II (3~6급 중·고급)", "TOPIK II (Niveles 3–6)", "TOPIK II (المستوى 3–6)")
+    _add(T, "plan_sub_exam_ko_uni", "韩国留学 / 校内韩语考试", "韓國留學 / 校內韓語考試", "University / Study-in-Korea", "Studium / Uni-Prüfung", "Études / Examens univ.", "Учёба в Корее / Вуз", "韓国留学・大学試験", "한국 유학·교내 시험", "Universidad / Estudios", "الدراسة والاختبارات الجامعية")
+    _add(T, "plan_sub_exam_de_goethe", "歌德证书 A1–C2", "歌德證書 A1–C2", "Goethe-Zertifikat A1–C2", "Goethe-Zertifikat A1–C2", "Goethe-Zertifikat A1–C2", "Goethe-Zertifikat A1–C2", "ゲーテ検定 A1〜C2", "괴테 인증 A1~C2", "Goethe-Zertifikat A1–C2", "Goethe-Zertifikat A1–C2")
+    _add(T, "plan_sub_exam_de_daf", "TestDaF 德福 / DSH / APS", "TestDaF 德福 / DSH / APS", "TestDaF / DSH / telc", "TestDaF / DSH / telc", "TestDaF / DSH / telc", "TestDaF / DSH / telc", "TestDaF / DSH / telc", "TestDaF / DSH / telc", "TestDaF / DSH / telc", "TestDaF / DSH / telc")
+    _add(T, "plan_sub_exam_de_uni", "德语专业四八级 / 校内考试", "德語專業四八級 / 校內考試", "University German Exams", "Hochschulprüfungen", "Examens universitaires", "Вузовские экзамены", "大学・専門ドイツ語試験", "대학·전공 독일어 시험", "Exámenes universitarios", "الاختبارات الجامعية")
+    _add(T, "plan_sub_exam_fr_delf", "DELF / DALF（A1–C2）", "DELF / DALF（A1–C2）", "DELF / DALF (A1–C2)", "DELF / DALF (A1–C2)", "DELF / DALF (A1–C2)", "DELF / DALF (A1–C2)", "DELF / DALF（A1〜C2）", "DELF / DALF (A1~C2)", "DELF / DALF (A1–C2)", "DELF / DALF (A1–C2)")
+    _add(T, "plan_sub_exam_fr_tcf", "TCF / TEF（留学与移民）", "TCF / TEF（留學與移民）", "TCF / TEF", "TCF / TEF", "TCF / TEF", "TCF / TEF", "TCF / TEF（留学・移住）", "TCF / TEF (유학·이민)", "TCF / TEF", "TCF / TEF")
+    _add(T, "plan_sub_exam_fr_uni", "法语专业四八级 / 校内考试", "法語專業四八級 / 校內考試", "University French Exams", "Hochschulprüfungen", "Examens universitaires", "Вузовские экзамены", "大学・専門フランス語試験", "대학·전공 프랑스어 시험", "Exámenes universitarios", "الاختبارات الجامعية")
+    _add(T, "plan_sub_exam_es_dele", "DELE / SIELE（A1–C2）", "DELE / SIELE（A1–C2）", "DELE / SIELE (A1–C2)", "DELE / SIELE (A1–C2)", "DELE / SIELE (A1–C2)", "DELE / SIELE (A1–C2)", "DELE / SIELE（A1〜C2）", "DELE / SIELE (A1~C2)", "DELE / SIELE (A1–C2)", "DELE / SIELE (A1–C2)")
+    _add(T, "plan_sub_exam_es_uni", "西语专业四八级 / 校内考试", "西語專業四八級 / 校內考試", "University Spanish Exams", "Hochschulprüfungen", "Examens universitaires", "Вузовские экзамены", "大学・専門スペイン語試験", "대학·전공 스페인어 시험", "Exámenes universitarios", "الاختبارات الجامعية")
+    _add(T, "plan_sub_exam_ru_trki", "ТРКИ / TORFL 俄语等级考试", "ТРКИ / TORFL 俄語等級考試", "TRKI / TORFL (A1–C2)", "TRKI / TORFL (A1–C2)", "TRKI / TORFL (A1–C2)", "ТРКИ (A1–C2)", "TRKI / TORFL（A1〜C2）", "TRKI / TORFL (A1~C2)", "TRKI / TORFL (A1–C2)", "TRKI / TORFL (A1–C2)")
+    _add(T, "plan_sub_exam_ru_uni", "俄语专业四八级 / 考研俄语", "俄語專業四八級 / 考研俄語", "University Russian Exams", "Hochschulprüfungen", "Examens universitaires", "Вузовские экзамены", "大学・専門ロシア語試験", "대학·전공 러시아어 시험", "Exámenes universitarios", "الاختبارات الجامعية")
+    _add(T, "plan_sub_exam_zh_base", "HSK 1–3 级（入门基础）", "HSK 1–3 級（入門基礎）", "HSK 1–3 (Beginner)", "HSK 1–3 (Grundstufe)", "HSK 1–3 (Débutant)", "HSK 1–3 (Базовый)", "HSK 1〜3 級（初級）", "HSK 1~3급 (초급)", "HSK 1–3 (Básico)", "HSK 1–3 (المبتدئ)")
+    _add(T, "plan_sub_exam_zh_adv", "HSK 4–6 级 / 高等", "HSK 4–6 級 / 高等", "HSK 4–6 / Advanced", "HSK 4–6 / Oberstufe", "HSK 4–6 / Avancé", "HSK 4–6 / Продвинутый", "HSK 4〜6 級・上級", "HSK 4~6급 / 고급", "HSK 4–6 / Avanzado", "HSK 4–6 / متقدم")
+    _add(T, "plan_sub_exam_zh_uni", "校内汉语 / 学术中文考试", "校內漢語 / 學術中文考試", "Academic / University Chinese", "Akademisches Chinesisch", "Chinois universitaire", "Академический китайский", "大学・学術中国語試験", "대학·학술 중국어 시험", "Chino académico", "الصينية الأكاديمية والجامعية")
+    _add(T, "plan_sub_exam_ar_cert", "ALPT / 阿拉伯语能力等级考试", "ALPT / 阿拉伯語能力等級考試", "ALPT / Arabic Proficiency", "ALPT / Arabisch-Zertifikat", "ALPT / Certification arabe", "ALPT / Сертификация", "ALPT・アラビア語検定", "ALPT / 아랍어 능력시험", "ALPT / Certificación árabe", "ALPT / اختبار الكفاءة")
+    _add(T, "plan_sub_exam_ar_uni", "阿拉伯语专业 / 校内考试", "阿拉伯語專業 / 校內考試", "University Arabic Exams", "Hochschulprüfungen", "Examens universitaires", "Вузовские экзамены", "大学・専門アラビア語試験", "대학·전공 아랍어 시험", "Exámenes universitarios", "الاختبارات الجامعية")
+    _add(T, "plan_sub_exam_jlpt", "JLPT 日语 / TOPIK 韩语 / HSK", "JLPT 日語 / TOPIK 韓語 / HSK", "JLPT / TOPIK / HSK", "JLPT / TOPIK / HSK", "JLPT / TOPIK / HSK", "JLPT / TOPIK / HSK", "JLPT / TOPIK / HSK", "JLPT / TOPIK / HSK", "JLPT / TOPIK / HSK", "JLPT / TOPIK / HSK")
+    _add(T, "plan_sub_exam_euro", "DELE / DELF / TestDaF / TRKI", "DELE / DELF / TestDaF / TRKI", "DELE / DELF / TestDaF / TRKI", "DELE / DELF / TestDaF / TRKI", "DELE / DELF / TestDaF / TRKI", "DELE / DELF / TestDaF / TRKI", "DELE / DELF / TestDaF / TRKI", "DELE / DELF / TestDaF / TRKI", "DELE / DELF / TestDaF / TRKI", "DELE / DELF / TestDaF / TRKI")
+    _add(T, "plan_sub_exam_other", "其他专业考证 / 行业考试", "其他專業考證 / 行業考試", "Other Professional Exams", "Sonstige Fachprüfungen", "Autres certifications", "Другие экзамены", "その他資格試験", "기타 전문 자격시험", "Otros exámenes oficiales", "اختبارات مهنية أخرى")
+    _add(T, "plan_goal_ph_tpl", "例如：{ex} / 日常词汇", "例如：{ex} / 日常詞彙", "e.g. {ex} / Daily Vocab", "z. B. {ex} / Alltagswortschatz", "ex. {ex} / Vocabulaire courant", "напр. {ex} / Базовая лексика", "例：{ex} / 日常語彙", "예: {ex} / 일상 어휘", "ej. {ex} / Vocabulario diario", "مثال: {ex} / مفردات يومية")
+
+    _add(T, "plan_sub_work_biz", "商务邮件与跨国会议", "商務郵件與跨國會議", "Business Emails & Meetings", "Geschäftsmails & Meetings", "E-mails pro et réunions", "Деловая переписка и встречи", "ビジネスメール・会議", "비즈니스 이메일·회의", "Correos y reuniones", "رسائل واجتماعات العمل")
+    _add(T, "plan_sub_work_trade", "外贸 / 跨境电商 / 客户沟通", "外貿 / 跨境電商 / 客戶溝通", "Global Trade & Clients", "Außenhandel & Kundenkontakt", "Commerce international", "ВЭД и работа с клиентами", "貿易・海外顧客対応", "무역·해외 고객 소통", "Comercio internacional", "التجارة الدولية والعملاء")
+    _add(T, "plan_sub_work_tech", "IT 编程 / 工程技术文档", "IT 程式設計 / 工程技術文件", "Software & Technical Docs", "IT & Technische Doku", "IT & Documentation technique", "IT и техдокументация", "IT・技術ドキュメント", "IT·기술 문서 독해", "TI y documentación técnica", "البرمجة والوثائق التقنية")
+    _add(T, "plan_sub_work_acad", "学术论文读写与科研汇报", "學術論文讀寫與科研匯報", "Academic Papers & Research", "Wissenschaft & Forschung", "Articles académiques", "Научные статьи и доклады", "学術論文・研究発表", "학술 논문·연구 발표", "Artículos académicos", "الأبحاث والأوراق العلمية")
+    _add(T, "plan_sub_work_interview", "外企求职与外语面试", "外企求職與外語面試", "Job Interviews & Presentations", "Vorstellungsgespräche", "Entretiens d'embauche", "Собеседования и резюме", "外資系転職・面接対策", "외국계 취업·면접", "Entrevistas de trabajo", "مقابلات العمل والعروض")
+
+    _add(T, "plan_sub_travel_basic", "机场 / 酒店 / 交通问路", "機場 / 飯店 / 交通問路", "Airports, Hotels & Transit", "Flughafen, Hotel & Verkehr", "Aéroport, hôtel et trajets", "Аэропорт, отель и транспорт", "空港・ホテル・交通案内", "공항·호텔·교통 길찾기", "Aeropuerto, hotel y transporte", "المطار والفنادق والمواصلات")
+    _add(T, "plan_sub_travel_food", "餐厅点餐 / 购物与打卡", "餐廳點餐 / 購物與打卡", "Dining, Shopping & Sightseeing", "Essen, Einkaufen & Kultur", "Restaurants et shopping", "Рестораны и покупки", "飲食・買い物・観光", "식당 주문·쇼핑·관광", "Restaurantes y compras", "المطاعم والتسوق والسياحة")
+    _add(T, "plan_sub_travel_solo", "自由行应急与深度交流", "自由行應急與深度交流", "Independent Travel & Emergencies", "Individualreisen & Notfälle", "Voyage solo et urgences", "Самостоятельные поездки", "個人旅行・トラブル対応", "자유여행·긴급 상황 대응", "Viaje libre y emergencias", "السفر الحر والطوارئ")
+    _add(T, "plan_sub_travel_abroad", "海外留学 / 长期定居生活", "海外留學 / 長期定居生活", "Studying or Living Abroad", "Studium / Leben im Ausland", "Études ou vie à l'étranger", "Учёба и жизнь за рубежом", "留学・海外移住生活", "해외 유학·장기 체류", "Estudiar o vivir fuera", "الدراسة أو الإقامة بالخارج")
+
+    _add(T, "plan_sub_social_daily", "日常寒暄与生活闲聊", "日常寒暄與生活閒聊", "Everyday Small Talk", "Alltagsgespräche", "Discussions du quotidien", "Повседневное общение", "日常会話・雑談", "일상 인사 및 스몰토크", "Charla cotidiana", "الأحاديث اليومية")
+    _add(T, "plan_sub_social_friends", "结交外国朋友 / 语言交换", "結交外國朋友 / 語言交換", "Making Friends & Exchange", "Freunde finden & Tandem", "Amis internationaux & tandem", "Друзья и языковой обмен", "国際交流・言語交換", "외국인 친구·언어 교환", "Hacer amigos e intercambio", "صداقات وتبادل لغوي")
+    _add(T, "plan_sub_social_speak", "地道口语表达与听力反应", "道地口語表達與聽力反應", "Natural Speaking & Listening", "Flüssiges Sprechen & Hören", "Oral naturel et écoute", "Живая речь и понимание на слух", "自然な口語とリスニング", "자연스러운 회화·청취", "Habla natural y escucha", "التحدث الطبيعي والاستماع")
+    _add(T, "plan_sub_social_sns", "海外社媒 / 评论区互动", "海外社媒 / 留言區互動", "Social Media & Communities", "Social Media & Communities", "Réseaux sociaux & forums", "Соцсети и сообщества", "SNS・海外コミュニティ", "해외 SNS·커뮤니티 소통", "Redes sociales y foros", "التواصل الاجتماعي والمنتديات")
+
+    _add(T, "plan_sub_hobby_media", "无字幕追剧 / 看电影 / 动漫", "無字幕追劇 / 看電影 / 動漫", "Movies, Series & Anime", "Filme, Serien & Anime", "Films, séries et animés", "Фильмы, сериалы и аниме", "映画・ドラマ・アニメ", "영화·드라마·애니메이션", "Películas, series y anime", "الأفلام والمسلسلات والأنمي")
+    _add(T, "plan_sub_hobby_read", "原版小说 / 漫画 / 资讯阅读", "原版小說 / 漫畫 / 資訊閱讀", "Novels, Comics & News", "Romane, Comics & News", "Romans, BD et actualités", "Книги, комиксы и новости", "原書小説・漫画・ニュース", "원서 소설·만화·뉴스", "Novelas, cómics y noticias", "الروايات والقصص والأخبار")
+    _add(T, "plan_sub_hobby_game", "外服游戏与玩家社区", "外服遊戲與玩家社群", "Gaming & Online Worlds", "Games & Gaming-Communities", "Jeux vidéo en VO", "Игры на языке оригинала", "海外ゲーム・攻略", "해외 게임·커뮤니티", "Videojuegos en versión original", "الألعاب ومجتمعات اللاعبين")
+    _add(T, "plan_sub_hobby_music", "外语歌曲 / 播客 / 文化探索", "外語歌曲 / 播客 / 文化探索", "Music, Podcasts & Culture", "Musik, Podcasts & Kultur", "Musique, podcasts et culture", "Музыка, подкасты и культура", "音楽・ポッドキャスト・文化", "음악·팟캐스트·문화 탐구", "Música, pódcasts y cultura", "الموسيقى والبودكاست والثقافة")
+
+    # Daily study time & outcome level
+    _add(T, "plan_mins_10", "10 分钟/天（碎片轻量）", "10 分鐘/天（碎片輕量）", "10 min/day (Light)", "10 Min./Tag (Leicht)", "10 min/jour (Léger)", "10 мин/день (Лёгкий)", "10 分/日（スキマ時間）", "하루 10분 (가볍게)", "10 min/día (Ligero)", "10 دقائق/يوم (خفيف)")
+    _add(T, "plan_mins_20", "20 分钟/天（稳健推荐）", "20 分鐘/天（穩健推薦）", "20 min/day (Balanced)", "20 Min./Tag (Ausgewogen)", "20 min/jour (Équilibré)", "20 мин/день (Оптимально)", "20 分/日（バランス推奨）", "하루 20분 (균형 추천)", "20 min/día (Equilibrado)", "20 دقيقة/يوم (متوازن)")
+    _add(T, "plan_mins_30", "30 分钟/天（高效推进）", "30 分鐘/天（高效推進）", "30 min/day (Steady)", "30 Min./Tag (Zügig)", "30 min/jour (Soutenu)", "30 мин/день (Уверенный)", "30 分/日（しっかり推進）", "하루 30분 (꾸준한 추진)", "30 min/día (Constante)", "30 دقيقة/يوم (ثابت)")
+    _add(T, "plan_mins_45", "45 分钟/天（强化提升）", "45 分鐘/天（強化提升）", "45 min/day (Intensive)", "45 Min./Tag (Intensiv)", "45 min/jour (Intensif)", "45 мин/день (Интенсив)", "45 分/日（集中強化）", "하루 45분 (집중 강화)", "45 min/día (Intensivo)", "45 دقيقة/يوم (مكثف)")
+    _add(T, "plan_mins_60", "60+ 分钟/天（全力冲刺）", "60+ 分鐘/天（全力衝刺）", "60+ min/day (Sprint)", "60+ Min./Tag (Sprint)", "60+ min/jour (Sprint)", "60+ мин/день (Спринт)", "60分+/日（全力スパート）", "하루 60분+ (집중 스퍼트)", "60+ min/día (Sprint)", "60+ دقيقة/يوم (مكثف جدًا)")
+
+    _add(T, "plan_lvl_survival", "基础沟通（约 1,000 核心词）", "基礎溝通（約 1,000 核心詞）", "Everyday Basics (~1,000 words)", "Basis-Kommunikation (~1.000 Wörter)", "Bases courantes (~1 000 mots)", "Базовое общение (~1 000 слов)", "基礎コミュニケーション（約 1,000 語）", "기초 소통 (약 1,000단어)", "Comunicación básica (~1000 palabras)", "تواصل أساسي (~1,000 كلمة)")
+    _add(T, "plan_lvl_fluent", "流利应用（约 3,000 高频词）", "流利應用（約 3,000 高頻詞）", "Fluent Usage (~3,000 words)", "Flüssige Anwendung (~3.000 Wörter)", "Usage courant (~3 000 mots)", "Уверенный уровень (~3 000 слов)", "流暢な活用（約 3,000 語）", "유창한 활용 (약 3,000단어)", "Uso fluido (~3000 palabras)", "استخدام سلس (~3,000 كلمة)")
+    _add(T, "plan_lvl_pro", "深度精通（约 5,500+ 进阶词）", "深度精通（約 5,500+ 進階詞）", "Advanced Mastery (~5,500+ words)", "Hohes Niveau (~5.500+ Wörter)", "Maîtrise avancée (~5 500+ mots)", "Продвинутый уровень (~5 500+ слов)", "高度な習得（約 5,500+ 語）", "심화 마스터 (약 5,500+단어)", "Dominio avanzado (~5500+ palabras)", "إتقان متقدم (~5,500+ كلمة)")
+
+    # Live advice & feasibility evaluation
+    _add(T, "plan_eval_relaxed", "节奏从容 · 达成率极高", "節奏從容 · 達成率極高", "Comfortable Pace · High Success", "Entspanntes Tempo · Sehr realistisch", "Rythme serein · Très réaliste", "Комфортный темп · Высокий шанс", "余裕のあるペース・達成見込み高", "여유로운 페이스 · 달성률 높음", "Ritmo cómodo · Alta viabilidad", "وتيرة مريحة · احتمال نجاح عالٍ")
+    _add(T, "plan_eval_balanced", "节奏均衡 · 黄金配速", "節奏均衡 · 黃金配速", "Balanced Pace · Ideal Rhythm", "Ausgewogenes Tempo · Ideal", "Rythme équilibré · Idéal", "Сбалансированный темп", "理想的なバランスペース", "균형 잡힌 이상적 페이스", "Ritmo equilibrado · Ideal", "وتيرة متوازنة ومثالية")
+    _add(T, "plan_eval_tight", "时间偏紧 · 建议加时或延后日期", "時間偏緊 · 建議加時或延後日期", "Tight Schedule · Add Time or Extend Date", "Knapper Zeitplan · Mehr Zeit empfohlen", "Délai serré · Ajustez temps ou date", "Плотный график · Лучше продлить срок", "やや過密 · 時間増加か日付延長を推奨", "일정이 빠듯함 · 시간 추가/날짜 조정 권장", "Plazo ajustado · Añade tiempo o fecha", "جدول ضيق · يُنصح بزيادة الوقت أو تمديد الموعد")
+    _add(T, "plan_eval_open", "按每日节奏稳步推进", "按每日節奏穩步推進", "Steady Daily Progression", "Stetiger Tagesfortschritt", "Progression quotidienne régulière", "Плавное ежедневное продвижение", "毎日のペースで着実に前進", "매일 페이스로 꾸준히 전진", "Avance diario constante", "تقدم يومي ثابت")
+    _add(T, "plan_advice_body", "目标约 {target} 词，距目标日还有 {days} 天：建议每天新学约 {daily} 词（约需 {need_mins} 分钟），推荐优先使用「{mode}」模式。{tip}", "目標約 {target} 詞，距目標日還有 {days} 天：建議每天新學約 {daily} 詞（約需 {need_mins} 分鐘），推薦優先使用「{mode}」模式。{tip}", "Target ~{target} words over {days} days: aim for ~{daily} new words/day (~{need_mins} min) with {mode}. {tip}", "Ziel ~{target} Wörter in {days} Tagen: ca. {daily} neue/Tag (~{need_mins} Min.) im Modus {mode}. {tip}", "Objectif ~{target} mots en {days} jours : visez ~{daily} nouveaux/jour (~{need_mins} min) en mode {mode}. {tip}", "Цель ~{target} слов за {days} дн.: ~{daily} новых/день (~{need_mins} мин), режим «{mode}». {tip}", "目標 約 {target} 語（残り {days} 日）：1日約 {daily} 語（目安 {need_mins} 分）、おすすめは「{mode}」。{tip}", "목표 약 {target}단어 ({days}일 남음): 하루 약 {daily}단어(약 {need_mins}분), 추천 모드는 '{mode}'입니다. {tip}", "Meta ~{target} palabras en {days} días: ~{daily} nuevas/día (~{need_mins} min) con {mode}. {tip}", "الهدف ~{target} كلمة خلال {days} يومًا: نحو {daily} كلمة جديدة/يوم (~{need_mins} د) بوضع {mode}. {tip}")
+    _add(T, "plan_advice_open_body", "按每天 {mins} 分钟估算，每天可稳步掌握约 {daily} 词，预计约 {days} 天达成 {target} 词目标（约 {rec_date}），推荐优先使用「{mode}」模式。", "按每天 {mins} 分鐘估算，每天可穩步掌握約 {daily} 詞，預計約 {days} 天達成 {target} 詞目標（約 {rec_date}），推薦優先使用「{mode}」模式。", "At {mins} min/day you can learn ~{daily} new words/day and reach ~{target} words in ~{days} days (around {rec_date}). Recommended mode: {mode}.", "Mit {mins} Min./Tag schaffen Sie ~{daily} neue Wörter/Tag und erreichen ~{target} Wörter in ~{days} Tagen (ca. {rec_date}). Empfohlen: {mode}.", "À {mins} min/jour, comptez ~{daily} nouveaux mots/jour pour atteindre ~{target} mots en ~{days} jours (vers le {rec_date}). Mode conseillé : {mode}.", "При {mins} мин/день: ~{daily} новых слов/день, цель ~{target} слов за ~{days} дн. (к {rec_date}). Режим: «{mode}».", "1日 {mins} 分なら毎日約 {daily} 語ペースで、約 {days} 日後（{rec_date} 頃）に {target} 語達成見込み。おすすめ：「{mode}」。", "하루 {mins}분 기준 일 약 {daily}단어 학습으로 약 {days}일({rec_date}경) 내 {target}단어 달성 예상. 추천 모드: '{mode}'.", "Con {mins} min/día aprenderás ~{daily} palabras/día y llegarás a ~{target} en ~{days} días (hacia {rec_date}). Modo sugerido: {mode}.", "بمعدل {mins} دقيقة/يوم ستتقن ~{daily} كلمة/يوم وتصل إلى ~{target} كلمة خلال ~{days} يومًا (قرب {rec_date}). الوضع المقترح: {mode}.")
+    _add(T, "plan_tip_ok", "保持 FSRS 每日复习即可轻松消化，每周可留 1 天轻松日防倦怠。", "保持 FSRS 每日複習即可輕鬆消化，每週可留 1 天輕鬆日防倦怠。", "Daily FSRS reviews will keep retention high with comfortable breathing room.", "Tägliche FSRS-Wiederholungen halten das Wissen entspannt frisch.", "Les révisions FSRS quotidiennes assureront une mémorisation durable.", "Ежедневные повторы FSRS обеспечат комфортное усвоение без перегрузки.", "毎日の FSRS 復習で無理なく定着できます。", "매일 FSRS 복습으로 부담 없이 탄탄하게 정착시킬 수 있습니다.", "Los repasos diarios de FSRS fijarán el vocabulario sin sobrecarga.", "المراجعة اليومية بـ FSRS تضمن ترسيخًا مريحًا دون إرهاق.")
+    _add(T, "plan_tip_tight", "当前每日所需时间高于你的空闲时长，可点「推荐日期」拉长周期或适当提高每日时长。", "目前每日所需時間高於你的空閒時長，可點「推薦日期」拉長週期或適當提高每日時長。", "Required daily pace exceeds your free time — click Auto Date or increase daily minutes.", "Der Bedarf liegt über Ihrer freien Zeit – nutzen Sie „Vorschlagen“ oder mehr Zeit.", "Le rythme dépasse votre temps libre — cliquez sur Suggérer ou augmentez la durée.", "Темп выше вашего свободного времени — нажмите «Автодата» или увеличьте время.", "必要時間が空き時間を上回っています。「推奨日を計算」か時間調整をおすすめします。", "필요 시간이 여유 시간보다 많습니다. '추천일 계산'을 누르거나 일일 시간을 늘려보세요.", "El ritmo supera tu tiempo libre — pulsa Sugerir fecha o añade tiempo diario.", "الوتيرة المطلوبة تتجاوز وقتك المتاح — اضغط «تاريخ مقترح» أو زد وقتك اليومي.")
+
+    # ---- Universal Deck Format Converter & Smart Import ----
+    _add(T, "conv_dlg_title", "词库格式转换工具", "詞庫格式轉換工具", "Deck Format Converter", "Stapel-Formatkonverter", "Convertisseur de paquets", "Конвертер форматов колод", "単語帳フォーマット変換", "단어장 형식 변환기", "Conversor de formatos", "محوّل صيغ المجموعات")
+    _add(T, "conv_dlg_sub", "自动识别 Excel (.xlsx) / CSV / TSV / TXT / Word (.docx) / PDF / Markdown / Quizlet / 墨墨 / 欧路 / 有道 XML / JSON / 含音视频 ZIP，一键预览并导入或导出为 .apkg。", "自動識別 Excel (.xlsx) / CSV / TSV / TXT / Word (.docx) / PDF / Markdown / Quizlet / 墨墨 / 歐路 / 有道 XML / JSON / 含音視訊 ZIP，一鍵預覽並匯入或匯出為 .apkg。", "Auto-detects Excel (.xlsx), CSV, TSV, TXT, Word (.docx), PDF, Markdown, Quizlet, Youdao XML, JSON & ZIP media bundles — preview, import directly, or export as .apkg.", "Erkennt Excel (.xlsx), CSV, TSV, TXT, Word (.docx), PDF, Markdown, Quizlet, XML, JSON & ZIP-Pakete – Vorschau, Direktimport oder .apkg-Export.", "Détecte Excel (.xlsx), CSV, TSV, TXT, Word (.docx), PDF, Markdown, Quizlet, XML, JSON et ZIP — prévisualisez, importez ou exportez en .apkg.", "Автоопределение Excel (.xlsx), CSV, TSV, TXT, Word (.docx), PDF, Markdown, Quizlet, XML, JSON и ZIP — предпросмотр, импорт или экспорт в .apkg.", "Excel (.xlsx)・CSV・TSV・TXT・Word (.docx)・PDF・Markdown・JSON・XML・ZIP を自動判別して直接取込または .apkg 出力します。", "Excel (.xlsx)·CSV·TSV·TXT·Word (.docx)·PDF·Markdown·JSON·XML·ZIP을 자동 인식해 바로 가져오거나 .apkg로 변환합니다.", "Detecta Excel (.xlsx), CSV, TSV, TXT, Word (.docx), PDF, Markdown, Quizlet, XML, JSON y ZIP — previsualiza, importa o exporta a .apkg.", "يتعرف تلقائيًا على Excel وCSV وTSV وTXT وWord وPDF وMarkdown وJSON وXML وZIP للمعاينة والاستيراد المباشر أو التصدير كـ .apkg.")
+    _add(T, "conv_path_ph", "选择任意外部词库文件 (.xlsx / .csv / .txt / .docx / .pdf / .md / .json / .xml / .zip)…", "選擇任意外部詞庫檔案 (.xlsx / .csv / .txt / .docx / .pdf / .md / .json / .xml / .zip)…", "Select a deck file (.xlsx / .csv / .txt / .docx / .pdf / .md / .json / .xml / .zip)…", "Datei wählen (.xlsx / .csv / .txt / .docx / .pdf / .md / .json / .xml / .zip)…", "Choisir un fichier (.xlsx / .csv / .txt / .docx / .pdf / .md / .json / .xml / .zip)…", "Выберите файл (.xlsx / .csv / .txt / .docx / .pdf / .md / .json / .xml / .zip)…", "変換元の詞庫ファイルを選択（.xlsx / .csv / .txt / .docx / .pdf / .md / .json / .xml / .zip）…", "변환할 파일 선택 (.xlsx / .csv / .txt / .docx / .pdf / .md / .json / .xml / .zip)…", "Selecciona un archivo (.xlsx / .csv / .txt / .docx / .pdf / .md / .json / .xml / .zip)…", "اختر ملفًا (.xlsx / .csv / .txt / .docx / .pdf / .md / .json / .xml / .zip)…")
+    _add(T, "conv_btn_pick", "选择文件…", "選擇檔案…", "Choose File…", "Datei wählen…", "Choisir un fichier…", "Выбрать файл…", "ファイル選択…", "파일 선택…", "Elegir archivo…", "اختر ملفًا…")
+    _add(T, "conv_deck_lbl", "目标词库名：", "目標詞庫名：", "Deck Name:", "Stapelname:", "Nom du paquet :", "Название колоды:", "出力デッキ名：", "대상 덱 이름:", "Nombre del mazo:", "اسم المجموعة:")
+    _add(T, "conv_deck_ph", "输入导入或导出后的词库名称", "輸入匯入或匯出後的詞庫名稱", "Enter target deck name", "Ziel-Stapelnamen eingeben", "Nom du paquet cible", "Введите название колоды", "作成するデッキ名を入力", "생성할 단어장 이름 입력", "Nombre del mazo de destino", "أدخل اسم المجموعة المستهدفة")
+    _add(T, "conv_swap_cb", "对调正反面（释义 ↔ 单词）", "對調正反面（釋義 ↔ 單詞）", "Swap Front / Back", "Vorder-/Rückseite tauschen", "Inverser recto/verso", "Поменять стороны", "表裏を入れ替え", "앞면/뒷면 바꾸기", "Invertir frente/reverso", "تبديل الوجهين")
+    _add(T, "conv_status_idle", "支持自动识别格式与编码；导入纯词表后还可自动联网补全发音、音标与例句。", "支援自動識別格式與編碼；匯入純詞表後還可自動聯網補全發音、音標與例句。", "Auto-detects format & encoding; bare wordlists can be auto-enriched with audio & meanings after import.", "Erkennt Format & Kodierung automatisch; reine Wortlisten werden nach Import mit Audio & Bedeutung ergänzt.", "Détecte format et encodage ; les listes simples sont enrichies automatiquement après import.", "Автоопределение формата и кодировки; списки слов можно сразу дообогатить аудио и переводом.", "形式と文字コードを自動判別。単語のみのリストも取込後に音声・意味を自動補完できます。", "형식과 인코딩을 자동 감지하며, 단어만 있는 목록도 가져오기 후 발음과 뜻을 자동 보완합니다.", "Detecta formato y codificación; las listas simples se completan con audio y significados al importar.", "يكتشف الصيغة والترميز تلقائيًا؛ ويمكن إكمال الصوت والمعاني بعد الاستيراد.")
+    _add(T, "conv_status_ready", "✓ 已识别为 {fmt}：提取到 {n} 条有效词条（含 {m} 个媒体文件）", "✓ 已識別為 {fmt}：擷取到 {n} 條有效詞條（含 {m} 個媒體檔案）", "✓ Detected {fmt}: extracted {n} valid entries ({m} media files)", "✓ Erkannt als {fmt}: {n} gültige Einträge ({m} Mediendateien)", "✓ Détecté ({fmt}) : {n} entrées valides ({m} fichiers médias)", "✓ Распознано ({fmt}): {n} записей (медиафайлов: {m})", "✓ {fmt} を検出：{n} 件の有効項目を抽出（メディア {m} 件）", "✓ {fmt} 인식됨: 유효 항목 {n}개 추출 (미디어 {m}개)", "✓ Detectado {fmt}: {n} entradas válidas ({m} archivos multimedia)", "✓ تم التعرف على {fmt}: استُخرجت {n} بطاقة صالحة ({m} ملفات وسائط)")
+    _add(T, "conv_already_apkg", "✓ 检测到标准 {fmt} 格式，无需转换，请直接使用「导入词库」导入即可。", "✓ 偵測到標準 {fmt} 格式，無需轉換，請直接使用「匯入詞庫」匯入即可。", "✓ Already standard {fmt} — no conversion needed; import directly via Import Deck.", "✓ Bereits Standard-{fmt} – keine Konvertierung nötig, direkt importierbar.", "✓ Déjà au format standard {fmt} — aucune conversion requise, importez directement.", "✓ Это уже стандартный формат {fmt} — конвертация не нужна, импортируйте напрямую.", "✓ 標準の {fmt} 形式です。変換不要でそのまま「単語帳を取込」からインポートできます。", "✓ 이미 표준 {fmt} 형식입니다. 변환 없이 '단어장 가져오기'로 바로 가져오세요.", "✓ Ya es formato estándar {fmt} — no requiere conversión, impórtalo directamente.", "✓ صيغة {fmt} قياسية بالفعل — لا حاجة للتحويل، استوردها مباشرة.")
+    _add(T, "conv_col_word", "正面 / 词汇", "正面 / 詞彙", "Front / Word", "Vorderseite / Wort", "Recto / Mot", "Слово / Вопрос", "表面 / 単語", "앞면 / 단어", "Frente / Palabra", "الوجه / الكلمة")
+    _add(T, "conv_col_meaning", "背面 / 释义", "背面 / 釋義", "Back / Meaning", "Rückseite / Bedeutung", "Verso / Sens", "Значение / Ответ", "裏面 / 意味", "뒷면 / 뜻", "Reverso / Significado", "الخلف / المعنى")
+    _add(T, "conv_col_phon", "音标", "音標", "Phonetic", "Lautschrift", "Phonétique", "Транскрипция", "発音記号", "발음 기호", "Fonética", "الصوتيات")
+    _add(T, "conv_col_ex", "例句 / 备注", "例句 / 備註", "Example / Notes", "Beispiel / Notiz", "Exemple / Notes", "Пример / Заметка", "例文 / 備考", "예문 / 메모", "Ejemplo / Notas", "مثال / ملاحظات")
+    _add(T, "conv_btn_export_csv", "导出 CSV", "匯出 CSV", "Export CSV", "Als CSV", "Exporter CSV", "Экспорт CSV", "CSV 出力", "CSV 내보내기", "Exportar CSV", "تصدير CSV")
+    _add(T, "conv_btn_export_apkg", "转换为 .apkg…", "轉換為 .apkg…", "Save as .apkg…", "Als .apkg speichern…", "Enregistrer .apkg…", "Сохранить .apkg…", ".apkg に変換保存…", ".apkg로 저장…", "Guardar como .apkg…", "حفظ كـ .apkg…")
+    _add(T, "conv_btn_import_now", "立即导入到词库", "立即匯入到詞庫", "Import Into Library", "Direkt importieren", "Importer maintenant", "Импортировать сейчас", "このまま取り込む", "지금 바로 가져오기", "Importar ahora", "استيراد الآن")
+    _add(T, "conv_file_filter", "全部支持的词库格式 (*.apkg *.colpkg *.xlsx *.csv *.tsv *.txt *.md *.markdown *.docx *.pdf *.json *.xml *.zip);;Anki 词库 (*.apkg *.colpkg);;表格与文本 (*.xlsx *.csv *.tsv *.txt);;文档与笔记 (*.docx *.pdf *.md *.markdown);;JSON / XML / ZIP (*.json *.xml *.zip);;所有文件 (*.*)", "全部支援的詞庫格式 (*.apkg *.colpkg *.xlsx *.csv *.tsv *.txt *.md *.markdown *.docx *.pdf *.json *.xml *.zip);;Anki 詞庫 (*.apkg *.colpkg);;表格與文字 (*.xlsx *.csv *.tsv *.txt);;文件與筆記 (*.docx *.pdf *.md *.markdown);;JSON / XML / ZIP (*.json *.xml *.zip);;所有檔案 (*.*)", "All Supported Decks (*.apkg *.colpkg *.xlsx *.csv *.tsv *.txt *.md *.markdown *.docx *.pdf *.json *.xml *.zip);;Anki Decks (*.apkg *.colpkg);;Spreadsheets & Text (*.xlsx *.csv *.tsv *.txt);;Documents & Notes (*.docx *.pdf *.md *.markdown);;JSON / XML / ZIP (*.json *.xml *.zip);;All Files (*.*)", "Alle unterstützten Formate (*.apkg *.colpkg *.xlsx *.csv *.tsv *.txt *.md *.markdown *.docx *.pdf *.json *.xml *.zip);;Anki-Stapel (*.apkg *.colpkg);;Tabellen & Text (*.xlsx *.csv *.tsv *.txt);;Dokumente & Notizen (*.docx *.pdf *.md *.markdown);;JSON / XML / ZIP (*.json *.xml *.zip);;Alle Dateien (*.*)", "Tous formats pris en charge (*.apkg *.colpkg *.xlsx *.csv *.tsv *.txt *.md *.markdown *.docx *.pdf *.json *.xml *.zip);;Paquets Anki (*.apkg *.colpkg);;Tableurs & Texte (*.xlsx *.csv *.tsv *.txt);;Documents & Notes (*.docx *.pdf *.md *.markdown);;JSON / XML / ZIP (*.json *.xml *.zip);;Tous les fichiers (*.*)", "Все поддерживаемые (*.apkg *.colpkg *.xlsx *.csv *.tsv *.txt *.md *.markdown *.docx *.pdf *.json *.xml *.zip);;Колоды Anki (*.apkg *.colpkg);;Таблицы и текст (*.xlsx *.csv *.tsv *.txt);;Документы и заметки (*.docx *.pdf *.md *.markdown);;JSON / XML / ZIP (*.json *.xml *.zip);;Все файлы (*.*)", "対応フォーマット全て (*.apkg *.colpkg *.xlsx *.csv *.tsv *.txt *.md *.markdown *.docx *.pdf *.json *.xml *.zip);;Anki 形式 (*.apkg *.colpkg);;表・テキスト (*.xlsx *.csv *.tsv *.txt);;文書・ノート (*.docx *.pdf *.md *.markdown);;JSON / XML / ZIP (*.json *.xml *.zip);;すべてのファイル (*.*)", "지원되는 모든 형식 (*.apkg *.colpkg *.xlsx *.csv *.tsv *.txt *.md *.markdown *.docx *.pdf *.json *.xml *.zip);;Anki 덱 (*.apkg *.colpkg);;표/텍스트 (*.xlsx *.csv *.tsv *.txt);;문서/노트 (*.docx *.pdf *.md *.markdown);;JSON / XML / ZIP (*.json *.xml *.zip);;모든 파일 (*.*)", "Todos los formatos (*.apkg *.colpkg *.xlsx *.csv *.tsv *.txt *.md *.markdown *.docx *.pdf *.json *.xml *.zip);;Mazos Anki (*.apkg *.colpkg);;Hojas y texto (*.xlsx *.csv *.tsv *.txt);;Documentos y notas (*.docx *.pdf *.md *.markdown);;JSON / XML / ZIP (*.json *.xml *.zip);;Todos (*.*)", "كل الصيغ المدعومة (*.apkg *.colpkg *.xlsx *.csv *.tsv *.txt *.md *.markdown *.docx *.pdf *.json *.xml *.zip);;حزم Anki (*.apkg *.colpkg);;جداول ونصوص (*.xlsx *.csv *.tsv *.txt);;مستندات وملاحظات (*.docx *.pdf *.md *.markdown);;JSON / XML / ZIP (*.json *.xml *.zip);;كل الملفات (*.*)")
+    _add(T, "conv_import_ok", "已自动转换 {fmt} 并导入 {n} 条词卡至「{deck}」", "已自動轉換 {fmt} 並匯入 {n} 條詞卡至「{deck}」", "Auto-converted {fmt} and imported {n} cards into \"{deck}\"", "{fmt} automatisch konvertiert und {n} Karten in „{deck}“ importiert", "{fmt} converti automatiquement : {n} cartes importées dans « {deck} »", "Автоконвертация {fmt}: импортировано {n} карточек в «{deck}»", "{fmt} を自動変換し「{deck}」へ {n} 件インポートしました", "{fmt} 자동 변환 완료: '{deck}'에 {n}장 가져옴", "Convertido {fmt} e importadas {n} tarjetas en «{deck}»", "تم تحويل {fmt} تلقائيًا واستيراد {n} بطاقة إلى «{deck}»")
+    _add(T, "conv_export_ok", "已导出 {n} 条词条至 {path}", "已匯出 {n} 條詞條至 {path}", "Exported {n} entries to {path}", "{n} Einträge nach {path} exportiert", "{n} entrées exportées vers {path}", "Экспортировано {n} записей в {path}", "{n} 件を {path} に出力しました", "{n}개 항목을 {path}로 내보냈습니다", "Exportadas {n} entradas a {path}", "تم تصدير {n} بطاقة إلى {path}")
+    _add(T, "conv_err_unsupported", "无法识别的文件格式：请导入 .apkg 或常见词表（Excel / CSV / TXT / Word / PDF / Markdown / JSON / XML / ZIP）。", "無法識別的檔案格式：請匯入 .apkg 或常見詞表（Excel / CSV / TXT / Word / PDF / Markdown / JSON / XML / ZIP）。", "Unrecognized file format. Please choose an .apkg or wordlist (Excel, CSV, TXT, Word, PDF, Markdown, JSON, XML, or ZIP).", "Unbekanntes Dateiformat. Bitte .apkg oder Excel, CSV, TXT, Word, PDF, Markdown, JSON, XML oder ZIP wählen.", "Format non reconnu. Choisissez un fichier .apkg, Excel, CSV, TXT, Word, PDF, Markdown, JSON, XML ou ZIP.", "Неподдерживаемый формат. Выберите .apkg, Excel, CSV, TXT, Word, PDF, Markdown, JSON, XML или ZIP.", "非対応の形式です。.apkg または Excel / CSV / TXT / Word / PDF / Markdown / JSON / XML / ZIP を選択してください。", "지원하지 않는 형식입니다. .apkg 또는 Excel / CSV / TXT / Word / PDF / Markdown / JSON / XML / ZIP 파일을 선택하세요.", "Formato no compatible. Elige .apkg, Excel, CSV, TXT, Word, PDF, Markdown, JSON, XML o ZIP.", "صيغة ملف غير مدعومة. اختر .apkg أو Excel أو CSV أو TXT أو Word أو PDF أو Markdown أو JSON أو XML أو ZIP.")
+    _add(T, "conv_err_no_entries", "未能从该文件中提取到可用的词汇内容，请确认文件非空且包含单词或双列词表。", "未能從該檔案中擷取到可用的詞彙內容，請確認檔案非空且包含單詞或雙列詞表。", "No usable vocabulary entries found in this file. Please ensure it is not empty and contains words or term/meaning pairs.", "Keine verwertbaren Vokabeleinträge gefunden. Bitte prüfen Sie, ob die Datei Wörter oder Spalten enthält.", "Aucune entrée exploitable trouvée dans ce fichier. Vérifiez qu'il contient des mots ou paires terme/sens.", "В файле не найдено подходящих словарных записей. Проверьте, что файл не пуст.", "このファイルから有効な語彙データが見つかりませんでした。内容をご確認ください。", "파일에서 유효한 단어 항목을 찾지 못했습니다. 파일이 비어 있지 않은지 확인하세요.", "No se encontraron entradas de vocabulario útiles en el archivo.", "لم يتم العثور على مفردات صالحة في هذا الملف.")
+    _add(T, "conv_err_pdf_scanned", "未在该 PDF 中检测到可提取文本（可能是纯图片扫描件），建议先 OCR 转文字或导出为 Excel/CSV 再导入。", "未在該 PDF 中偵測到可擷取文字（可能是純圖片掃描件），建議先 OCR 轉文字或匯出為 Excel/CSV 再匯入。", "No selectable text found in this PDF (it may be a scanned image). Please OCR it or export to Excel/CSV first.", "Kein extrahierbarer Text in dieser PDF (evtl. Scan). Bitte zuerst OCR durchführen oder als Excel/CSV speichern.", "Aucun texte extractible dans ce PDF (probablement scanné). Utilisez l'OCR ou exportez en Excel/CSV.", "В этом PDF нет текстового слоя (возможно, это скан). Сначала выполните OCR или сохраните в Excel/CSV.", "この PDF からテキストを抽出できませんでした（スキャン画像の可能性があります）。OCR または Excel/CSV 化してお試しください。", "이 PDF에서 추출할 텍스트가 없습니다(스캔 이미지일 수 있음). OCR 후 또는 Excel/CSV로 변환해 주세요.", "No hay texto extraíble en este PDF (puede ser un escaneo). Pásalo por OCR o expórtalo a Excel/CSV.", "لا يوجد نص قابل للاستخراج في هذا الـ PDF (ربما يكون ممسوحًا ضوئيًا). يرجى تحويله إلى نص أو Excel/CSV أولاً.")
+    _add(T, "conv_err_parse_failed", "解析该文件失败，文件可能已损坏或受密码保护。", "解析該檔案失敗，檔案可能已損毀或受密碼保護。", "Failed to parse this file — it may be corrupted or password-protected.", "Datei konnte nicht gelesen werden (evtl. beschädigt oder geschützt).", "Échec de l'analyse du fichier (peut-être endommagé ou protégé).", "Не удалось разобрать файл — возможно, он повреждён или защищён паролем.", "ファイルの解析に失敗しました（破損またはパスワード保護の可能性があります）。", "파일을 분석하지 못했습니다(손상되었거나 암호로 보호되어 있을 수 있음).", "No se pudo analizar el archivo (puede estar dañado o protegido).", "فشل تحليل الملف (قد يكون تالفًا أو محميًا بكلمة مرور).")
+    _add(T, "tool_converter", "格式转换工具", "格式轉換工具", "Format Converter", "Formatkonverter", "Convertisseur", "Конвертер форматов", "フォーマット変換", "형식 변환 도구", "Conversor", "محوّل الصيغ")
+    _add(T, "bak_converter", "词库格式转换工具…", "詞庫格式轉換工具…", "Deck Format Converter…", "Stapel-Formatkonverter…", "Convertisseur de paquets…", "Конвертер форматов колод…", "単語帳フォーマット変換…", "단어장 형식 변환 도구…", "Conversor de formatos…", "محوّل صيغ المجموعات…")
+    _add(T, "menu_smart_import", "导入词库（支持多格式自动转换）…", "匯入詞庫（支援多格式自動轉換）…", "Import Deck (Auto-Convert)…", "Stapel importieren (Auto-Konvert.)…", "Importer un paquet (auto)…", "Импорт колоды (автоконвертация)…", "単語帳を取込（多形式自動変換）…", "단어장 가져오기 (자동 변환)…", "Importar mazo (auto)…", "استيراد مجموعة (تحويل تلقائي)…")
+    _add(T, "menu_deck_converter", "词库格式转换工具…", "詞庫格式轉換工具…", "Deck Format Converter…", "Stapel-Formatkonverter…", "Convertisseur de paquets…", "Конвертер форматов колод…", "単語帳フォーマット変換…", "단어장 형식 변환 도구…", "Conversor de formatos…", "محوّل صيغ المجموعات…")
+    _add(T, "onb_convert_cta", "格式转换工具…", "格式轉換工具…", "Format Converter…", "Formatkonverter…", "Convertisseur…", "Конвертер…", "形式変換ツール…", "형식 변환기…", "Conversor…", "محوّل الصيغ…")
+    _add(T, "btn_deck_converter", "格式转换", "格式轉換", "Convert Format", "Konvertieren", "Convertir", "Конвертер", "形式変換", "형식 변환", "Convertir", "تحويل الصيغة")
+    _add(T, "smart_import_title", "导入词库（支持 .apkg 及常见词表自动转换）", "匯入詞庫（支援 .apkg 及常見詞表自動轉換）", "Import Deck (.apkg or Auto-Convert Wordlist)", "Stapel importieren (.apkg oder Wortliste)", "Importer un paquet (.apkg ou liste)", "Импорт колоды (.apkg или список слов)", "単語帳を取込（.apkg / 各種語彙リスト自動変換）", "단어장 가져오기 (.apkg 또는 다중 형식 자동 변환)", "Importar mazo (.apkg o lista de palabras)", "استيراد حزمة (.apkg أو قائمة كلمات)")
+    _add(T, "smart_import_err_title", "无法导入此词库文件", "無法匯入此詞庫檔案", "Cannot Import Deck File", "Import fehlgeschlagen", "Importation impossible", "Не удалось импортировать файл", "ファイルをインポートできません", "파일을 가져올 수 없음", "No se pudo importar el archivo", "تعذر استيراد الملف")
+
+    # ---- Empty-Deck Enrichment State & Real-Time Plan Coaching ----
+    _add(T, "enr_scan_empty", "当前范围内暂无可扫描的词卡，请先导入词库后再使用。", "目前範圍內暫無可掃描的詞卡，請先匯入詞庫後再使用。", "No cards found in this scope yet. Import a deck first to enrich audio and entries.", "In diesem Bereich sind noch keine Karten vorhanden. Importieren Sie zuerst einen Stapel.", "Aucune carte dans cette sélection pour le moment. Importez d'abord un paquet.", "В выбранной области пока нет карточек. Сначала импортируйте колоду.", "対象範囲にカードがまだありません。先に単語帳をインポートしてください。", "선택한 범위에 스캔할 카드가 아직 없습니다. 먼저 단어장을 가져와 주세요.", "Aún no hay tarjetas en este ámbito. Importa un mazo primero.", "لا توجد بطاقات للفحص في هذا النطاق بعد. استورد مجموعة أولاً.")
+    _add(T, "adv_plan_pace_sync", "个人计划为每天 {mins} 分钟（建议每日约 {rec} 新词），当前词库设为 {cur} 词/天，建议同步节奏以保持最佳吸收。", "個人計畫為每天 {mins} 分鐘（建議每日約 {rec} 新詞），目前詞庫設為 {cur} 詞/天，建議同步節奏以維持最佳吸收。", "Your plan targets {mins} min/day (~{rec} new/day), while your deck is set to {cur}/day. Syncing deck pace will keep learning balanced.", "Ihr Plan sieht {mins} Min./Tag (~{rec} neu/Tag) vor, der Stapel steht auf {cur}/Tag. Synchronisieren empfohlen.", "Votre plan vise {mins} min/jour (~{rec} nouveaux/jour), alors que le paquet est à {cur}/jour. Pensez à synchroniser.", "Ваш план — {mins} мин/день (~{rec} новых/день), а в колоде сейчас {cur}/день. Рекомендуем синхронизировать темп.", "学習プランは1日 {mins} 分（目安 {rec} 新語/日）ですが、現在の単語帳は {cur} 語/日です。ペース同期をおすすめします。", "학습 계획은 하루 {mins}분(권장 일 {rec}개)인데 현재 단어장은 {cur}개/일입니다. 페이스를 맞추는 것을 권장합니다.", "Tu plan prevé {mins} min/día (~{rec} nuevas/día), pero el mazo está en {cur}/día. Conviene sincronizar el ritmo.", "تستهدف خطتك {mins} دقيقة/يوم (~{rec} كلمة/يوم)، بينما المجموعة مضبوطة على {cur}/يوم. يُنصح بمزامنة الوتيرة.")
+    _add(T, "adv_plan_pace_date", "按你设定的目标日期（剩余约 {days} 天），建议每日约 {rec} 新词，当前词库设为 {cur} 词/天，建议同步节奏以按期达成。", "依你設定的目標日期（剩餘約 {days} 天），建議每日約 {rec} 新詞，目前詞庫設為 {cur} 詞/天，建議同步節奏以如期達成。", "Based on your target date ({days} days left), ~{rec} new/day is recommended, while your deck is set to {cur}/day. Syncing deck pace will keep you on schedule.", "Für Ihr Zieldatum (noch {days} Tage) werden ~{rec} neu/Tag empfohlen; der Stapel steht auf {cur}/Tag.", "D'après votre date cible ({days} j restants), ~{rec} nouv./j sont conseillés (paquet réglé sur {cur}/j).", "По вашей целевой дате (осталось {days} дн.) рекомендуется ~{rec} новых/день; в колоде сейчас {cur}/день.", "目標日（残り約 {days} 日）に合わせて1日約 {rec} 新語が目安ですが、現在は {cur} 語/日です。ペース同期をおすすめします。", "설정한 목표일(약 {days}일 남음) 기준으로 일 약 {rec}개가 권장되나 현재 {cur}개/일입니다. 페이스 동기화를 권장합니다.", "Según tu fecha objetivo (quedan {days} días), se recomiendan ~{rec} nuevas/día y el mazo está en {cur}/día.", "وفقًا لتاريخك المستهدف (متبقي {days} يومًا)، يُنصح بنحو {rec} كلمة/يوم بينما المجموعة على {cur}/يوم.")
+    _add(T, "adv_plan_pace_btn", "同步词库节奏", "同步詞庫節奏", "Sync Deck Pace", "Tempo anpassen", "Ajuster le rythme", "Настроить темп", "ペースを同期", "페이스 동기화", "Ajustar ritmo", "مزامنة الوتيرة")
+    _add(T, "heat_plan_live_meta", "今日 {tm}/{pm} 分 · 建议 {rec} 新词/天 · 权重 读{wr}% 拼{ws}% 听{wl}%", "今日 {tm}/{pm} 分 · 建議 {rec} 新詞/天 · 權重 讀{wr}% 拼{ws}% 聽{wl}%", "Today {tm}/{pm}m · Target {rec} new/d · Weights R{wr}% S{ws}% L{wl}%", "Heute {tm}/{pm} Min. · Ziel {rec} neu/T · Gew. L{wr}% S{ws}% H{wl}%", "Aujourd'hui {tm}/{pm}m · {rec} nouv./j · Poids L{wr}% É{ws}% A{wl}%", "Сегодня {tm}/{pm}м · Цель {rec}/д · Веса Ч{wr}% П{ws}% С{wl}%", "今日 {tm}/{pm}分 · 推奨 {rec}語/日 · 重み 読{wr}% 綴{ws}% 聴{wl}%", "오늘 {tm}/{pm}분 · 권장 {rec}개/일 · 비중 읽{wr}% 철{ws}% 듣{wl}%", "Hoy {tm}/{pm}m · Meta {rec}/d · Pesos L{wr}% E{ws}% A{wl}%", "اليوم {tm}/{pm}د · الهدف {rec}/يوم · الأوزان ق{wr}% إ{ws}% س{wl}%")
+    _add(T, "heat_plan_sync_btn", "调整节奏", "調整節奏", "Tune Pace", "Anpassen", "Ajuster", "Темп", "ペース調整", "페이스 조정", "Ajustar", "ضبط الوتيرة")
+    _add(T, "step1_plan_sync_t", "按个人计划同步每日新词配额", "依個人計畫同步每日新詞配額", "Sync Daily Quota to Your Plan", "Tageslimit an Lernplan anpassen", "Synchroniser le quota quotidien", "Синхронизировать дневную норму", "学習プランに合わせて日次上限を同期", "학습 계획에 맞춰 일일 새 단어 동기화", "Sincronizar cuota diaria con tu plan", "مزامنة الحصة اليومية مع خطتك")
+    _add(T, "step1_plan_sync_tag", "计划联动", "計畫聯動", "Plan Sync", "Plan-Sync", "Plan actif", "По плану", "プラン連動", "계획 연동", "Plan activo", "مزامنة الخطة")
+    _add(T, "plan_algo_preview", "算法实时联动：推荐每日 {new_n} 新词 · FSRS 保留率 {ret}% · 3D 评估权重 读 {wr}% / 拼 {ws}% / 听 {wl}%", "演算法即時聯動：推薦每日 {new_n} 新詞 · FSRS 保留率 {ret}% · 3D 評估權重 讀 {wr}% / 拼 {ws}% / 聽 {wl}%", "Live algorithm linkage: ~{new_n} new/day · FSRS retention {ret}% · 3D weights Read {wr}% / Spell {ws}% / Listen {wl}%", "Algorithmus-Kopplung: ~{new_n} neu/Tag · FSRS {ret}% · 3D-Gewichte Lesen {wr}% / Schreiben {ws}% / Hören {wl}%", "Algorithme actif : ~{new_n} nouv./j · Rétention FSRS {ret}% · Poids 3D Lecture {wr}% / Orth. {ws}% / Écoute {wl}%", "Алгоритм: ~{new_n} новых/день · FSRS {ret}% · Веса 3D Чтение {wr}% / Письмо {ws}% / Слух {wl}%", "アルゴリズム連動：推奨 {new_n} 新語/日 · FSRS 記憶率 {ret}% · 3D重み 読 {wr}% / 綴 {ws}% / 聴 {wl}%", "알고리즘 실시간 연동: 권장 일 {new_n}개 · FSRS 기억률 {ret}% · 3D 비중 읽기 {wr}% / 철자 {ws}% / 듣기 {wl}%", "Algoritmo activo: ~{new_n} nuevas/día · FSRS {ret}% · Pesos 3D Lectura {wr}% / Escritura {ws}% / Escucha {wl}%", "ربط الخوارزمية: ~{new_n} كلمة/يوم · احتفاظ FSRS {ret}% · أوزان القراءة {wr}% / الإملاء {ws}% / الاستماع {wl}%")
+    _add(T, "plan_deck_rec_hint", "「{sc}」：每日约 {new_n} 新词 · 保留率 {ret}%", "「{sc}」：每日約 {new_n} 個新詞 · 保留率 {ret}%", "\"{sc}\": ~{new_n} new words/day · retention {ret}%", "„{sc}“: ca. {new_n} neue Wörter/Tag · Behaltensrate {ret}%", "« {sc} » : env. {new_n} nouveaux mots/jour · rétention {ret}%", "«{sc}»: ~{new_n} новых слов/день · удержание {ret}%", "「{sc}」：1日あたり約 {new_n} 新語 · 保持率 {ret}%", "'{sc}': 하루 약 {new_n}개 새 단어 · 유지율 {ret}%", "«{sc}»: ~{new_n} palabras nuevas/día · retención {ret}%", "«{sc}»: نحو {new_n} كلمة جديدة يوميًا · نسبة الاحتفاظ {ret}%")
+    _add(T, "plan_deck_apply_btn", "一键按计划填充", "一鍵依計畫填入", "Apply Plan", "Übernehmen", "Appliquer", "Применить", "プランを適用", "계획 적용", "Aplicar plan", "تطبيق الخطة")
+
+    # ---- Date Picker & Strict Target Date Validation ----
+    _add(T, "common_ok", "确定", "確定", "OK", "OK", "OK", "ОК", "OK", "확인", "Aceptar", "حسنًا")
+    _add(T, "plan_pick_date_btn", "选择日期", "選擇日期", "Calendar", "Kalender", "Calendrier", "Календарь", "日付を選択", "날짜 선택", "Calendario", "التقويم")
+    _add(T, "plan_pick_date_title", "选择目标达成日期", "選擇目標達成日期", "Choose Target Date", "Zieldatum wählen", "Choisir la date cible", "Выберите целевую дату", "目標達成日を選択", "목표 달성일 선택", "Elegir fecha objetivo", "اختر التاريخ المستهدف")
+    _add(T, "plan_pick_date_clear", "清空日期", "清空日期", "Clear Date", "Leeren", "Effacer", "Очистить", "クリア", "지우기", "Borrar", "مسح")
+    _add(T, "plan_date_bad_badge", "日期无效 · 请检查", "日期無效 · 請檢查", "Invalid Date", "Ungültiges Datum", "Date invalide", "Неверная дата", "無効な日付", "잘못된 날짜", "Fecha no válida", "تاريخ غير صالح")
+    _add(T, "plan_date_bad_body", "「{raw}」不是有效的完整日期，请填写正确的年-月-日（单月/单日无需补 0），或点击「选择日期」/「推荐日期」（建议 {rec}）。", "「{raw}」不是有效的完整日期，請填寫正確的年-月-日（單月/單日無需補 0），或點擊「選擇日期」/「推薦日期」（建議 {rec}）。", "\"{raw}\" is not a valid calendar date (use YYYY-MM-DD or click Calendar). Recommended date: {rec}.", "„{raw}“ ist kein gültiges Datum (Format JJJJ-MM-TT oder Kalender wählen). Vorschlag: {rec}.", "« {raw} » n'est pas une date valide (AAAA-MM-JJ ou Calendrier). Suggestion : {rec}.", "«{raw}» — некорректная дата (ГГГГ-ММ-ДД или выберите в календаре). Рекомендуется: {rec}.", "「{raw}」は無効な日付です（YYYY-MM-DD 形式または「日付を選択」をご利用ください）。推奨日：{rec}。", "'{raw}'은(는) 올바른 날짜가 아닙니다 (YYYY-MM-DD 입력 또는 날짜 선택). 추천일: {rec}.", "«{raw}» no es una fecha válida (usa AAAA-MM-DD o Calendario). Sugerencia: {rec}.", "«{raw}» ليس تاريخًا صالحًا (استخدم YYYY-MM-DD أو اختر من التقويم). المقترح: {rec}.")
+    _add(T, "plan_date_past_badge", "日期已过去", "日期已過去", "Date in the Past", "Datum liegt zurück", "Date dépassée", "Дата в прошлом", "過去の日付です", "지난 날짜입니다", "Fecha pasada", "تاريخ في الماضي")
+    _add(T, "plan_date_past_body", "目标日期 {date} 已经过去（必须晚于今天）。请点击「选择日期」重新挑选，或点击「推荐日期」（{rec}）。", "目標日期 {date} 已經過去（必須晚於今天）。請點擊「選擇日期」重新挑選，或點擊「推薦日期」（{rec}）。", "Target date {date} is already in the past (must be tomorrow or later). Pick a future date or use Auto Date ({rec}).", "Das Zieldatum {date} liegt in der Vergangenheit (mindestens morgen). Bitte neues Datum wählen oder Vorschlag ({rec}) nutzen.", "La date {date} est déjà passée (elle doit être ultérieure à aujourd'hui). Choisissez une date future ou {rec}.", "Дата {date} уже прошла (нужна дата не раньше завтра). Выберите будущую дату или нажмите «Автодата» ({rec}).", "目標日 {date} は過去の日付です（明日以降を指定してください）。「日付を選択」か推奨日（{rec}）をご利用ください。", "목표일 {date}은(는) 이미 지난 날짜입니다(내일 이후만 가능). 날짜를 다시 선택하거나 추천일({rec})을 눌러주세요.", "La fecha {date} ya pasó (debe ser posterior a hoy). Elige una fecha futura o pulsa Sugerir ({rec}).", "التاريخ {date} قد مضى بالفعل (يجب أن يكون بعد اليوم). اختر تاريخًا مستقبليًا أو اضغط المقترح ({rec}).")
+    _add(T, "plan_date_far_badge", "日期超出范围", "日期超出範圍", "Date Too Far", "Datum zu fern", "Date trop lointaine", "Слишком далеко", "期間が長すぎます", "날짜 범위 초과", "Fecha muy lejana", "تاريخ بعيد جدًا")
+    _add(T, "plan_date_far_body", "目标日期 {date} 超过 20 年，建议设置一个更具体的阶段性目标日期，或留空按每日节奏学习。", "目標日期 {date} 超過 20 年，建議設定一個更具體的階段性目標日期，或留空按每日節奏學習。", "Target date {date} is more than 20 years away. Choose a nearer milestone date or leave it blank for steady daily progress.", "Das Datum {date} liegt über 20 Jahre entfernt. Wählen Sie ein näheres Ziel oder lassen Sie das Feld leer.", "La date {date} dépasse 20 ans. Choisissez un objectif plus proche ou laissez vide.", "Дата {date} дальше 20 лет. Выберите более близкую цель или оставьте поле пустым.", "目標日 {date} は20年以上先です。より現実的な目標日を設定するか、空欄のままにしてください。", "목표일 {date}은(는) 20년 이후입니다. 더 가까운 목표일을 선택하거나 비워 두세요.", "La fecha {date} supera los 20 años. Elige una meta más cercana o déjala vacía.", "التاريخ {date} يتجاوز 20 عامًا. اختر هدفًا أقرب أو اتركه فارغًا.")
+    _add(T, "plan_date_past_toast", "目标日期必须晚于今天，请重新选择或清空留空", "目標日期必須晚於今天，請重新選擇或清空留空", "Target date must be in the future (tomorrow or later), or leave it blank.", "Das Zieldatum muss in der Zukunft liegen (ab morgen) oder leer bleiben.", "La date cible doit être ultérieure à aujourd'hui, ou laissée vide.", "Целевая дата должна быть позже сегодняшнего дня (или оставьте поле пустым).", "目標日は明日以降の日付を指定するか、空欄にしてください。", "목표 날짜는 내일 이후여야 합니다. 다시 선택하거나 비워 두세요.", "La fecha objetivo debe ser posterior a hoy, o quedar vacía.", "يجب أن يكون التاريخ المستهدف بعد اليوم، أو اتركه فارغًا.")
+    _add(T, "plan_date_far_toast", "目标日期请设置在 20 年以内，或留空按每日节奏推进", "目標日期請設定在 20 年以內，或留空按每日節奏推進", "Please pick a target date within 20 years, or leave it blank.", "Bitte wählen Sie ein Datum innerhalb von 20 Jahren oder lassen Sie es leer.", "Choisissez une date dans les 20 prochaines années, ou laissez vide.", "Выберите дату в пределах 20 лет или оставьте поле пустым.", "目標日は20年以内に設定するか、空欄にしてください。", "목표 날짜는 20년 이내로 설정하거나 비워 두세요.", "Elige una fecha dentro de los próximos 20 años o déjala vacía.", "يرجى اختيار تاريخ خلال 20 عامًا أو تركه فارغًا.")
+
+    # ---- Personalized Local Account, Greetings, Profile Manager & Engine Advanced Settings ----
+    _add(T, "onb_local_acct_sec", "本地账户与称呼", "本機帳戶與稱呼", "Local Account & Name", "Lokales Konto & Anrede", "Compte local et appellation", "Локальный аккаунт и обращение", "ローカルアカウントと呼び名", "로컬 계정 및 호칭", "Cuenta local y nombre", "الحساب المحلي والاسم")
+    _add(T, "onb_local_acct_desc", "学习数据默认保存在本地，支持创建多个独立本地学习档并随时切换。", "學習資料預設儲存在本機，支援建立多個獨立的本機學習檔並隨時切換。", "Study data is stored locally by default. You can create multiple independent local study profiles and switch between them anytime.", "Lerndaten werden standardmäßig lokal gespeichert. Sie können mehrere unabhängige lokale Lernprofile erstellen und jederzeit wechseln.", "Les données d'étude sont enregistrées localement par défaut. Vous pouvez créer plusieurs profils d'étude locaux indépendants et basculer entre eux à tout moment.", "Данные обучения по умолчанию хранятся локально. Можно создавать несколько независимых локальных профилей обучения и переключаться между ними в любое время.", "学習データは既定でローカルに保存されます。複数の独立したローカル学習プロファイルを作成し、いつでも切り替えられます。", "학습 데이터는 기본적으로 로컬에 저장됩니다. 여러 개의 독립적인 로컬 학습 프로필을 만들고 언제든지 전환할 수 있습니다.", "Los datos de estudio se guardan localmente de forma predeterminada. Puedes crear varios perfiles de estudio locales independientes y cambiar entre ellos en cualquier momento.", "تُحفظ بيانات الدراسة محليًا افتراضيًا. يمكنك إنشاء عدة ملفات تعريف دراسة محلية مستقلة والتبديل بينها في أي وقت.")
+    _add(T, "onb_display_name_lbl", "怎么称呼你：", "怎麼稱呼你：", "Your Name:", "Ihr Name:", "Votre nom :", "Как к вам обращаться:", "お名前（呼称）：", "호칭 / 이름:", "Tu nombre:", "اسمك:")
+    _add(T, "onb_display_name_ph", "输入你的名字或昵称（可选，如 Alex / 小林）", "輸入你的名字或暱稱（選填，如 Alex / 小林）", "Enter your name or nickname (optional)", "Namen oder Spitznamen eingeben (optional)", "Entrez votre prénom ou pseudo (facultatif)", "Введите имя или никнейм (необязательно)", "お名前またはニックネーム（任意）", "이름 또는 닉네임 입력 (선택)", "Escribe tu nombre o apodo (opcional)", "أدخل اسمك أو لقبك (اختياري)")
+    _add(T, "onb_cur_profile_lbl", "当前本地账户：{pname}", "目前本機帳戶：{pname}", "Current local account: {pname}", "Aktuelles lokales Konto: {pname}", "Compte local actuel : {pname}", "Текущая локальная учётная запись: {pname}", "現在のローカルアカウント：{pname}", "현재 로컬 계정: {pname}", "Cuenta local actual: {pname}", "الحساب المحلي الحالي: {pname}")
+    _add(T, "onb_manage_profile_btn", "新建 / 切换本地账户", "新建 / 切換本機帳戶", "Create / Switch Local Account", "Lokales Konto erstellen / wechseln", "Créer / changer de compte local", "Создать / сменить локальный профиль", "ローカルアカウント作成・切替", "로컬 계정 생성 / 전환", "Crear / cambiar cuenta local", "إنشاء / تبديل حساب محلي")
+    _add(T, "onb_cloud_sec", "设置你的云端同步账号", "設定你的雲端同步帳號", "Set up your cloud sync account", "Cloud-Sync-Konto einrichten", "Configurer votre compte de synchronisation cloud", "Настройте аккаунт облачной синхронизации", "クラウド同期アカウントを設定", "클라우드 동기화 계정 설정", "Configura tu cuenta de sincronización en la nube", "إعداد حساب المزامنة السحابية")
+    _add(T, "onb_p3_title_named", "准备就绪，{name}！查看核心功能并快速开始", "準備就緒，{name}！查看核心功能並快速開始", "You're all set, {name}! Explore key features and get started fast", "Alles bereit, {name}! Kernfunktionen ansehen und schnell loslegen", "Tout est prêt, {name} ! Découvrez les fonctions clés et démarrez vite", "Всё готово, {name}! Посмотрите основные функции и быстро начните", "準備完了、{name}さん！主要機能を確認してすぐに始めましょう", "준비 완료, {name}님! 핵심 기능을 살펴보고 빠르게 시작하세요", "¡Todo listo, {name}! Descubre las funciones clave y empieza rápido", "كل شيء جاهز، {name}! استعرض الميزات الأساسية وابدأ بسرعة")
+    _add(T, "onb_sync_connected", "已连接云端账号：{uname}（可随时点击顶部「同步」备份）", "已連接雲端帳號：{uname}（可隨時點擊頂部「同步」備份）", "Cloud sync connected: {uname} (click Sync on top bar anytime)", "Cloud verbunden: {uname} (jederzeit über Sync oben sichern)", "Synchro connectée : {uname} (cliquez sur Synchro en haut)", "Облако подключено: {uname} (нажмите «Синхр.» сверху)", "クラウド同期接続済み：{uname}（上部の「同期」からいつでも同期可能）", "클라우드 계정 연결됨: {uname} (상단 동기화 버튼으로 언제든 백업)", "Sincronización conectada: {uname} (usa Sincronizar arriba)", "تم ربط المزامنة السحابية: {uname} (انقر على مزامنة بالأعلى)")
+
+    _add(T, "greet_morning", "早上好，{name}", "早安，{name}", "Good morning, {name}", "Guten Morgen, {name}", "Bonjour, {name}", "Доброе утро, {name}", "おはようございます、{name}さん", "좋은 아침이에요, {name}님", "Buenos días, {name}", "صباح الخير، {name}")
+    _add(T, "greet_afternoon", "下午好，{name}", "午安，{name}", "Good afternoon, {name}", "Guten Tag, {name}", "Bon après-midi, {name}", "Добрый день, {name}", "こんにちは、{name}さん", "좋은 오후예요, {name}님", "Buenas tardes, {name}", "مساء الخير، {name}")
+    _add(T, "greet_evening", "晚上好，{name}", "晚安，{name}", "Good evening, {name}", "Guten Abend, {name}", "Bonsoir, {name}", "Добрый вечер, {name}", "こんばんは、{name}さん", "좋은 저녁이에요, {name}님", "Buenas noches, {name}", "مساء النور، {name}")
+    _add(T, "hero_welcome_named", "欢迎使用 Antiempty Desk，{name}", "歡迎使用 Antiempty Desk，{name}", "Welcome to Antiempty Desk, {name}", "Willkommen bei Antiempty Desk, {name}", "Bienvenue dans Antiempty Desk, {name}", "Добро пожаловать в Antiempty Desk, {name}", "Antiempty Desk へようこそ、{name}さん", "Antiempty Desk에 오신 것을 환영합니다, {name}님", "Bienvenido a Antiempty Desk, {name}", "مرحبًا بك في Antiempty Desk يا {name}")
+
+    _add(T, "pm_title", "本地账户管理", "本機帳戶管理", "Local Accounts", "Lokale Konten", "Comptes locaux", "Локальные профили", "ローカルアカウント管理", "로컬 계정 관리", "Cuentas locales", "إدارة الحسابات المحلية")
+    _add(T, "pm_sub", "每个本地账户拥有独立的学习记录、词库与个性化设置，全部保存在本机。", "每個本機帳戶擁有獨立的學習紀錄、詞庫與個人化設定，全部儲存在本機。", "Each local account keeps its own decks, history, and preferences privately on this device.", "Jedes lokale Konto speichert Stapel, Verlauf und Einstellungen getrennt auf diesem Gerät.", "Chaque compte local conserve ses propres paquets, son historique et ses réglages sur cet appareil.", "Каждый локальный профиль хранит колоды, историю и настройки отдельно на этом устройстве.", "各ローカルアカウントは単語帳・履歴・設定をそれぞれ独立してローカル保存します。", "각 로컬 계정은 단어장, 학습 기록, 설정을 기기에 독립적으로 저장합니다.", "Cada cuenta local guarda sus propios mazos, historial y ajustes en este dispositivo.", "يحتفظ كل حساب محلي بمجموعاته وسجلّه وإعداداته بشكل مستقل على هذا الجهاز.")
+    _add(T, "pm_name_sec", "个人称呼", "個人稱呼", "Display Name", "Anzeigename", "Nom d'affichage", "Отображаемое имя", "表示名（呼称）", "표시 이름 (호칭)", "Nombre para mostrar", "الاسم المعروض")
+    _add(T, "pm_name_lbl", "我的称呼：", "我的稱呼：", "Your Name:", "Ihr Name:", "Votre nom :", "Ваше имя:", "呼称：", "내 이름:", "Tu nombre:", "اسمك:")
+    _add(T, "pm_name_save", "保存称呼", "儲存稱呼", "Save Name", "Speichern", "Enregistrer", "Сохранить", "名前を保存", "이름 저장", "Guardar", "حفظ الاسم")
+    _add(T, "pm_name_saved", "已更新称呼为「{name}」", "已更新稱呼為「{name}」", "Display name updated to \"{name}\"", "Name aktualisiert: „{name}“", "Nom mis à jour : « {name} »", "Имя обновлено: «{name}»", "呼称を「{name}」に更新しました", "이름이 '{name}'(으)로 저장되었습니다", "Nombre actualizado a «{name}»", "تم تحديث الاسم إلى «{name}»")
+    _add(T, "pm_name_cleared", "已清空自定义称呼", "已清空自訂稱呼", "Custom display name cleared", "Benutzerdefinierter Name gelöscht", "Nom personnalisé effacé", "Пользовательское имя очищено", "カスタム呼称をクリアしました", "사용자 지정 이름이 초기화되었습니다", "Nombre personalizado borrado", "تم مسح الاسم المخصص")
+    _add(T, "pm_list_sec", "本机学习档列表", "本機學習檔清單", "Local Profiles on This Device", "Lokale Profile auf diesem Gerät", "Profils locaux sur cet appareil", "Локальные профили на устройстве", "この端末のローカルプロファイル", "이 기기의 로컬 프로필 목록", "Perfiles locales en este dispositivo", "الملفات المحلية على هذا الجهاز")
+    _add(T, "pm_active_tag", "当前使用", "目前使用", "Active", "Aktiv", "Actif", "Активен", "使用中", "사용 중", "Activo", "نشط")
+    _add(T, "pm_btn_switch", "切换并打开", "切換並開啟", "Switch & Open", "Wechseln", "Basculer", "Переключить", "切り替えて開く", "전환 및 열기", "Cambiar y abrir", "تبديل وفتح")
+    _add(T, "pm_btn_create", "新建账户", "新建帳戶", "New Account", "Neu erstellen", "Nouveau compte", "Создать", "新規作成", "새 계정", "Nueva cuenta", "حساب جديد")
+    _add(T, "pm_btn_rename", "重命名", "重新命名", "Rename", "Umbenennen", "Renommer", "Переименовать", "名前変更", "이름 변경", "Renombrar", "إعادة تسمية")
+    _add(T, "pm_btn_delete", "删除", "刪除", "Delete", "Löschen", "Supprimer", "Удалить", "削除", "삭제", "Eliminar", "حذف")
+    _add(T, "pm_btn_backups", "打开备份目录", "開啟備份目錄", "Backups Folder", "Sicherungsordner", "Dossier sauvegardes", "Папка резервных копий", "バックアップフォルダ", "백업 폴더 열기", "Carpeta de copias", "مجلد النسخ الاحتياطي")
+    _add(T, "pm_create_title", "新建本地账户", "新建本機帳戶", "Create Local Account", "Neues lokales Konto", "Créer un compte local", "Новый локальный профиль", "新規ローカルアカウント", "새 로컬 계정 만들기", "Crear cuenta local", "إنشاء حساب محلي")
+    _add(T, "pm_create_prompt", "请输入新本地账户名称（将同时作为独立学习档名称）：", "請輸入新本機帳戶名稱（將同時作為獨立學習檔名稱）：", "Enter a name for the new local account:", "Namen für das neue lokale Konto eingeben:", "Entrez un nom pour le nouveau compte local :", "Введите имя нового локального профиля:", "新しいローカルアカウント名を入力してください：", "새 로컬 계정 이름을 입력하세요:", "Introduce un nombre para la nueva cuenta local:", "أدخل اسمًا للحساب المحلي الجديد:")
+    _add(T, "pm_create_ph", "例如：Alex、德语专攻、备考档", "例如：Alex、德語專攻、備考檔", "e.g., Alex, German Study, Exam Prep", "z. B. Alex, Deutsch, Prüfung", "ex. Alex, Allemand, Examen", "Напр.: Alex, Немецкий, Экзамен", "例：Alex、ドイツ語用、試験対策", "예: Alex, 독일어 공부, 시험 대비", "Ej.: Alex, Alemán, Examen", "مثال: Alex أو دراسة الألمانية")
+    _add(T, "pm_rename_title", "重命名本地账户", "重新命名本機帳戶", "Rename Local Account", "Lokales Konto umbenennen", "Renommer le compte local", "Переименовать профиль", "ローカルアカウント名を変更", "로컬 계정 이름 변경", "Renombrar cuenta local", "إعادة تسمية الحساب المحلي")
+    _add(T, "pm_rename_prompt", "将本地账户「{old}」重命名为：", "將本機帳戶「{old}」重新命名為：", "Rename local account \"{old}\" to:", "Lokales Konto „{old}“ umbenennen in:", "Renommer le compte « {old} » en :", "Новое имя для профиля «{old}»:", "ローカルアカウント「{old}」の新しい名前：", "로컬 계정 '{old}'의 새 이름:", "Renombrar cuenta «{old}» a:", "إعادة تسمية الحساب «{old}» إلى:")
+    _add(T, "pm_err_empty", "账户名称不能为空", "帳戶名稱不能為空", "Account name cannot be empty", "Kontoname darf nicht leer sein", "Le nom ne peut pas être vide", "Имя профиля не может быть пустым", "アカウント名は空にできません", "계정 이름은 비워 둘 수 없습니다", "El nombre no puede estar vacío", "لا يمكن أن يكون الاسم فارغًا")
+    _add(T, "pm_err_invalid", "账户名称不能包含特殊路径字符（<>:\"/\\|?*）或使用保留名", "帳戶名稱不能包含特殊路徑字元（<>:\"/\\|?*）或使用保留名", "Name cannot contain path characters (<>:\"/\\|?*) or reserved names", "Ungültige Zeichen (<>:\"/\\|?*) oder reservierter Name", "Caractères interdits (<>:\"/\\|?*) ou nom réservé", "Недопустимые символы (<>:\"/\\|?*) или системное имя", "使用できない記号（<>:\"/\\|?*）または予約名が含まれています", "허용되지 않는 문자(<>:\"/\\|?*) 또는 예약된 이름입니다", "Caracteres no permitidos (<>:\"/\\|?*) o nombre reservado", "يحتوي الاسم على رموز غير مسموحة أو اسم محجوز")
+    _add(T, "pm_err_exists", "已存在同名的本地账户", "已存在同名的本機帳戶", "A local account with this name already exists", "Ein Konto mit diesem Namen existiert bereits", "Un compte portant ce nom existe déjà", "Профиль с таким именем уже существует", "同じ名前のローカルアカウントが既に存在します", "이미 같은 이름의 로컬 계정이 존재합니다", "Ya existe una cuenta local con ese nombre", "يوجد حساب محلي بهذا الاسم بالفعل")
+    _add(T, "pm_del_title", "删除本地账户", "刪除本機帳戶", "Delete Local Account", "Lokales Konto löschen", "Supprimer le compte local", "Удалить локальный профиль", "ローカルアカウントを削除", "로컬 계정 삭제", "Eliminar cuenta local", "حذف الحساب المحلي")
+    _add(T, "pm_del_confirm", "确定永久删除本地账户「{name}」及其所有词库和学习记录吗？此操作无法撤销。", "確定永久刪除本機帳戶「{name}」及其所有詞庫和學習紀錄嗎？此操作無法復原。", "Permanently delete local account \"{name}\" and all of its decks and history? This cannot be undone.", "Lokales Konto „{name}“ samt aller Stapel und Daten dauerhaft löschen? Nicht rückgängig machbar.", "Supprimer définitivement le compte « {name} » ainsi que tous ses paquets et données ?", "Удалить локальный профиль «{name}» со всеми колодами и историей? Действие необратимо.", "ローカルアカウント「{name}」とすべての単語帳・履歴を完全に削除しますか？元に戻せません。", "로컬 계정 '{name}' 및 모든 단어장과 기록을 영구 삭제할까요? 되돌릴 수 없습니다.", "¿Eliminar permanentemente la cuenta «{name}» con todos sus mazos e historial?", "هل تريد حذف الحساب المحلي «{name}» وجميع مجموعاته وسجلاته نهائيًا؟ لا يمكن التراجع.")
+    _add(T, "pm_switch_after_create", "已创建本地账户「{name}」，是否立即切换过去？", "已建立本機帳戶「{name}」，是否立即切換過去？", "Created local account \"{name}\". Switch to it now?", "Konto „{name}“ erstellt. Jetzt dorthin wechseln?", "Compte « {name} » créé. Basculer maintenant ?", "Профиль «{name}» создан. Переключиться сейчас?", "ローカルアカウント「{name}」を作成しました。今すぐ切り替えますか？", "로컬 계정 '{name}'이(가) 생성되었습니다. 지금 전환할까요?", "Cuenta «{name}» creada. ¿Cambiar a ella ahora?", "تم إنشاء الحساب المحلي «{name}». هل تريد التبديل إليه الآن؟")
+    _add(T, "pm_created_toast", "已创建本地账户「{name}」", "已建立本機帳戶「{name}」", "Local account \"{name}\" created", "Konto „{name}“ erstellt", "Compte « {name} » créé", "Профиль «{name}» создан", "ローカルアカウント「{name}」を作成しました", "로컬 계정 '{name}' 생성 완료", "Cuenta «{name}» creada", "تم إنشاء الحساب المحلي «{name}»")
+    _add(T, "pm_renamed_toast", "已重命名为「{name}」", "已重新命名為「{name}」", "Renamed to \"{name}\"", "Umbenannt in „{name}“", "Renommé en « {name} »", "Переименовано в «{name}»", "「{name}」に名前を変更しました", "'{name}'(으)로 이름이 변경되었습니다", "Renombrado a «{name}»", "تمت إعادة التسمية إلى «{name}»")
+    _add(T, "pm_deleted_toast", "已删除本地账户「{name}」", "已刪除本機帳戶「{name}」", "Deleted local account \"{name}\"", "Konto „{name}“ gelöscht", "Compte « {name} » supprimé", "Профиль «{name}» удалён", "ローカルアカウント「{name}」を削除しました", "로컬 계정 '{name}' 삭제됨", "Cuenta «{name}» eliminada", "تم حذف الحساب المحلي «{name}»")
+    _add(T, "pm_switching_toast", "正在切换到「{name}」…", "正在切換到「{name}」…", "Switching to \"{name}\"…", "Wechsle zu „{name}“…", "Passage à « {name} »…", "Переключение на «{name}»…", "「{name}」へ切り替えています…", "'{name}'(으)로 전환 중…", "Cambiando a «{name}»…", "جارٍ التبديل إلى «{name}»…")
+
+    _add(T, "eng_title", "底层引擎高级设置", "底層引擎進階設定", "Advanced Engine Settings", "Erweiterte Engine-Einstellungen", "Paramètres avancés du moteur", "Расширенные настройки движка", "エンジン詳細設定", "고급 엔진 설정", "Ajustes avanzados del motor", "إعدادات المحرك المتقدمة")
+    _add(T, "eng_sub", "管理图形渲染驱动、全局界面缩放、调度日程切分与本地自动备份策略", "管理圖形渲染驅動、全域介面縮放、排程日程切分與本機自動備份策略", "Configure graphics driver, UI scaling, scheduling rollover, and local auto-backup retention", "Grafiktreiber, UI-Skalierung, Tageswechsel und lokale Sicherungsregeln konfigurieren", "Configurer le pilote graphique, l'échelle UI, le changement de jour et les sauvegardes automatiques", "Настройка графического драйвера, масштаба, смены дня и автосохранения", "描画ドライバ・UI倍率・日付切替・自動バックアップ設定を管理します", "그래픽 드라이버, UI 배율, 날짜 전환 및 로컬 자동 백업 정책을 관리합니다", "Configura el controlador gráfico, escala UI, cambio de día y copias automáticas", "إدارة محرك العرض وتكبير الواجهة وتبديل اليوم وسياسة النسخ الاحتياطي التلقائي")
+    _add(T, "eng_sec_display", "显示与图形渲染", "顯示與圖形渲染", "Display & Graphics", "Anzeige & Grafik", "Affichage et rendu", "Отображение и графика", "表示とグラフィック描画", "디스플레이 및 그래픽", "Pantalla y gráficos", "العرض والرسوميات")
+    _add(T, "eng_video_lbl", "显示驱动：", "顯示驅動：", "Video Driver:", "Grafiktreiber:", "Pilote vidéo :", "Видеодрайвер:", "描画ドライバ：", "비디오 드라이버:", "Controlador de vídeo:", "محرك العرض:")
+    _add(T, "eng_video_d3d", "Direct3D（Windows 默认）", "Direct3D（Windows 預設）", "Direct3D (Windows Default)", "Direct3D (Windows-Standard)", "Direct3D (Windows par défaut)", "Direct3D (по умолчанию Windows)", "Direct3D（Windows 既定）", "Direct3D (Windows 기본)", "Direct3D (predeterminado)", "Direct3D (افتراضي)")
+    _add(T, "eng_video_gl", "OpenGL（兼容模式）", "OpenGL（相容模式）", "OpenGL (Compatibility)", "OpenGL (Kompatibilität)", "OpenGL (Compatibilité)", "OpenGL (совместимость)", "OpenGL（互換モード）", "OpenGL (호환 모드)", "OpenGL (compatibilidad)", "OpenGL (التوافق)")
+    _add(T, "eng_video_angle", "ANGLE", "ANGLE", "ANGLE", "ANGLE", "ANGLE", "ANGLE", "ANGLE", "ANGLE", "ANGLE", "ANGLE")
+    _add(T, "eng_video_vulkan", "Vulkan", "Vulkan", "Vulkan", "Vulkan", "Vulkan", "Vulkan", "Vulkan", "Vulkan", "Vulkan", "Vulkan")
+    _add(T, "eng_video_sw", "软件渲染（低功耗 / 排错）", "軟體渲染（低功耗 / 排錯）", "Software (Safe Fallback)", "Software-Rendering (Sicher)", "Rendu logiciel (Secours)", "Программный (безопасный)", "ソフトウェア描画（安全）", "소프트웨어 렌더링 (안전)", "Software (seguro)", "عرض برمجي (آمن)")
+    _add(T, "eng_scale_lbl", "界面缩放：", "介面縮放：", "UI Scale:", "UI-Skalierung:", "Échelle de l'interface :", "Масштаб интерфейса:", "UI 拡大率：", "UI 배율:", "Escala de interfaz:", "حجم الواجهة:")
+    _add(T, "eng_reduce_motion", "减少界面动效（降低过渡动画，适合低性能设备）", "減少介面動效（降低過渡動畫，適合低效能裝置）", "Reduce motion (minimal transitions for lighter performance)", "Bewegungen reduzieren (weniger Animationen)", "Réduire les animations de l'interface", "Уменьшить анимации интерфейса", "モーションを減らす（アニメーションを最小化）", "애니메이션 줄이기 (저사양 기기 권장)", "Reducir animaciones de la interfaz", "تقليل حركات الواجهة")
+    _add(T, "eng_reset_win", "重置所有窗口位置与大小", "重設所有視窗位置與大小", "Reset Window Sizes & Positions", "Fenstergrößen zurücksetzen", "Réinitialiser la taille des fenêtres", "Сбросить размеры и позиции окон", "ウィンドウサイズと位置をリセット", "모든 창 크기 및 위치 초기화", "Restablecer tamaño de ventanas", "إعادة ضبط أحجام النوافذ")
+    _add(T, "eng_reset_win_ok", "已重置窗口位置与大小，下次打开窗口将恢复默认布局", "已重設視窗位置與大小，下次開啟視窗將恢復預設版面", "Window sizes and positions reset to defaults", "Fenstergrößen wurden zurückgesetzt", "Tailles et positions des fenêtres réinitialisées", "Размеры и позиции окон сброшены", "ウィンドウサイズと位置をリセットしました", "창 크기와 위치가 기본값으로 초기화되었습니다", "Tamaño y posición de ventanas restablecidos", "تمت إعادة ضبط أحجام ومواقع النوافذ")
+    _add(T, "eng_sec_sched", "记忆调度与专注引擎", "記憶排程與專注引擎", "Scheduling & Review Engine", "Zeitplanung & Lern-Engine", "Planification et moteur d'étude", "Планировщик и движок повторения", "スケジューリングと学習エンジン", "스케줄링 및 복습 엔진", "Motor de programación y estudio", "محرك الجدولة والمراجعة")
+    _add(T, "eng_rollover_lbl", "新一天切换时间：", "新一天切換時間：", "Next Day Starts At:", "Neuer Tag beginnt um:", "Nouveau jour à partir de :", "Начало нового дня:", "日付の切替時刻：", "하루 시작 시각:", "El nuevo día empieza a las:", "بداية اليوم الجديد:")
+    _add(T, "eng_rollover_sfx", " 点（午夜后小时）", " 點（午夜後小時）", " h past midnight", " Uhr nach Mitternacht", " h après minuit", " ч после полуночи", " 時（深夜0時基準）", "시 (자정 기준)", " h tras medianoche", " ساعة بعد منتصف الليل")
+    _add(T, "eng_learnahead_lbl", "提前学习上限：", "提前學習上限：", "Learn Ahead Limit:", "Vorauslernen-Limit:", "Limite d'apprentissage anticipé :", "Лимит опережающего изучения:", "先取り学習の上限：", "미리 학습 제한:", "Límite de adelanto:", "حد التعلّم المسبق:")
+    _add(T, "eng_min_sfx", " 分钟", " 分鐘", " min", " Min.", " min", " мин", " 分", "분", " min", " دقيقة")
+    _add(T, "eng_timebox_lbl", "单次专注计时：", "單次專注計時：", "Timebox Limit (0 = off):", "Zeitlimit (0 = aus):", "Minuteur de session (0 = désactivé) :", "Таймер сессии (0 = выкл):", "タイムボックス（0で無効）：", "집중 타이머 (0 = 끔):", "Límite de tiempo (0 = desact.):", "مؤقت التركيز (0 = إيقاف):")
+    _add(T, "eng_interrupt_audio", "翻面或作答时自动打断当前正在播放的语音", "翻面或作答時自動打斷目前正在播放的語音", "Interrupt current audio playback when answering", "Laufendes Audio beim Antworten unterbrechen", "Interrompre l'audio en cours lors de la réponse", "Прерывать текущее аудио при ответе", "解答時に再生中の音声を自動停止する", "답변 시 재생 중인 음성 자동 중단", "Interrumpir el audio actual al responder", "إيقاف الصوت الجاري عند الإجابة")
+    _add(T, "eng_sec_backup", "本地自动备份策略", "本機自動備份策略", "Local Automatic Backups", "Lokale automatische Sicherungen", "Sauvegardes automatiques locales", "Локальное авторезервирование", "ローカル自動バックアップ設定", "로컬 자동 백업 정책", "Copias de seguridad automáticas", "النسخ الاحتياطي التلقائي المحلي")
+    _add(T, "eng_bk_interval_lbl", "最小备份间隔：", "最小備份間隔：", "Minimum Interval:", "Mindestintervall:", "Intervalle minimal :", "Минимальный интервал:", "最小バックアップ間隔：", "최소 백업 간격:", "Intervalo mínimo:", "الفاصل الزمني الأدنى:")
+    _add(T, "eng_bk_daily_lbl", "每日保留：", "每日保留：", "Daily:", "Täglich:", "Quotidiens :", "Дневных:", "日次保持：", "일간 보관:", "Diarias:", "يوميًا:")
+    _add(T, "eng_bk_weekly_lbl", "每周保留：", "每週保留：", "Weekly:", "Wöchentlich:", "Hebdo :", "Недельных:", "週次保持：", "주간 보관:", "Semanales:", "أسبوعيًا:")
+    _add(T, "eng_bk_monthly_lbl", "每月保留：", "每月保留：", "Monthly:", "Monatlich:", "Mensuels :", "Месячных:", "月次保持：", "월간 보관:", "Mensuales:", "شهريًا:")
+    _add(T, "eng_restart_note", "部分底层设置将在重启 Antiempty Desk 后生效。", "部分底層設定將在重啟 Antiempty Desk 後生效。", "Some engine settings take effect after restarting Antiempty Desk.", "Einige Einstellungen werden nach einem Neustart von Antiempty Desk wirksam.", "Certains paramètres prendront effet après le redémarrage d'Antiempty Desk.", "Некоторые настройки вступят в силу после перезапуска Antiempty Desk.", "一部の設定は Antiempty Desk の再起動後に反映されます。", "일부 엔진 설정은 Antiempty Desk를 다시 시작한 후 적용됩니다.", "Algunos ajustes surtirán efecto tras reiniciar Antiempty Desk.", "تسري بعض إعدادات المحرك بعد إعادة تشغيل Antiempty Desk.")
+    _add(T, "eng_saved_toast", "底层引擎设置已保存", "底層引擎設定已儲存", "Engine settings saved", "Engine-Einstellungen gespeichert", "Paramètres du moteur enregistrés", "Настройки движка сохранены", "エンジン設定を保存しました", "엔진 설정이 저장되었습니다", "Ajustes del motor guardados", "تم حفظ إعدادات المحرك")
+
+    # ---- v1.0.06: Deck Rhythm Dialog Upgrade, Finished Overview Word Preview, Stats Vocab Book & Unified Terminology ----
+    _add(T, "deck_hdr_vocab_lib", "词库", "詞庫", "Vocabulary Decks", "Wortschatz", "Listes de vocabulaire", "Словари", "単語帳", "단어장", "Mazos de vocabulario", "قوائم المفردات")
+    _add(T, "plan_dlg_heading", "学习节奏与计划", "學習節奏與計畫", "Study Pace & Schedule", "Lerntempo & Zeitplan", "Rythme et plan d'étude", "Темп и план обучения", "学習ペースとスケジュール", "학습 페이스 및 계획", "Ritmo y plan de estudio", "وتيرة وخطة الدراسة")
+    _add(T, "plan_deck_lbl", "当前词库：", "目前詞庫：", "Target Deck:", "Aktueller Stapel:", "Paquet ciblé :", "Текущий словарь:", "対象単語帳：", "대상 단어장:", "Mazo actual:", "المجموعة الحالية:")
+    _add(T, "plan_preset_lbl", "排期方案：", "排期方案：", "Schedule Preset:", "Zeitplan-Vorlage:", "Modèle de plan :", "Схема расписания:", "スケジュール案：", "스케줄 프리셋:", "Plan de horarios:", "نموذج الجدولة:")
+    _add(T, "plan_clone_preset_btn", "创建独立方案", "建立獨立方案", "Dedicated Preset", "Eigene Vorlage", "Modèle dédié", "Отдельная схема", "独立プラン作成", "독립 프리셋", "Plan independiente", "نموذج مستقل")
+    _add(T, "plan_cloned_toast", "已为「{name}」创建独立排期方案，修改参数不会影响其他词库", "已為「{name}」建立獨立排期方案，修改參數不會影響其他詞庫", "Created dedicated preset for \"{name}\" — edits won't affect other decks", "Eigene Vorlage für „{name}“ erstellt – andere Stapel bleiben unberührt", "Modèle dédié créé pour « {name} » — les autres paquets restent inchangés", "Создана отдельная схема для «{name}» — другие словари не затронуты", "「{name}」専用の独立プランを作成しました（他の単語帳に影響しません）", "'{name}' 전용 독립 프리셋을 생성했습니다 (다른 단어장에 영향 없음)", "Plan independiente creado para «{name}» sin afectar otros mazos", "تم إنشاء نموذج مستقل لـ «{name}» دون التأثير على المجموعات الأخرى")
+    _add(T, "plan_adv_btn", "高级排期参数…", "進階排期參數…", "Advanced Scheduling…", "Erweiterte Planung…", "Paramètres avancés…", "Расширенные параметры…", "高度なスケジュール設定…", "고급 스케줄 설정…", "Ajustes avanzados…", "إعدادات الجدولة المتقدمة…")
+    _add(T, "plan_adv_title", "高级排期与 FSRS 参数", "進階排期與 FSRS 參數", "Advanced Scheduling & FSRS", "Erweiterte Planung & FSRS", "Planification avancée et FSRS", "Расширенная планировка FSRS", "高度なスケジュール・FSRS設定", "고급 스케줄 및 FSRS 설정", "Programación avanzada y FSRS", "الجدولة المتقدمة وFSRS")
+    _add(T, "plan_adv_sub", "精细调节方案与排期「{preset}」", "精細調整方案與排程「{preset}」", "Fine-tune the plan and schedule for \"{preset}\"", "Plan und Zeitplan für „{preset}“ feinjustieren", "Ajuster finement le plan et le calendrier « {preset} »", "Тонкая настройка плана и расписания «{preset}»", "プランとスケジュール「{preset}」を細かく調整", "계획 및 일정 「{preset}」 세부 조정", "Ajustar con precisión el plan y la programación de «{preset}»", "ضبط دقيق للخطة والجدول الزمني «{preset}»")
+    _add(T, "plan_adv_learn_steps", "新词学习步骤（分钟）：", "新詞學習步驟（分鐘）：", "Learning Steps (min):", "Lernschritte (Min.):", "Étapes d'apprentissage (min) :", "Шаги изучения (мин):", "新規学習ステップ（分）：", "새 단어 학습 단계 (분):", "Pasos aprendizaje (min):", "خطوات التعلّم (دقيقة):")
+    _add(T, "plan_adv_relearn_steps", "遗忘重学步骤（分钟）：", "遺忘重學步驟（分鐘）：", "Relearning Steps (min):", "Wiederlernschritte (Min.):", "Étapes de réapprentissage (min) :", "Шаги переучивания (мин):", "再学習ステップ（分）：", "재학습 단계 (분):", "Pasos reaprendizaje (min):", "خطوات إعادة التعلّم (دقيقة):")
+    _add(T, "plan_adv_steps_ph", "例如 1 10（多个数字用空格隔开）", "例如 1 10（多個數字用空格隔開）", "e.g., 1 10 (space-separated minutes)", "z. B. 1 10 (Minuten mit Leerzeichen)", "ex. 1 10 (minutes séparées par espace)", "Напр. 1 10 (минуты через пробел)", "例：1 10（スペース区切り・分単位）", "예: 1 10 (공백으로 구분, 분 단위)", "Ej.: 1 10 (minutos separados por espacio)", "مثال: 1 10 (دقائق مفصولة بمسافة)")
+    _add(T, "plan_adv_max_ivl", "最长复习间隔（天）：", "最長複習間隔（天）：", "Maximum Interval (days):", "Max. Intervall (Tage):", "Intervalle maximum (jours) :", "Макс. интервал (дней):", "最大復習間隔（日）：", "최대 복습 간격 (일):", "Intervalo máximo (días):", "أقصى فاصل مراجعة (أيام):")
+    _add(T, "plan_adv_leech_fails", "顽固词遗忘阈值（次）：", "頑固詞遺忘閾值（次）：", "Leech Threshold (lapses):", "Lernbremse nach (Fehlern):", "Seuil de sangsue (oublis) :", "Порог трудного слова:", "苦手語しきい値（忘却回数）：", "어려운 단어 임계값 (오답 수):", "Umbral de dificultad (fallos):", "حد الكلمة الصعبة (أخطاء):")
+    _add(T, "plan_adv_new_order", "新词推送顺序：", "新詞推送順序：", "New Word Order:", "Reihenfolge neuer Wörter:", "Ordre des nouveaux mots :", "Порядок новых слов:", "新規単語の出題順：", "새 단어 출제 순서:", "Orden de palabras nuevas:", "ترتيب الكلمات الجديدة:")
+    _add(T, "plan_adv_order_added", "按词库顺序（推荐）", "按詞庫順序（推薦）", "Deck Order (Recommended)", "Stapel-Reihenfolge (Empfohlen)", "Ordre du paquet (Conseillé)", "По порядку словаря (Реком.)", "単語帳の順番通り（推奨）", "단어장 순서대로 (권장)", "Orden del mazo (Recomendado)", "حسب ترتيب المجموعة (موصى به)")
+    _add(T, "plan_adv_order_random", "随机打乱顺序", "隨機打亂順序", "Random Order", "Zufällige Reihenfolge", "Ordre aléatoire", "Случайный порядок", "ランダム順", "무작위 순서", "Orden aleatorio", "ترتيب عشوائي")
+    _add(T, "plan_adv_bury_new", "同日自动分散同一词条的新词兄弟项", "同日自動分散同一詞條的新詞兄弟項", "Bury related new siblings until next day", "Verwandte neue Karten bis morgen aussetzen", "Reporter les cartes sœurs nouvelles au lendemain", "Разносить связанные новые слова по дням", "関連する新規カードを翌日に自動分散する", "연관된 새 단어를 다음 날로 자동 분산", "Posponer tarjetas nuevas relacionadas al día siguiente", "تأجيل الكلمات الجديدة المرتبطة لليوم التالي")
+    _add(T, "plan_adv_bury_rev", "同日自动分散同一词条的复习兄弟项", "同日自動分散同一詞條的複習兄弟項", "Bury related review siblings until next day", "Verwandte Wiederholungen bis morgen aussetzen", "Reporter les révisions sœurs au lendemain", "Разносить связанные повторения по дням", "関連する復習カードを翌日に自動分散する", "연관된 복습 단어를 다음 날로 자동 분산", "Posponer repasos relacionados al día siguiente", "تأجيل المراجعات المرتبطة لليوم التالي")
+    _add(T, "plan_adv_saved_toast", "高级排期参数已更新，点击「保存并生效」写入方案", "進階排期參數已更新，點擊「儲存並生效」寫入方案", "Advanced parameters updated — click Save to apply", "Erweiterte Parameter aktualisiert – zum Anwenden speichern", "Paramètres avancés prêts — cliquez sur Enregistrer", "Параметры обновлены — нажмите «Сохранить»", "高度設定を更新しました。「保存して適用」で反映されます", "고급 설정이 반영되었습니다. '저장 및 적용'을 눌러 확정하세요", "Parámetros actualizados — pulsa Guardar para aplicar", "تم تحديث الإعدادات المتقدمة — انقر حفظ للتطبيق")
+    _add(T, "plan_filtered_toast", "当前为临时练习会话，请在上方切换至正式词库进行节奏调整", "目前為臨時練習會話，請在上方切換至正式詞庫進行節奏調整", "Temporary practice session active — switch to a regular deck to edit pace", "Temporäre Übung aktiv – wählen Sie einen regulären Stapel", "Session temporaire active — choisissez un paquet standard", "Активна временная сессия — выберите обычный словарь", "臨時練習中です。通常の単語帳を選んでペース調整してください", "임시 연습 중입니다. 일반 단어장을 선택해 페이스를 조정하세요", "Sesión temporal activa — elige un mazo normal para ajustar el ritmo", "جلسة مؤقتة نشطة — اختر مجموعة عادية لضبط الوتيرة")
+
+    _add(T, "ov_bot_plan", "调整学习节奏", "調整學習節奏", "Tune Study Pace", "Lerntempo anpassen", "Ajuster le rythme", "Настроить темп", "ペース調整", "학습 페이스 조정", "Ajustar ritmo", "ضبط الوتيرة")
+    _add(T, "ov_bot_practice", "按组与自由练习", "按組與自由練習", "Groups & Free Practice", "Gruppen & Freies Üben", "Groupes & Pratique libre", "Группы и практика", "グループ・自由練習", "그룹 및 자유 학습", "Grupos y práctica libre", "المجموعات والتدريب الحر")
+    _add(T, "ov_bot_enrich", "补全发音与释义", "補全發音與釋義", "Enrich Audio & Info", "Audio & Infos ergänzen", "Compléter audio & sens", "Дополнить аудио и смысл", "音声・訳を補完", "발음 및 뜻 보완", "Completar audio y datos", "إكمال النطق والبيانات")
+
+    _add(T, "fin_rebrush", "重刷一遍", "重刷一遍", "Replay Deck", "Noch einmal üben", "Revoir la liste", "Повторить заново", "もう一度おさらい", "한 번 더 복습", "Repasar de nuevo", "إعادة المراجعة")
+    _add(T, "fin_rebrush_tip", "不修改 FSRS 正式记忆排期，立即把本词库再过一遍", "不修改 FSRS 正式記憶排期，立即把本詞庫再過一遍", "Quickly drill this deck again without changing your FSRS schedule", "Diesen Stapel sofort wiederholen ohne den FSRS-Zeitplan zu ändern", "Réviser ce paquet immédiatement sans modifier votre planning FSRS", "Быстро пройти этот словарь ещё раз без изменения расписания FSRS", "FSRS スケジュールを変えずに、この単語帳をもう一度復習します", "FSRS 일정을 변경하지 않고 이 단어장을 바로 한 번 더 연습합니다", "Repasa este mazo al instante sin alterar tu calendario FSRS", "تدرّب على هذه المجموعة مجددًا فورًا دون تغيير جدولة FSRS")
+    _add(T, "fin_words_title", "词库速览", "詞庫速覽", "Quick Word Review", "Wort-Schnellübersicht", "Aperçu rapide des mots", "Быстрый просмотр слов", "単語クイック確認", "단어 빠른 훑어보기", "Vista rápida de palabras", "استعراض سريع للكلمات")
+    _add(T, "fin_tab_today", "今日已学", "今日已學", "Studied Today", "Heute gelernt", "Étudiés aujourd'hui", "Изучено сегодня", "今日学んだ単語", "오늘 학습", "Estudiadas hoy", "دُرست اليوم")
+    _add(T, "fin_tab_tomorrow", "明日计划", "明日計畫", "Due Tomorrow", "Morgen fällig", "Prévus demain", "План на завтра", "明日の予定", "내일 예정", "Para mañana", "خطة الغد")
+    _add(T, "fin_tab_all", "全部单词", "全部單詞", "All Words", "Alle Wörter", "Tous les mots", "Все слова", "すべての単語", "전체 단어", "Todas las palabras", "كل الكلمات")
+    _add(T, "fin_words_search_ph", "快速筛选词条或释义…", "快速篩選詞條或釋義…", "Filter words or meanings…", "Wörter oder Bedeutungen filtern…", "Filtrer mots ou définitions…", "Фильтр слов и значений…", "単語・意味で絞り込み…", "단어 또는 뜻 검색…", "Filtrar palabras o significados…", "تصفية الكلمات أو المعاني…")
+    _add(T, "fin_words_empty_today", "今天还没有在此词库产生复习记录，可切换到「明日计划」或「全部单词」快速浏览。", "今天還沒有在此詞庫產生複習記錄，可切換到「明日計畫」或「全部單詞」快速瀏覽。", "No reviews logged in this deck today — switch to Due Tomorrow or All Words to browse.", "Heute noch keine Wiederholungen in diesem Stapel – wechseln Sie zu Morgen oder Alle Wörter.", "Aucune révision aujourd'hui dans ce paquet — consultez Demain ou Tous les mots.", "Сегодня в этом словаре нет повторений — откройте «План на завтра» или «Все слова».", "今日の復習記録はまだありません。「明日の予定」や「すべての単語」をご覧ください。", "오늘 이 단어장의 복습 기록이 없습니다. '내일 예정'이나 '전체 단어'를 확인해 보세요.", "Sin repasos hoy en este mazo — cambia a Para mañana o Todas las palabras.", "لا توجد مراجعات اليوم في هذه المجموعة — انتقل إلى خطة الغد أو كل الكلمات.")
+    _add(T, "fin_words_empty_tomorrow", "明日暂无待复习词条，可切换「全部单词」浏览或点击上方「重刷一遍」。", "明日暫無待複習詞條，可切換「全部單詞」瀏覽或點擊上方「重刷一遍」。", "No words scheduled for tomorrow — browse All Words or click Replay Deck above.", "Morgen keine Wörter fällig – schauen Sie in Alle Wörter oder klicken Sie Noch einmal üben.", "Aucun mot prévu demain — parcourez Tous les mots ou cliquez sur Revoir la liste.", "На завтра повторений нет — откройте «Все слова» или нажмите «Повторить заново».", "明日の復習予定はありません。「すべての単語」か「もう一度おさらい」をご利用ください。", "내일 복습 예정 단어가 없습니다. '전체 단어'를 보거나 '한 번 더 복습'을 눌러보세요.", "Sin palabras previstas mañana — explora Todas las palabras o pulsa Repasar de nuevo.", "لا توجد كلمات مجدولة للغد — تصفح كل الكلمات أو اضغط إعادة المراجعة.")
+    _add(T, "fin_words_empty_all", "当前词库暂无词条。", "目前詞庫暫無詞條。", "No words in this deck yet.", "Noch keine Wörter in diesem Stapel.", "Aucun mot dans ce paquet.", "В этом словаре пока нет слов.", "この単語帳にはまだ単語がありません。", "이 단어장에 아직 단어가 없습니다.", "Aún no hay palabras en este mazo.", "لا توجد كلمات في هذه المجموعة بعد.")
+    _add(T, "fin_words_more", "展开更多词条（还有 {n} 词）", "展開更多詞條（還有 {n} 詞）", "Show More ({n} remaining)", "Mehr anzeigen (noch {n})", "Afficher plus ({n} restants)", "Показать ещё (осталось {n})", "さらに表示（残り {n} 語）", "더 보기 ({n}개 남음)", "Mostrar más ({n} restantes)", "عرض المزيد (متبقي {n})")
+    _add(T, "fin_words_tip", "点击词条查看详情 · 点击 🔊 朗读", "點擊詞條檢視詳情 · 點擊 🔊 朗讀", "Click any word for details · Click 🔊 to listen", "Wort anklicken für Details · 🔊 zum Anhören", "Cliquez sur un mot pour les détails · 🔊 pour écouter", "Нажмите на слово для деталей · 🔊 для озвучки", "単語クリックで詳細表示 · 🔊 で発音再生", "단어 클릭 시 상세 보기 · 🔊 클릭 시 발음", "Clic en una palabra para detalles · 🔊 para escuchar", "انقر على كلمة للتفاصيل · 🔊 للاستماع")
+    _add(T, "fin_state_new", "未学", "未學", "New", "Neu", "Nouveau", "Новое", "未学習", "미학습", "Nueva", "جديدة")
+    _add(T, "fin_state_learn", "学习中", "學習中", "Learning", "Lernen", "En cours", "Учу", "学習中", "학습 중", "En curso", "قيد التعلم")
+    _add(T, "fin_state_mature", "已巩固", "已鞏固", "Mastered", "Gefestigt", "Maîtrisé", "Усвоено", "定着済", "정착됨", "Dominada", "مُتقنة")
+    _add(T, "fin_state_lapse", "易错", "易錯", "Tricky", "Knifflig", "Difficile", "Сложное", "苦手", "오답 주의", "Difícil", "صعبة")
+
+    _add(T, "stats_tab_vocab", "生词本", "生詞本", "Vocab Book", "Vokabelheft", "Carnet de mots", "Словарь", "マイ単語帳", "생어장", "Vocabulario", "دفتر الكلمات")
+    _add(T, "vb_search_ph", "搜索生词、音标、释义或来源词库…", "搜尋生詞、音標、釋義或來源詞庫…", "Search saved words, phonetics, meanings, or deck…", "Gespeicherte Wörter, Bedeutung oder Stapel suchen…", "Rechercher dans le carnet de mots…", "Поиск по словарю новых слов…", "保存した単語・意味・単語帳を検索…", "저장된 생어, 뜻, 단어장 검색…", "Buscar palabras guardadas, significados o mazo…", "ابحث في الكلمات المحفوظة أو المعاني…")
+    _add(T, "vb_filter_all", "全部生词", "全部生詞", "All Saved", "Alle", "Tous", "Все слова", "すべて", "전체", "Todas", "الكل")
+    _add(T, "vb_filter_new", "未学", "未學", "Unseen", "Neu", "Nouveaux", "Новые", "未学習", "미학습", "Sin ver", "غير مدروسة")
+    _add(T, "vb_filter_learn", "学习中", "學習中", "Learning", "Lernen", "En cours", "Изучаются", "学習中", "학습 중", "Aprendiendo", "قيد التعلم")
+    _add(T, "vb_filter_mature", "已巩固", "已鞏固", "Mastered", "Gefestigt", "Maîtrisés", "Усвоенные", "定着済", "정착됨", "Dominadas", "مُتقنة")
+    _add(T, "vb_filter_lapse", "易错 / 需重点复习", "易錯 / 需重點複習", "Tricky / Lapsed", "Knifflig", "Difficiles", "Сложные", "苦手・要復習", "오답 주의", "Difíciles", "صعبة / تحتاج مراجعة")
+    _add(T, "vb_kpi_total", "收录生词", "收錄生詞", "Saved Words", "Gespeichert", "Mots enregistrés", "Всего слов", "登録単語", "등록 생어", "Palabras", "الكلمات المحفوظة")
+    _add(T, "vb_kpi_mature", "已巩固", "已鞏固", "Mastered", "Gefestigt", "Maîtrisés", "Усвоено", "定着済", "정착됨", "Dominadas", "مُتقنة")
+    _add(T, "vb_kpi_learn", "学习中", "學習中", "In Progress", "In Arbeit", "En cours", "В процессе", "学習中", "학습 중", "En curso", "قيد التعلّم")
+    _add(T, "vb_kpi_mastery", "平均掌握", "平均掌握", "Avg Mastery", "Ø Beherrsch.", "Maîtrise moy.", "Ср. освоение", "平均定着度", "평균 숙련도", "Dominio med.", "متوسط الإتقان")
+    _add(T, "vb_btn_add", "+ 记生词", "+ 記生詞", "+ Quick Add", "+ Wort merken", "+ Ajouter", "+ Добавить", "+ 単語追加", "+ 생어 추가", "+ Añadir", "+ إضافة كلمة")
+    _add(T, "vb_btn_study", "背诵生词本", "背誦生詞本", "Study Vocab Book", "Vokabelheft üben", "Étudier le carnet", "Учить словарь", "マイ単語帳を学習", "생어장 학습하기", "Estudiar cuaderno", "دراسة دفتر الكلمات")
+    _add(T, "vb_empty", "生词本目前为空。点击右上角「+ 记生词」或标记重点生词，即可在此随时查看掌握度并一键复习。", "生詞本目前為空。點擊右上角「+ 記生詞」或標記重點生詞，即可在此隨時檢視掌握度並一鍵複習。", "Your Vocab Book is empty. Click \"+ Quick Add\" or mark words to track mastery and drill them here.", "Ihr Vokabelheft ist leer. Nutzen Sie „+ Wort merken“ oder markieren Sie Wörter zur Nachverfolgung.", "Votre carnet est vide. Cliquez sur « + Ajouter » ou marquez des mots pour suivre leur maîtrise ici.", "Ваш словарь пуст. Нажмите «+ Добавить» или отметьте слова, чтобы отслеживать их усвоение здесь.", "マイ単語帳はまだ空です。「+ 単語追加」やマークした単語の定着度をここで一覧管理できます。", "생어장이 비어 있습니다. '+ 생어 추가' 또는 단어 표시로 숙련도를 한눈에 추적해 보세요.", "Tu cuaderno está vacío. Pulsa «+ Añadir» o marca palabras para seguir su dominio aquí.", "دفتر الكلمات فارغ حاليًا. اضغط «+ إضافة كلمة» أو ضع علامة على الكلمات لمتابعة إتقانها هنا.")
+    _add(T, "vb_count_sub", "共收录 {tot} 词 · 当前显示 {shown} 词（双击词条查看详情，点击 🔊 朗读）", "共收錄 {tot} 詞 · 目前顯示 {shown} 詞（雙擊詞條檢視詳情，點擊 🔊 朗讀）", "{tot} saved · showing {shown} (double-click for details, click 🔊 to listen)", "{tot} gespeichert · {shown} angezeigt (Doppelklick für Details, 🔊 zum Anhören)", "{tot} enregistrés · {shown} affichés (double-clic pour détails, 🔊 pour écouter)", "Всего {tot} · показано {shown} (двойной клик — детали, 🔊 — озвучка)", "登録 {tot} 語 · 表示 {shown} 語（ダブルクリックで詳細・🔊で発音）", "총 {tot}개 · 표시 {shown}개 (더블클릭 상세보기 · 🔊 발음 듣기)", "{tot} guardadas · mostrando {shown} (doble clic detalles, 🔊 escuchar)", "إجمالي {tot} · معروض {shown} (انقر مرتين للتفاصيل و🔊 للاستماع)")
+    _add(T, "vb_ov_card_title", "生词本与掌握情况", "生詞本與掌握情況", "Vocab Book & Mastery", "Vokabelheft & Fortschritt", "Carnet de mots et maîtrise", "Словарь и усвоение", "マイ単語帳と定着状況", "생어장 및 숙련도 현황", "Cuaderno de vocabulario", "دفتر الكلمات والإتقان")
+    _add(T, "vb_ov_card_btn", "查看生词本 ▸", "檢視生詞本 ▸", "Open Vocab Book ▸", "Vokabelheft öffnen ▸", "Ouvrir le carnet ▸", "Открыть словарь ▸", "マイ単語帳を開く ▸", "생어장 보기 ▸", "Abrir cuaderno ▸", "فتح دفتر الكلمات ▸")
+    _add(T, "vb_ov_card_stat", "已收录 {tot} 词 · 已巩固 {mat} 词 · 平均掌握 {pct}%", "已收錄 {tot} 詞 · 已鞏固 {mat} 詞 · 平均掌握 {pct}%", "{tot} saved · {mat} mastered · {pct}% avg mastery", "{tot} gespeichert · {mat} gefestigt · Ø {pct}%", "{tot} enregistrés · {mat} maîtrisés · {pct}% moy.", "Слов: {tot} · усвоено: {mat} · ср. {pct}%", "登録 {tot} 語 · 定着 {mat} 語 · 平均定着 {pct}%", "등록 {tot}개 · 정착 {mat}개 · 평균 {pct}%", "{tot} guardadas · {mat} dominadas · {pct}%", "محفوظ {tot} · متقن {mat} · متوسط {pct}%")
+
+    return T
 
 
 TRANSLATIONS: dict[str, dict[str, str]] = _build_translations()
+
+
+_HANZI_RE = re.compile(r"[\u4E00-\u9FFF]")
+_FMT_PH_RE = re.compile(r"\{[a-zA-Z0-9_]+(?:![rsa])?(?::[^{}]+)?\}")
+_NON_HANZI_UI_LANGS = frozenset({"en_US", "de_DE", "fr_FR", "ru_RU", "ko_KR", "es_ES", "ar_SA"})
+
+
+def load_persisted_i18n_cache(mw_ref: Any = None) -> int:
+    """Merge persisted runtime UI translation overrides from ui_i18n_cache.json into TRANSLATIONS."""
+    try:
+        if __package__:
+            from . import data_store as _ds
+        else:
+            import data_store as _ds
+        cached = _ds.load_ui_i18n_cache(mw_ref=mw_ref)
+    except Exception:
+        return 0
+    merged = 0
+    for l_code, entries in cached.items():
+        norm_l = normalize_lang(l_code)
+        for key, val in entries.items():
+            if not key or not val:
+                continue
+            bucket = TRANSLATIONS.setdefault(key, {})
+            bucket[norm_l] = val
+            merged += 1
+    return merged
+
+
+def find_missing_translations(lang: str | None = None) -> list[str]:
+    """Return translation keys missing or containing untranslated Hanzi for the target UI language."""
+    eff = normalize_lang(lang) if lang is not None else _active_lang
+    missing: list[str] = []
+    check_hanzi = eff in _NON_HANZI_UI_LANGS
+    for key, entry in TRANSLATIONS.items():
+        val = str(entry.get(eff) or "").strip()
+        if not val:
+            missing.append(key)
+        elif check_hanzi and _HANZI_RE.search(val):
+            missing.append(key)
+    return missing
+
+
+def _translate_ui_text_online(text: str, dst_tl: str, src_tl: str = "en", timeout: float = 3.0) -> str:
+    """Translate a UI string online while preserving {placeholder} tokens intact."""
+    raw = str(text or "").strip()
+    if not raw or not dst_tl or dst_tl == src_tl:
+        return ""
+    placeholders: list[str] = []
+
+    def _mask(m: re.Match[str]) -> str:
+        idx = len(placeholders)
+        placeholders.append(m.group(0))
+        return f"__SQV{idx}__"
+
+    masked = _FMT_PH_RE.sub(_mask, raw)
+    translated = ""
+    try:
+        u = (
+            "https://translate.googleapis.com/translate_a/single?client=gtx"
+            f"&sl={urllib.parse.quote(src_tl)}&tl={urllib.parse.quote(dst_tl)}&dt=t&q={urllib.parse.quote(masked)}"
+        )
+        req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, list) and data and isinstance(data[0], list):
+            parts = [str(seg[0]) for seg in data[0] if isinstance(seg, list) and seg and seg[0]]
+            translated = "".join(parts).strip()
+    except Exception:
+        translated = ""
+
+    if not translated:
+        try:
+            u2 = (
+                "https://api.mymemory.translated.net/get"
+                f"?q={urllib.parse.quote(masked)}&langpair={urllib.parse.quote(src_tl)}|{urllib.parse.quote(dst_tl)}"
+            )
+            req2 = urllib.request.Request(u2, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req2, timeout=timeout) as resp2:
+                d2 = json.loads(resp2.read().decode("utf-8"))
+            cand = str((d2.get("responseData") or {}).get("translatedText") or "").strip()
+            if cand and "MYMEMORY WARNING" not in cand.upper():
+                translated = cand
+        except Exception:
+            translated = ""
+
+    if not translated:
+        return ""
+
+    for idx, orig_ph in enumerate(placeholders):
+        token = f"__SQV{idx}__"
+        if token in translated:
+            translated = translated.replace(token, orig_ph)
+        else:
+            translated = re.sub(rf"__\s*SQV\s*{idx}\s*__", orig_ph, translated, flags=re.I)
+    return translated.strip()
+
+
+def sync_missing_translations_async(
+    lang: str | None = None,
+    mw_ref: Any = None,
+    on_done_cb: Callable[[int], None] | None = None,
+) -> int:
+    """Check active UI language for missing/untranslated keys and sync them online in a background thread."""
+    eff = normalize_lang(lang) if lang is not None else _active_lang
+    load_persisted_i18n_cache(mw_ref=mw_ref)
+    missing = find_missing_translations(eff)
+    if not missing:
+        return 0
+    dst_tl = UI_TO_GTX_TL.get(eff, "en")
+
+    with _SYNC_LOCK:
+        if eff in _SYNC_IN_FLIGHT:
+            return len(missing)
+        _SYNC_IN_FLIGHT.add(eff)
+
+    def _worker() -> None:
+        synced: dict[str, str] = {}
+        try:
+            for key in missing:
+                entry = TRANSLATIONS.get(key) or {}
+                src_txt = str(entry.get("en_US") or "").strip()
+                src_tl = "en"
+                if not src_txt or _HANZI_RE.search(src_txt):
+                    src_txt = str(entry.get("zh_CN") or "").strip()
+                    src_tl = "zh-CN"
+                if not src_txt:
+                    continue
+                if dst_tl == src_tl:
+                    tr_val = src_txt
+                else:
+                    tr_val = _translate_ui_text_online(src_txt, dst_tl=dst_tl, src_tl=src_tl, timeout=3.0)
+                if tr_val:
+                    if eff in _NON_HANZI_UI_LANGS and _HANZI_RE.search(tr_val):
+                        continue
+                    synced[key] = tr_val
+                    TRANSLATIONS.setdefault(key, {})[eff] = tr_val
+            if synced:
+                try:
+                    if __package__:
+                        from . import data_store as _ds
+                    else:
+                        import data_store as _ds
+                    _ds.save_ui_i18n_cache(eff, synced, mw_ref=mw_ref)
+                except Exception:
+                    pass
+        finally:
+            with _SYNC_LOCK:
+                _SYNC_IN_FLIGHT.discard(eff)
+
+        if synced and callable(on_done_cb):
+            taskman = getattr(mw_ref, "taskman", None) if mw_ref is not None else None
+            if taskman is not None and hasattr(taskman, "run_on_main"):
+                try:
+                    taskman.run_on_main(lambda n=len(synced): on_done_cb(n))
+                    return
+                except Exception:
+                    pass
+            try:
+                on_done_cb(len(synced))
+            except Exception:
+                pass
+
+    threading.Thread(target=_worker, name=f"AntiemptyI18nSync-{eff}", daemon=True).start()
+    return len(missing)
 
 
 def tr(key: str, lang: str | None = None, **kwargs: Any) -> str:
@@ -1117,16 +1678,16 @@ _TERMS_COPY: dict[str, dict[str, Any]] = {
             "Antiempty Desk（以下简称“本软件”）基于开源项目 Anki（GNU AGPLv3）与 FSRS 算法构建，遵循 <b>AGPL-3.0</b> 协议。"
         ),
         "p2": (
-            "本软件是一款面向 Windows 桌面端的外语单词与短语学习软件（当前版本 <code>v1.0.0</code>），重构了 Anki 原版交互逻辑与界面设计，"
+            "本软件是一款面向 Windows 桌面端的外语单词与短语学习软件（当前版本 <code>v{ver}</code>），重构了 Anki 原版交互逻辑与界面设计，"
             "并在优化全局算法的同时增加了一些新的功能，以实现更精准的科学记忆调度和更现代化的使用体验。"
         ),
         "p3_pre": "本软件完全开源免费，如有学习需求可前往：",
         "p3_post": "，以便调用代码、查看往期版本，或者提交 Issue。",
         "h_feat": "产品特性",
         "feats": [
-            ("现代化界面与交互重构", "优化了 Anki 官方版本界面布局与操作逻辑，提供多种学习模式、浏览界面与错题本等实用功能，以提升学习体验。"),
-            ("原生支持五种语言学习", "目前本软件原生支持英语（en）、德语（de）、法语（fr）、俄语（ru）与西班牙语（es）的学习与导入。"),
-            ("记忆调度优化", "结合 FSRS 算法与全局增强三维算法调优，提升画像分析精准度，以提供更好的学习效果。"),
+            ("现代化界面与交互重构", "优化了 Anki 官方版本界面布局与操作逻辑，提供多种学习模式、浏览界面与错词回炉等实用功能，以提升学习体验。"),
+            ("原生支持九种目标语言学习", "目前本软件原生支持英文（en）、德文（de）、法文（fr）、俄文（ru）、中文（zh）、日文（ja）、韩文（ko）、西班牙文（es）与阿拉伯文（ar）的学习、导入与按语言自动排序。"),
+            ("记忆调度与学习计划优化", "结合 FSRS 稳态复习负荷模型与三维熟练度算法调优，提升画像分析与每日配额建议精准度。"),
             ("独立桌面发行", "面向 Windows 桌面端构建，默认关闭自动更新与数据同步机制以增强稳定性，如有需要，可自行配置。"),
             ("界面语言支持", "简体中文（zh_CN）、繁体中文（zh_HK）、英文·English（en_US）、德文·Deutsch（de_DE）、法文·Français（fr_FR）、俄文·Русский（ru_RU）、日文·日本語（ja_JP）、韩文·한국어（ko_KR）、西班牙文·Español（es_ES）、阿拉伯文·العربية（ar_SA）。"),
         ],
@@ -1152,13 +1713,13 @@ _TERMS_COPY: dict[str, dict[str, Any]] = {
     "zh_TW": {
         "title": "Antiempty Desk",
         "lead": "Antiempty Desk（以下簡稱「本軟體」）基於開源專案 Anki（GNU AGPLv3）與 FSRS 演算法建構，遵循 <b>AGPL-3.0</b> 協議。",
-        "p2": "本軟體是一款面向 Windows 桌面端的外語單詞與短語學習軟體（目前版本 <code>v1.0.0</code>），重構了 Anki 原版互動邏輯與介面設計，並在最佳化全域演算法的同時增加了一些新功能，以實現更精準的科學記憶排程與更現代化的使用體驗。",
+        "p2": "本軟體是一款面向 Windows 桌面端的外語單詞與短語學習軟體（目前版本 <code>v{ver}</code>），重構了 Anki 原版互動邏輯與介面設計，並在最佳化全域演算法的同時增加了一些新功能，以實現更精準的科學記憶排程與更現代化的使用體驗。",
         "p3_pre": "本軟體完全開源免費，如有學習與開發需求可前往：",
         "p3_post": "，以便調用程式碼、查看往期版本或提交 Issue。",
         "h_feat": "產品特性",
         "feats": [
-            ("現代化介面與互動重構", "最佳化了 Anki 官方版本介面佈局與操作邏輯，提供多種學習模式、瀏覽介面與錯題本等實用功能，以提升學習體驗。"),
-            ("原生支援五種語言學習", "目前本軟體原生支援英語（en）、德語（de）、法語（fr）、俄語（ru）與西班牙語（es）的學習與匯入。"),
+            ("現代化介面與互動重構", "最佳化了 Anki 官方版本介面佈局與操作邏輯，提供多種學習模式、瀏覽介面與錯詞回爐等實用功能，以提升學習體驗。"),
+            ("原生支援九種目標語言學習", "目前本軟體原生支援英文（en）、德文（de）、法文（fr）、俄文（ru）、中文（zh）、日文（ja）、韓文（ko）、西班牙文（es）與阿拉伯文（ar）的學習與匯入。"),
             ("記憶排程最佳化", "結合 FSRS 演算法與全域增強三維演算法調校，提升學習畫像分析精準度，提供更好的學習效果。"),
             ("獨立桌面發行", "面向 Windows 桌面端建構，預設關閉自動更新與資料同步機制以增強穩定性，如有需要，可自行設定。"),
             ("介面語言支援", "簡體中文（zh_CN）、繁體中文（zh_HK）、英文·English（en_US）、德文·Deutsch（de_DE）、法文·Français（fr_FR）、俄文·Русский（ru_RU）、日文·日本語（ja_JP）、韓文·한국어（ko_KR）、西班牙文·Español（es_ES）、阿拉伯文·العربية（ar_SA）。"),
@@ -1185,13 +1746,13 @@ _TERMS_COPY: dict[str, dict[str, Any]] = {
     "en_US": {
         "title": "Antiempty Desk",
         "lead": "Antiempty Desk is built upon the open-source Anki project (GNU AGPLv3) and the FSRS algorithm under the <b>AGPL-3.0</b> license.",
-        "p2": "Designed as a modern Windows desktop application for foreign-language vocabulary and phrase mastery (current version <code>v1.0.0</code>), it reimagines Anki's interaction flow and visual design while enhancing global scheduling and multi-dimensional proficiency tracking.",
+        "p2": "Designed as a modern Windows desktop application for foreign-language vocabulary and phrase mastery (current version <code>v{ver}</code>), it reimagines Anki's interaction flow and visual design while enhancing global scheduling and multi-dimensional proficiency tracking.",
         "p3_pre": "This software is completely free and open source. Visit ",
         "p3_post": " to browse source code, check releases, or submit Issues.",
         "h_feat": "Key Features",
         "feats": [
             ("Modern Interface & Interaction Overhaul", "Streamlined layouts and workflow with multiple study modes, enhanced card browser, and mistake-book consolidation."),
-            ("5 Native Study Languages", "Out-of-the-box support for English (en), German (de), French (fr), Russian (ru), and Spanish (es) decks and pronunciation."),
+            ("9 Native Study Languages", "Out-of-the-box support for English (en), German (de), French (fr), Russian (ru), Chinese (zh), Japanese (ja), Korean (ko), Spanish (es), and Arabic (ar) decks and pronunciation."),
             ("Optimized Memory Scheduling", "Combines FSRS with a 3D proficiency engine (Reading, Spelling, Listening) for smarter adaptive study advice."),
             ("Standalone Desktop Edition", "Built for Windows desktop with automatic official updates and startup cloud sync turned off by default for stability; configurable anytime."),
             ("10 Interface Languages", "zh_CN, zh_HK/zh_TW, en_US, de_DE, fr_FR, ru_RU, ja_JP, ko_KR, es_ES, and ar_SA."),
@@ -1218,13 +1779,13 @@ _TERMS_COPY: dict[str, dict[str, Any]] = {
     "de_DE": {
         "title": "Antiempty Desk",
         "lead": "Antiempty Desk basiert auf dem Open-Source-Projekt Anki (GNU AGPLv3) und dem FSRS-Algorithmus unter der Lizenz <b>AGPL-3.0</b>.",
-        "p2": "Diese Windows-Desktop-App zum Erlernen fremdsprachiger Vokabeln und Redewendungen (Version <code>v1.0.0</code>) überarbeitet die Benutzeroberfläche sowie Interaktionslogik von Anki und ergänzt wissenschaftliche Lernsteuerung.",
+        "p2": "Diese Windows-Desktop-App zum Erlernen fremdsprachiger Vokabeln und Redewendungen (Version <code>v{ver}</code>) überarbeitet die Benutzeroberfläche sowie Interaktionslogik von Anki und ergänzt wissenschaftliche Lernsteuerung.",
         "p3_pre": "Vollständig kostenlos und Open Source unter ",
         "p3_post": " für Quellcode, frühere Versionen und Issue-Meldungen.",
         "h_feat": "Produktmerkmale",
         "feats": [
             ("Modernisiertes UI & Interaktion", "Optimiertes Layout mit fünf Lernmodi, erweitertem Kartenbrowser und Fehlerbuch."),
-            ("Native Unterstützung für 5 Lernsprachen", "Englisch (en), Deutsch (de), Französisch (fr), Russisch (ru) und Spanisch (es)."),
+            ("Native Unterstützung für 9 Lernsprachen", "Englisch (en), Deutsch (de), Französisch (fr), Russisch (ru), Chinesisch (zh), Japanisch (ja), Koreanisch (ko), Spanisch (es) und Arabisch (ar)."),
             ("Optimierte Gedächtnisplanung", "FSRS kombiniert mit 3D-Kompetenzprofil (Lesen, Schreiben, Hören)."),
             ("Eigenständige Desktop-Ausgabe", "Stabilitätsorientiert: offizielle Auto-Updates & Start-Sync standardmäßig deaktiviert, jederzeit anpassbar."),
             ("10 Oberflächensprachen", "zh_CN, zh_HK/zh_TW, en_US, de_DE, fr_FR, ru_RU, ja_JP, ko_KR, es_ES, ar_SA."),
@@ -1251,13 +1812,13 @@ _TERMS_COPY: dict[str, dict[str, Any]] = {
     "fr_FR": {
         "title": "Antiempty Desk",
         "lead": "Antiempty Desk repose sur le projet open source Anki (GNU AGPLv3) et l'algorithme FSRS sous licence <b>AGPL-3.0</b>.",
-        "p2": "Conçu pour Windows (version <code>v1.0.0</code>), ce logiciel repense l'ergonomie d'Anki pour l'apprentissage des langues étrangères avec une planification mémorielle affinée.",
+        "p2": "Conçu pour Windows (version <code>v{ver}</code>), ce logiciel repense l'ergonomie d'Anki pour l'apprentissage des langues étrangères avec une planification mémorielle affinée.",
         "p3_pre": "Entièrement gratuit et open source sur ",
         "p3_post": " pour le code, les versions et les signalements.",
         "h_feat": "Fonctionnalités",
         "feats": [
             ("Interface modernisée", "Nouvelle ergonomie avec cinq modes d'étude, navigateur enrichi et carnet d'erreurs."),
-            ("5 langues natives", "Anglais (en), allemand (de), français (fr), russe (ru) et espagnol (es)."),
+            ("9 langues natives", "Anglais (en), allemand (de), français (fr), russe (ru), chinois (zh), japonais (ja), coréen (ko), espagnol (es) et arabe (ar)."),
             ("Planification optimisée", "FSRS allié au profil de maîtrise 3D (lecture, écriture, écoute)."),
             ("Édition autonome", "Mises à jour officielles et synchro auto désactivées par défaut pour la stabilité."),
             ("10 langues d'interface", "zh_CN, zh_HK/zh_TW, en_US, de_DE, fr_FR, ru_RU, ja_JP, ko_KR, es_ES, ar_SA."),
@@ -1284,13 +1845,13 @@ _TERMS_COPY: dict[str, dict[str, Any]] = {
     "ru_RU": {
         "title": "Antiempty Desk",
         "lead": "Antiempty Desk создан на базе открытого проекта Anki (GNU AGPLv3) и алгоритма FSRS под лицензией <b>AGPL-3.0</b>.",
-        "p2": "Настольное приложение для Windows (версия <code>v1.0.0</code>) для глубокого изучения иностранной лексики и фраз с обновлённым интерфейсом и улучшенными алгоритмами планирования.",
+        "p2": "Настольное приложение для Windows (версия <code>v{ver}</code>) для глубокого изучения иностранной лексики и фраз с обновлённым интерфейсом и улучшенными алгоритмами планирования.",
         "p3_pre": "Полностью бесплатно и с открытым исходным кодом: ",
         "p3_post": " — код, прошлые релизы и отправка Issue.",
         "h_feat": "Особенности продукта",
         "feats": [
             ("Современный интерфейс и логика", "Улучшенная компоновка, 5 режимов обучения, обновлённый браузер слов и книга ошибок."),
-            ("Нативная поддержка 5 языков", "Английский (en), немецкий (de), французский (fr), русский (ru) и испанский (es)."),
+            ("Нативная поддержка 9 языков", "Английский (en), немецкий (de), французский (fr), русский (ru), китайский (zh), японский (ja), корейский (ko), испанский (es) и арабский (ar)."),
             ("Оптимизация памяти", "Алгоритм FSRS и 3D-оценка навыков (чтение, письмо, аудирование)."),
             ("Независимая сборка", "Автообновления Anki и автосинхронизация отключены по умолчанию для стабильности."),
             ("10 языков интерфейса", "zh_CN, zh_HK/zh_TW, en_US, de_DE, fr_FR, ru_RU, ja_JP, ko_KR, es_ES, ar_SA."),
@@ -1317,13 +1878,13 @@ _TERMS_COPY: dict[str, dict[str, Any]] = {
     "ja_JP": {
         "title": "Antiempty Desk",
         "lead": "Antiempty Desk はオープンソースの Anki（GNU AGPLv3）と FSRS アルゴリズムを基盤とし、<b>AGPL-3.0</b> ライセンスに準拠しています。",
-        "p2": "Windows デスクトップ向けの外国語単語・フレーズ学習ソフト（現在 <code>v1.0.0</code>）として、UI と操作導線を刷新し、精密な忘却曲線スケジューリングと学習体験を提供します。",
+        "p2": "Windows デスクトップ向けの外国語単語・フレーズ学習ソフト（現在 <code>v{ver}</code>）として、UI と操作導線を刷新し、精密な忘却曲線スケジューリングと学習体験を提供します。",
         "p3_pre": "完全無料・オープンソースで公開中です：",
         "p3_post": "（ソースコード参照・旧版確認・Issue 投稿）。",
         "h_feat": "主な特長",
         "feats": [
             ("モダンな UI と操作性", "複数の学習モード、単語ブラウザ、苦手単語帳などを統合し学習効率を向上。"),
-            ("5言語ネイティブ学習対応", "英語（en）・ドイツ語（de）・フランス語（fr）・ロシア語（ru）・スペイン語（es）を標準サポート。"),
+            ("9言語ネイティブ学習対応", "英語（en）・ドイツ語（de）・フランス語（fr）・ロシア語（ru）・中国語（zh）・日本語（ja）・韓国語（ko）・スペイン語（es）・アラビア語（ar）を標準サポート。"),
             ("記憶スケジュール最適化", "FSRS と 3次元習熟度評価（読解・綴り・聴解）の連携分析。"),
             ("独立デスクトップ版", "安定性のため自動更新と起動時同期は既定オフ。必要に応じて設定可能。"),
             ("10種類の表示言語", "zh_CN, zh_HK/zh_TW, en_US, de_DE, fr_FR, ru_RU, ja_JP, ko_KR, es_ES, ar_SA。"),
@@ -1350,13 +1911,13 @@ _TERMS_COPY: dict[str, dict[str, Any]] = {
     "ko_KR": {
         "title": "Antiempty Desk",
         "lead": "Antiempty Desk는 오픈소스 프로젝트 Anki(GNU AGPLv3)와 FSRS 알고리즘을 기반으로 구축되었으며 <b>AGPL-3.0</b> 라이선스를 따릅니다.",
-        "p2": "Windows 데스크톱용 외국어 단어 및 문장 학습 프로그램(현재 <code>v1.0.0</code>)으로, 기존 Anki의 인터페이스와 학습 흐름을 재설계하여 정밀한 기억 스케줄링과 쾌적한 학습 환경을 제공합니다.",
+        "p2": "Windows 데스크톱용 외국어 단어 및 문장 학습 프로그램(현재 <code>v{ver}</code>)으로, 기존 Anki의 인터페이스와 학습 흐름을 재설계하여 정밀한 기억 스케줄링과 쾌적한 학습 환경을 제공합니다.",
         "p3_pre": "완전 무료 오픈소스입니다. 저장소 주소: ",
         "p3_post": " 에서 소스 코드, 이전 버전, Issue 등록을 이용할 수 있습니다.",
         "h_feat": "제품 특징",
         "feats": [
             ("현대적 UI/UX 재구성", "다양한 학습 모드, 단어 브라우저, 오답노트 등 실용적인 학습 동선을 제공합니다."),
-            ("5개 국어 네이티브 지원", "영어(en), 독일어(de), 프랑스어(fr), 러시아어(ru), 스페인어(es) 학습 및 가져오기 지원."),
+            ("9개 국어 네이티브 지원", "영어(en), 독일어(de), 프랑스어(fr), 러시아어(ru), 중국어(zh), 일본어(ja), 한국어(ko), 스페인어(es), 아랍어(ar) 학습 및 가져오기 지원."),
             ("기억 스케줄 최적화", "FSRS 알고리즘과 3차원 숙련도 분석을 결합해 정밀한 학습 지표를 제공합니다."),
             ("독립 데스크톱 배포판", "안정성을 위해 자동 업데이트와 자동 동기화가 기본 꺼져 있으며 필요 시 직접 켜고 설정할 수 있습니다."),
             ("10개 인터페이스 언어", "zh_CN, zh_HK/zh_TW, en_US, de_DE, fr_FR, ru_RU, ja_JP, ko_KR, es_ES, ar_SA."),
@@ -1383,13 +1944,13 @@ _TERMS_COPY: dict[str, dict[str, Any]] = {
     "es_ES": {
         "title": "Antiempty Desk",
         "lead": "Antiempty Desk está basado en el proyecto de código abierto Anki (GNU AGPLv3) y el algoritmo FSRS bajo licencia <b>AGPL-3.0</b>.",
-        "p2": "Aplicación de escritorio para Windows (versión <code>v1.0.0</code>) diseñada para aprender vocabulario y frases en idiomas extranjeros, con interfaz renovada y programación científica de la memoria.",
+        "p2": "Aplicación de escritorio para Windows (versión <code>v{ver}</code>) diseñada para aprender vocabulario y frases en idiomas extranjeros, con interfaz renovada y programación científica de la memoria.",
         "p3_pre": "Totalmente gratuito y de código abierto en ",
         "p3_post": " para consultar el código, versiones anteriores o enviar incidencias.",
         "h_feat": "Características",
         "feats": [
             ("Interfaz moderna y flujo optimizado", "Diseño depurado con cinco modos de estudio, navegador mejorado y cuaderno de errores."),
-            ("Soporte nativo para 5 idiomas", "Inglés (en), alemán (de), francés (fr), ruso (ru) y español (es)."),
+            ("Soporte nativo para 9 idiomas", "Inglés (en), alemán (de), francés (fr), ruso (ru), chino (zh), japonés (ja), coreano (ko), español (es) y árabe (ar)."),
             ("Memoria optimizada", "FSRS combinado con perfil de habilidades 3D (lectura, ortografía y escucha)."),
             ("Edición de escritorio independiente", "Actualizaciones automáticas y sincronización inicial desactivadas por defecto para mayor estabilidad."),
             ("10 idiomas de interfaz", "zh_CN, zh_HK/zh_TW, en_US, de_DE, fr_FR, ru_RU, ja_JP, ko_KR, es_ES, ar_SA."),
@@ -1416,13 +1977,13 @@ _TERMS_COPY: dict[str, dict[str, Any]] = {
     "ar_SA": {
         "title": "Antiempty Desk",
         "lead": "بُني برنامج Antiempty Desk استنادًا إلى مشروع Anki مفتوح المصدر (GNU AGPLv3) وخوارزمية FSRS وفق رخصة <b>AGPL-3.0</b>.",
-        "p2": "تطبيق سطح مكتب لنظام Windows مخصص لتعلّم مفردات اللغات الأجنبية والعبارات (الإصدار الحالي <code>v1.0.0</code>)، يعيد تصميم واجهة Anki وتجربة التفاعل مع تحسين جدولة الذاكرة العلمية.",
+        "p2": "تطبيق سطح مكتب لنظام Windows مخصص لتعلّم مفردات اللغات الأجنبية والعبارات (الإصدار الحالي <code>v{ver}</code>)، يعيد تصميم واجهة Anki وتجربة التفاعل مع تحسين جدولة الذاكرة العلمية.",
         "p3_pre": "البرنامج مجاني ومفتوح المصدر بالكامل. تفضل بزيارة ",
         "p3_post": " للاطلاع على الشيفرة البرمجية أو الإصدارات السابقة أو إرسال البلاغات.",
         "h_feat": "مزايا البرنامج",
         "feats": [
             ("واجهة حديثة وتجربة مُحسّنة", "تخطيط منظم مع أوضاع تعلم متعددة ومتصفح بطاقات محسن ودفتر للأخطاء."),
-            ("دعم أصلي لـ 5 لغات", "الإنجليزية (en)، الألمانية (de)، الفرنسية (fr)، الروسية (ru)، والإسبانية (es)."),
+            ("دعم أصلي لـ 9 لغات", "الإنجليزية (en)، الألمانية (de)، الفرنسية (fr)، الروسية (ru)، الصينية (zh)، اليابانية (ja)، الكورية (ko)، الإسبانية (es)، والعربية (ar)."),
             ("تحسين جدولة التذكر", "دمج FSRS مع تقييم المهارات الثلاثي (القراءة، التهجئة، الاستماع)."),
             ("إصدار مكتبي مستقل", "مُعطّل به التحديث والمزامنة التلقائية افتراضيًا لتعزيز الاستقرار، مع إمكانية التفعيل عند الحاجة."),
             ("دعم 10 لغات للواجهة", "zh_CN, zh_HK/zh_TW, en_US, de_DE, fr_FR, ru_RU, ja_JP, ko_KR, es_ES, ar_SA."),
@@ -1449,11 +2010,25 @@ _TERMS_COPY: dict[str, dict[str, Any]] = {
 }
 
 
+def get_app_version() -> str:
+    """Read live version string from manifest.json (single source of truth)."""
+    m_path = os.path.join(os.path.dirname(__file__), "manifest.json")
+    try:
+        with open(m_path, "r", encoding="utf-8") as fh:
+            ver = str(json.load(fh).get("version") or "").strip()
+        if ver:
+            return ver
+    except Exception:
+        pass
+    return "1.0.0"
+
+
 def get_terms_html(lang: str | None = None, night: bool = False) -> str:
     """Return clean Light/Dark theme-aware HTML for the Usage Notice & Guidelines viewer."""
     eff = normalize_lang(lang) if lang is not None else _active_lang
     c = _TERMS_COPY.get(eff) or _TERMS_COPY["zh_CN"]
     url = html.escape(GITHUB_REPO_URL)
+    ver = html.escape(get_app_version())
     dir_attr = ' dir="rtl"' if eff == "ar_SA" else ' dir="ltr"'
     fg = "#eceef1" if night else "#0f172a"
     muted = "#b8bcc6" if night else "#334155"
@@ -1461,11 +2036,18 @@ def get_terms_html(lang: str | None = None, night: bool = False) -> str:
     border = "#3a3d44" if night else "#e2e8f0"
     code_bg = "#2e3035" if night else "#eef2f7"
 
+    def _safe_fmt(tpl: str, **kw: str) -> str:
+        try:
+            return str(tpl).format(**kw)
+        except Exception:
+            return str(tpl)
+
     feat_li = "".join(f"<li><b>{html.escape(k)}</b>: {html.escape(v)}</li>" for k, v in c["feats"])
-    use_li = "".join(f"<li>{u.format(url=url)}</li>" for u in c["uses"])
+    use_li = "".join(f"<li>{_safe_fmt(u, url=url)}</li>" for u in c["uses"])
     feed_li = "".join(f"<li><b>{html.escape(k)}</b>: {html.escape(v)}</li>" for k, v in c["feeds"])
     lic_li = "".join(f"<li>{item}</li>" for item in c["lics"])
     repo_link = f'<a href="{url}">{url}</a>'
+    p2_html = _safe_fmt(c["p2"], ver=ver)
 
     return (
         f'<html{dir_attr}><head><style>'
@@ -1482,7 +2064,7 @@ def get_terms_html(lang: str | None = None, night: bool = False) -> str:
         f'</style></head><body>'
         f'<h2>{html.escape(c["title"])}</h2>'
         f'<p>{c["lead"]}</p>'
-        f'<p>{c["p2"]}</p>'
+        f'<p>{p2_html}</p>'
         f'<p>{html.escape(c["p3_pre"])}{repo_link}{html.escape(c["p3_post"])}</p>'
         f'<hr/>'
         f'<h3>{html.escape(c["h_feat"])}</h3><ul>{feat_li}</ul>'
@@ -1502,7 +2084,7 @@ _INTRO_TEXTS: dict[str, str] = {
         "• 本地优先防崩溃：个人数据独立存放，默认关闭官方在线更新避免破坏兼容性，同时保留官方恢复与自建同步/更新接口。\n\n"
         "【核心功能】\n"
         "1. 五种学习模式：音节拼写 / 纯盲拼 / 看词跟打 / 纯盲听 / 极速听读自由切换，兼顾新词强化与日常速刷。\n"
-        "2. 五语种原生支持：自动识别英语、西班牙语、法语、德语、俄语导入牌组，提供原生音节切分、特殊字符按键、重音容错与国内直连有道/Google 双源发音缓存。\n"
+        "2. 九语种原生支持：自动识别英文、德文、法文、俄文、中文、日文、韩文、西班牙文、阿拉伯文导入词库，提供原生音节切分、特殊字符按键、重音容错、按语言自动排序与双源发音缓存。\n"
         "3. FSRS + 三维能力评估：实时计算阅读、拼写、听说三维熟练度与综合掌握度，智能给出下一步建议，支持自由选组、低权重提前复习、错词本自动沉淀与词条双击详情弹窗。\n"
         "4. 自测与正式考试：支持错词本与已学词抽测、盲听写/盲听选/中译英/英译中（含无匹配陷阱题）、两段式 Enter 快捷键与正式考试回改评分。\n"
         "5. 升级无忧：OTA 或本地更新仅增量替换插件源码，个人词库、错词本与打卡进度全程安全保留。"
@@ -1515,7 +2097,7 @@ _INTRO_TEXTS: dict[str, str] = {
         "• 本機優先防崩潰：個人資料獨立存放，預設關閉官方線上更新，同時保留自建同步與更新介面。\n\n"
         "【核心功能】\n"
         "1. 五種學習模式：音節拼寫 / 純盲拼 / 看詞跟打 / 純盲聽 / 極速聽讀自由切換。\n"
-        "2. 五語種原生支援：自動識別英語、西語、法語、德語、俄語詞庫，提供音節切分與雙源發音。\n"
+        "2. 九語種原生支援：自動識別英文、德文、法文、俄文、中文、日文、韓文、西班牙文、阿拉伯文詞庫，提供音節切分與雙源發音。\n"
         "3. FSRS + 三維能力評估：即時計算閱讀、拼寫、聽說熟練度並給出學習建議。\n"
         "4. 自測與正式考試：支援抽測、詞彙量篩查與錯詞自動沉澱。\n"
         "5. 升級無憂：更新僅替換外掛程式碼，個人詞庫與進度全程安全保留。"
@@ -1528,7 +2110,7 @@ _INTRO_TEXTS: dict[str, str] = {
         "• Local-First Stability: Portable data isolation, upstream auto-updates disabled by default, manual cloud sync & OTA preserved.\n\n"
         "[Core Features]\n"
         "1. 5 Modes: Syllable Spelling / Blind Dictation / Visual Copy / Blind Listening / Quick Flash.\n"
-        "2. 5 Native Languages: Auto-detects EN, ES, FR, DE, RU with syllables, special keys & dual TTS cache.\n"
+        "2. 9 Native Languages: Auto-detects EN, DE, FR, RU, ZH, JA, KO, ES, AR with syllables, special keys & dual TTS cache.\n"
         "3. FSRS + 3D Skill Profile: Tracks Reading, Spelling, Listening and suggests smart next steps.\n"
         "4. Self-Test & Formal Exam: Group drills, weighted early review, mistake book & double-click details.\n"
         "5. Safe Updates: Remote OTA or local .zip updates replace plugin code only — your decks stay safe."
@@ -1540,7 +2122,7 @@ _INTRO_TEXTS: dict[str, str] = {
         "• Lokale Stabilität: Eigene Daten getrennt gespeichert, Auto-Updates standardmäßig aus.\n\n"
         "[Kernfunktionen]\n"
         "1. 5 Lernmodi: Silben / Blind-Diktat / Sicht-Schreiben / Hören / Schnell-Modus.\n"
-        "2. 5 Sprachen nativ: EN, ES, FR, DE, RU mit Silbentrennung & TTS-Cache.\n"
+        "2. 9 Sprachen nativ: EN, DE, FR, RU, ZH, JA, KO, ES, AR mit Silbentrennung & TTS-Cache.\n"
         "3. FSRS + 3D-Profil: Misst Lesen, Schreiben & Hören getrennt.\n"
         "4. Selbsttests & Prüfungen mit Fehlerbuch und 20er-Gruppen.\n"
         "5. Sichere Updates: OTA oder lokales .zip lässt Ihre Stapel unangetastet."
@@ -1552,7 +2134,7 @@ _INTRO_TEXTS: dict[str, str] = {
         "• Priorité au local : données isolées et mises à jour officielles désactivées par défaut.\n\n"
         "[Fonctionnalités clés]\n"
         "1. 5 modes : Syllabes / Dictée aveugle / Copie / Écoute pure / Lecture rapide.\n"
-        "2. 5 langues natives : EN, ES, FR, DE, RU avec syllabes et audio TTS.\n"
+        "2. 9 langues natives : EN, DE, FR, RU, ZH, JA, KO, ES, AR avec syllabes et audio TTS.\n"
         "3. FSRS + Profil 3D : suit Lecture, Écriture et Écoute en temps réel.\n"
         "4. Tests, examens, groupes de 20 mots et carnet d'erreurs.\n"
         "5. Mises à jour sûres (OTA ou .zip local) sans toucher à vos paquets."
@@ -1564,7 +2146,7 @@ _INTRO_TEXTS: dict[str, str] = {
         "• Стабильность: локальное хранение данных и защита от поломок обновлениями.\n\n"
         "[Основные функции]\n"
         "1. 5 режимов: Слоги / Слепой диктант / Списывание / Аудирование / Быстрый режим.\n"
-        "2. 5 языков из коробки: EN, ES, FR, DE, RU со слогами и озвучкой.\n"
+        "2. 9 языков из коробки: EN, DE, FR, RU, ZH, JA, KO, ES, AR со слогами и озвучкой.\n"
         "3. FSRS + 3D-профиль навыков (чтение, письмо, аудирование).\n"
         "4. Самотесты, экзамены, группы по 20 слов и книга ошибок.\n"
         "5. Безопасное обновление по OTA или из локального .zip."
@@ -1576,7 +2158,7 @@ _INTRO_TEXTS: dict[str, str] = {
         "• ローカル優先の安定設計：自動更新を既定オフにし、個人データを保護。\n\n"
         "【主な機能】\n"
         "1. 5つの学習モード：音節スペル / ブラインド / 模写 / 聴解 / 高速復習。\n"
-        "2. 5言語ネイティブ対応：英・西・仏・独・露の音節分割と音声キャッシュ。\n"
+        "2. 9言語ネイティブ対応：英・独・仏・露・中・日・韓・西・阿の音節分割と音声キャッシュ。\n"
         "3. FSRS × 3次元評価：読解・綴り・聴解を可視化し次の一手を提案。\n"
         "4. テスト・試験・20語グループ練習・間違い単語帳を標準搭載。\n"
         "5. 安全な更新：OTA またはローカル .zip 適用時も学習データは完全に保持。"
@@ -1588,7 +2170,7 @@ _INTRO_TEXTS: dict[str, str] = {
         "• 로컬 우선 안정성: 공식 자동 업데이트 차단 및 안전한 데이터 분리.\n\n"
         "【핵심 기능】\n"
         "1. 5가지 학습 모드: 음절 철자 / 블라인드 / 따라치기 / 순수 듣기 / 고속 학습.\n"
-        "2. 5개 외국어 기본 지원: 영·스·프·독·러 음절 분리 및 발음 지원.\n"
+        "2. 9개 외국어 기본 지원: 영·독·불·러·중·일·한·서·아 음절 분리 및 발음 지원.\n"
         "3. FSRS + 3차원 숙련도 분석 및 맞춤형 다음 학습 제안.\n"
         "4. 자가 테스트·시험·20단어 그룹 학습 및 오답노트 자동 관리.\n"
         "5. 안전한 업데이트: 온라인 또는 로컬 .zip 업데이트 시 내 덱과 기록 보존."
@@ -1600,7 +2182,7 @@ _INTRO_TEXTS: dict[str, str] = {
         "• Prioridad local: datos aislados y actualizaciones oficiales desactivadas por defecto.\n\n"
         "[Funciones principales]\n"
         "1. 5 modos: Sílabas / Dictado a ciegas / Copia / Escucha pura / Lectura rápida.\n"
-        "2. 5 idiomas nativos: EN, ES, FR, DE, RU con sílabas y caché de audio TTS.\n"
+        "2. 9 idiomas nativos: EN, DE, FR, RU, ZH, JA, KO, ES, AR con sílabas y caché de audio TTS.\n"
         "3. FSRS + Perfil 3D: evalúa Lectura, Ortografía y Escucha en tiempo real.\n"
         "4. Autotest, exámenes, grupos de 20 palabras y cuaderno de errores.\n"
         "5. Actualizaciones seguras (OTA o .zip local) sin tocar tus mazos ni tu progreso."
@@ -1612,7 +2194,7 @@ _INTRO_TEXTS: dict[str, str] = {
         "• أولوية الاستقرار المحلي مع تعطيل التحديثات التلقائية افتراضيًا.\n\n"
         "【الميزات الأساسية】\n"
         "1. 5 أوضاع دراسة: المقاطع / الإملاء الأعمى / النسخ / الاستماع / القراءة السريعة.\n"
-        "2. 5 لغات أصلية: الإنجليزية، الإسبانية، الفرنسية، الألمانية، والروسية.\n"
+        "2. 9 لغات أصلية: الإنجليزية، الألمانية، الفرنسية، الروسية، الصينية، اليابانية، الكورية، الإسبانية، والعربية.\n"
         "3. FSRS + ملف مهارات ثلاثي الأبعاد للقراءة والكتابة والاستماع.\n"
         "4. اختبارات وامتحانات ومجموعات من 20 كلمة ودفتر أخطاء ذكي.\n"
         "5. تحديث آمن عبر الإنترنت أو من ملف .zip محلي مع حفظ كامل بياناتك."
@@ -1624,3 +2206,166 @@ def get_software_intro_text(lang: str | None = None) -> str:
     """Return localized software summary & advantages text for the Update dialog."""
     eff = normalize_lang(lang) if lang is not None else _active_lang
     return _INTRO_TEXTS.get(eff) or _INTRO_TEXTS["zh_CN"]
+
+
+CUSTOM_COPY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "custom_copy.json")
+
+_BUILTIN_TRANSLATIONS: dict[str, dict[str, str]] = {k: dict(v) for k, v in TRANSLATIONS.items()}
+_BUILTIN_TERMS_COPY: dict[str, dict[str, Any]] = copy.deepcopy(_TERMS_COPY)
+_BUILTIN_INTRO_TEXTS: dict[str, str] = dict(_INTRO_TEXTS)
+
+
+def get_expected_placeholders(key: str) -> set[str]:
+    """Return the set of {var} or {var:spec} format placeholders expected by a built-in translation key."""
+    base_entry = _BUILTIN_TRANSLATIONS.get(key) or {}
+    base_zh = str(base_entry.get("zh_CN") or "")
+    out: set[str] = set()
+    try:
+        for _lit, fname, fspec, conv in string.Formatter().parse(base_zh):
+            if fname is not None and fname != "":
+                tok = "{" + fname + (f"!{conv}" if conv else "") + (f":{fspec}" if fspec else "") + "}"
+                out.add(tok)
+    except Exception:
+        out = set(_FMT_PH_RE.findall(base_zh))
+    return out
+
+
+def _extract_placeholder_names(text: str) -> tuple[set[str], str]:
+    """Parse format field names via string.Formatter; return (names, error_msg)."""
+    names: set[str] = set()
+    try:
+        for _lit, fname, _fspec, _conv in string.Formatter().parse(text):
+            if fname is not None:
+                if fname == "":
+                    return names, "positional_placeholder"
+                base_name = fname.split(".", 1)[0].split("[", 1)[0]
+                names.add(base_name)
+    except Exception as exc:
+        return names, f"format_error:{type(exc).__name__}"
+    return names, ""
+
+
+def validate_translation_value(key: str, lang: str, val: str) -> list[str]:
+    """Validate a candidate translation string for safety (non-empty, placeholder parity, format syntax)."""
+    errs: list[str] = []
+    if key not in _BUILTIN_TRANSLATIONS:
+        return [f"unknown_key:{key}"]
+    if lang not in ALL_LANG_CODES:
+        return [f"unknown_lang:{lang}"]
+    text = str(val if val is not None else "")
+    if not text.strip():
+        errs.append("empty_text")
+        return errs
+    base_zh = str((_BUILTIN_TRANSLATIONS.get(key) or {}).get("zh_CN") or "")
+    exp_names, _ = _extract_placeholder_names(base_zh)
+    act_names, parse_err = _extract_placeholder_names(text)
+    if parse_err:
+        errs.append(parse_err)
+        return errs
+    missing = sorted(exp_names - act_names)
+    extra = sorted(act_names - exp_names)
+    if missing:
+        errs.append("missing_placeholders:" + ",".join("{" + m + "}" for m in missing))
+    if extra:
+        errs.append("extra_placeholders:" + ",".join("{" + x + "}" for x in extra))
+    if exp_names or "{" in text or "}" in text:
+        dummy_kw = {nm: 0 for nm in exp_names}
+        try:
+            text.format(**dummy_kw)
+        except Exception as exc:
+            errs.append(f"format_error:{type(exc).__name__}")
+    return errs
+
+
+def load_custom_copy_overrides(path: str | None = None) -> int:
+    """Safely overlay declarative copy edits from custom_copy.json without risking syntax/format crashes."""
+    # Reset to clean built-in baselines first so reloads are 100% idempotent
+    TRANSLATIONS.clear()
+    for k, v in _BUILTIN_TRANSLATIONS.items():
+        TRANSLATIONS[k] = dict(v)
+    _TERMS_COPY.clear()
+    _TERMS_COPY.update(copy.deepcopy(_BUILTIN_TERMS_COPY))
+    _INTRO_TEXTS.clear()
+    _INTRO_TEXTS.update(_BUILTIN_INTRO_TEXTS)
+
+    target_path = path or CUSTOM_COPY_PATH
+    if not target_path or not os.path.isfile(target_path):
+        return 0
+    try:
+        with open(target_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return 0
+    if not isinstance(data, dict):
+        return 0
+
+    applied = 0
+    tr_map = data.get("translations")
+    if isinstance(tr_map, dict):
+        for key, lang_dict in tr_map.items():
+            if key not in _BUILTIN_TRANSLATIONS or not isinstance(lang_dict, dict):
+                continue
+            for l_code, raw_val in lang_dict.items():
+                if l_code not in ALL_LANG_CODES or not isinstance(raw_val, str):
+                    continue
+                if validate_translation_value(key, l_code, raw_val):
+                    continue
+                TRANSLATIONS[key][l_code] = raw_val
+                applied += 1
+
+    terms_map = data.get("terms_copy")
+    if isinstance(terms_map, dict):
+        str_fields = ("title", "lead", "p2", "p3_pre", "p3_post", "h_feat", "h_use", "h_feed", "h_lic")
+        pair_fields = ("feats", "feeds")
+        list_fields = ("uses", "lics")
+        for l_code, entry in terms_map.items():
+            if l_code not in ALL_LANG_CODES or not isinstance(entry, dict):
+                continue
+            dst = _TERMS_COPY.setdefault(l_code, copy.deepcopy(_BUILTIN_TERMS_COPY.get(l_code, _BUILTIN_TERMS_COPY["zh_CN"])))
+            for f in str_fields:
+                v = entry.get(f)
+                if isinstance(v, str) and v.strip():
+                    if f == "p2":
+                        try:
+                            v.format(ver="1.0.0")
+                        except Exception:
+                            continue
+                    dst[f] = v
+                    applied += 1
+            for f in pair_fields:
+                v = entry.get(f)
+                if isinstance(v, list) and v:
+                    clean_pairs: list[tuple[str, str]] = []
+                    valid = True
+                    for item in v:
+                        if isinstance(item, (list, tuple)) and len(item) == 2 and all(isinstance(x, str) for x in item):
+                            clean_pairs.append((item[0], item[1]))
+                        else:
+                            valid = False
+                            break
+                    if valid and clean_pairs:
+                        dst[f] = clean_pairs
+                        applied += 1
+            for f in list_fields:
+                v = entry.get(f)
+                if isinstance(v, list) and v and all(isinstance(x, str) for x in v):
+                    if f == "uses":
+                        try:
+                            for u in v:
+                                u.format(url="https://example.com")
+                        except Exception:
+                            continue
+                    dst[f] = list(v)
+                    applied += 1
+
+    intro_map = data.get("intro_texts")
+    if isinstance(intro_map, dict):
+        for l_code, val in intro_map.items():
+            if l_code in ALL_LANG_CODES and isinstance(val, str) and val.strip():
+                _INTRO_TEXTS[l_code] = val
+                applied += 1
+
+    return applied
+
+
+load_custom_copy_overrides()

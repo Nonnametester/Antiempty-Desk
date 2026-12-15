@@ -7,6 +7,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import sys
@@ -20,6 +21,45 @@ ADDON_SRC = os.path.join(ROOT_DIR, "data", "addons21", "sequoia_spelling")
 HELPER_SRC = os.path.join(ROOT_DIR, "data", "addons21", "759844606")
 
 _ADDON_ALLOWED_SUFFIXES = (".py", ".dic", ".png", ".ico")
+_ADDON_EXACT_FILES = ("CHANGELOG.txt", "custom_copy.json")
+_README_VER_RE = re.compile(r"(当前版本\s*`)v\d+(?:\.\d+)+(`)")
+
+
+def _sync_readme_version(text: str, version: str) -> str:
+    """Keep Readme.txt / README.md version tag synchronized with manifest.json."""
+    clean_v = str(version or "").strip().lstrip("vV")
+    if not clean_v or not text:
+        return text
+    return _README_VER_RE.sub(rf"\g<1>v{clean_v}\g<2>", text)
+
+
+def _sync_root_readme_file(version: str) -> None:
+    readme_src = os.path.join(ROOT_DIR, "Readme.txt")
+    if not os.path.isfile(readme_src):
+        return
+    try:
+        with open(readme_src, "r", encoding="utf-8") as fh:
+            orig = fh.read()
+        updated = _sync_readme_version(orig, version)
+        if updated != orig:
+            with open(readme_src, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(updated)
+    except Exception:
+        pass
+
+
+def _read_local_changelog() -> str:
+    cl_path = os.path.join(ADDON_SRC, "CHANGELOG.txt")
+    if os.path.isfile(cl_path):
+        try:
+            with open(cl_path, "r", encoding="utf-8") as fh:
+                txt = fh.read().strip()
+            if txt:
+                return txt
+        except Exception:
+            pass
+    manifest = _load_json(os.path.join(ADDON_SRC, "manifest.json"))
+    return str(manifest.get("changelog") or "").strip()
 
 
 def _load_json(path: str) -> dict[str, Any]:
@@ -43,10 +83,19 @@ def build_clean_config(update_url: str = "", fresh_install: bool = False) -> dic
     cfg["sync_server_url"] = ""
     cfg["ui_theme"] = "follow"
     cfg["ui_lang"] = "zh_CN"
+    cfg["study_lang"] = ""
+    cfg["plan_target_lang"] = "en"
+    cfg["plan_scenario"] = "exam"
+    cfg["plan_subfocus"] = "cet"
+    cfg["plan_daily_mins"] = 20
+    cfg["plan_target_level"] = "fluent"
     cfg["onboarding_done"] = not fresh_install
     cfg["browser_mix_word_phrase_sentence"] = False
     cfg["deck_lang_overrides"] = {}
+    cfg["deck_sort_mode"] = "lang"
+    cfg["deck_custom_order"] = []
     cfg["auto_enrich_cards"] = True
+    cfg["user_display_name"] = ""
     if update_url:
         cfg["update_manifest_url"] = update_url.strip()
     elif "update_manifest_url" not in cfg:
@@ -74,7 +123,7 @@ def build_ota_package(
             src = os.path.join(ADDON_SRC, fname)
             if not os.path.isfile(src):
                 continue
-            if fname.endswith(_ADDON_ALLOWED_SUFFIXES):
+            if fname.endswith(_ADDON_ALLOWED_SUFFIXES) or fname in _ADDON_EXACT_FILES:
                 zf.write(src, f"sequoia_spelling/{fname}")
         zf.writestr("sequoia_spelling/manifest.json", manifest_bytes)
         zf.writestr("sequoia_spelling/config.json", clean_cfg_bytes)
@@ -84,11 +133,12 @@ def build_ota_package(
 
     base = download_base_url.rstrip("/")
     dl_url = f"{base}/{zip_name}" if base else zip_name
+    eff_changelog = (changelog or "").strip() or _read_local_changelog() or f"Antiempty Desk v{version} 更新包（仅升级插件代码，保留用户本地数据）"
     manifest_out = {
         "version": version,
         "download_url": dl_url,
         "sha256": sha256_hex,
-        "changelog": changelog or f"Antiempty Desk v{version} 更新包（仅升级插件代码，保留用户本地数据）",
+        "changelog": eff_changelog,
     }
     ver_path = os.path.join(out_dir, "version.json")
     with open(ver_path, "w", encoding="utf-8") as fh:
@@ -103,7 +153,7 @@ def _copy_clean_addon(dst_addon_dir: str, update_url: str = "", fresh_install: b
         src = os.path.join(ADDON_SRC, fname)
         if not os.path.isfile(src):
             continue
-        if fname.endswith(_ADDON_ALLOWED_SUFFIXES) or fname == "manifest.json":
+        if fname.endswith(_ADDON_ALLOWED_SUFFIXES) or fname in _ADDON_EXACT_FILES or fname == "manifest.json":
             shutil.copy2(src, os.path.join(dst_addon_dir, fname))
     with open(os.path.join(dst_addon_dir, "config.json"), "w", encoding="utf-8") as fh:
         json.dump(build_clean_config(update_url, fresh_install=fresh_install), fh, ensure_ascii=False, indent=4)
@@ -403,11 +453,18 @@ def build_full_release(out_dir: str, version: str, update_url: str = "") -> tupl
     if os.path.isfile(rt_exe) and os.path.isfile(ico_src):
         rebrand_runtime_exe(rt_exe, ico_src, version_str=version)
 
-    # Copy LICENSE.txt, NOTICE.txt & Readme.txt cleanly at root
+    # Copy LICENSE.txt, NOTICE.txt & version-synced Readme.txt cleanly at root
     for doc_name in ("LICENSE.txt", "NOTICE.txt", "Readme.txt"):
         doc_src = os.path.join(ROOT_DIR, doc_name)
         if os.path.isfile(doc_src):
-            shutil.copy2(doc_src, os.path.join(stage_dir, doc_name))
+            doc_dst = os.path.join(stage_dir, doc_name)
+            if doc_name == "Readme.txt":
+                with open(doc_src, "r", encoding="utf-8") as fh:
+                    readme_txt = _sync_readme_version(fh.read(), version)
+                with open(doc_dst, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(readme_txt)
+            else:
+                shutil.copy2(doc_src, doc_dst)
 
     # Ensure desktop shortcut creator at clean root pointing to AntiemptyDesk.exe
     vbs_content = (
@@ -476,7 +533,7 @@ def build_github_source_bundle(out_dir: str, version: str, update_url: str = "")
     readme_body = ""
     if os.path.isfile(readme_src):
         with open(readme_src, "r", encoding="utf-8") as fh:
-            readme_body = fh.read().rstrip() + "\n"
+            readme_body = _sync_readme_version(fh.read(), version).rstrip() + "\n"
     build_guide = f"""
 ---
 
@@ -538,6 +595,8 @@ Antiempty-Desk/
         "proficiency.json\n"
         "quiz_history.json\n"
         "study_history.json\n"
+        "gloss_cache.json\n"
+        "ui_i18n_cache.json\n"
         "_tts_cache/\n\n"
         "# Release outputs & archives\n"
         "release/\n"
@@ -604,6 +663,7 @@ def main() -> None:
 
     manifest = _load_json(os.path.join(ADDON_SRC, "manifest.json"))
     version = str(manifest.get("version") or "1.0.0").strip()
+    _sync_root_readme_file(version)
 
     ota_zip, ver_json = build_ota_package(
         args.out,

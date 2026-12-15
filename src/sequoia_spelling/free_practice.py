@@ -28,11 +28,12 @@ from aqt.qt import (
 )
 
 if __package__:
-    from . import app_theme, deck_registry, i18n
+    from . import app_theme, deck_registry, i18n, languages
 else:
     import app_theme
     import deck_registry
     import i18n
+    import languages
 
 FREE_DECK_NAME = "🎮 自由练习（不改FSRS进度）"
 DRILL_DECK_NAME = "🔥 拼写错词回炉（不改FSRS进度）"
@@ -107,6 +108,14 @@ def cleanup_empty_temp_decks(col: Any, cfg: dict[str, Any] | None = None) -> int
     """Silently remove temporary decks that already have 0 cards left to study."""
     if col is None:
         return 0
+    existing_temp = [
+        (name, d)
+        for name in (FREE_DECK_NAME, DRILL_DECK_NAME, AHEAD_DECK_NAME)
+        if (d := col.decks.by_name(name)) is not None
+    ]
+    if not existing_temp:
+        return 0
+
     rem_by_name: dict[str, int] = {}
     try:
         tree = col.sched.deck_due_tree()
@@ -117,10 +126,7 @@ def cleanup_empty_temp_decks(col: Any, cfg: dict[str, Any] | None = None) -> int
         pass
 
     cleaned = 0
-    for name in (FREE_DECK_NAME, DRILL_DECK_NAME, AHEAD_DECK_NAME):
-        d = col.decks.by_name(name)
-        if d is None:
-            continue
+    for name, d in existing_temp:
         did = int(d["id"])
         rem = rem_by_name.get(name)
         if rem is None:
@@ -220,30 +226,78 @@ def cleanup_free_decks(col: Any, cfg: dict[str, Any] | None = None) -> int:
     return cleaned
 
 
-def list_practice_decks(col: Any) -> list[dict[str, Any]]:
-    """List top-level regular decks available for group/random practice."""
+def get_all_decks_progress(col: Any) -> dict[int, tuple[int, int, int]]:
+    """Compute (studied, total, mature) for every top-level regular deck (incl. subdecks) in ONE SQL pass."""
+    if col is None:
+        return {}
+    temp_names = {FREE_DECK_NAME, DRILL_DECK_NAME, AHEAD_DECK_NAME}
+    top_by_name: dict[str, int] = {}
+    did_to_top: dict[int, int] = {}
+    all_decks = list(col.decks.all())
+    for d in all_decks:
+        name = str(d.get("name", ""))
+        did = int(d["id"])
+        if "::" not in name:
+            if name in temp_names or col.decks.is_filtered(did):
+                continue
+            top_by_name[name] = did
+            did_to_top[did] = did
+    for d in all_decks:
+        name = str(d.get("name", ""))
+        if "::" in name:
+            root_name = name.split("::", 1)[0]
+            top_did = top_by_name.get(root_name)
+            if top_did is not None:
+                did_to_top[int(d["id"])] = top_did
+
+    totals: dict[int, int] = {tid: 0 for tid in top_by_name.values()}
+    studied_map: dict[int, int] = {tid: 0 for tid in top_by_name.values()}
+    mature_map: dict[int, int] = {tid: 0 for tid in top_by_name.values()}
+    try:
+        rows = col.db.all(
+            """
+            SELECT CASE WHEN odid > 0 THEN odid ELSE did END AS home_did,
+                   COUNT(*),
+                   SUM(CASE WHEN type != 0 THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN type = 2 AND ivl >= 21 THEN 1 ELSE 0 END)
+            FROM cards
+            GROUP BY home_did
+            """
+        )
+        for home_did, cnt, st_cnt, mat_cnt in rows:
+            top_did = did_to_top.get(int(home_did or 0))
+            if top_did is not None:
+                totals[top_did] = totals.get(top_did, 0) + int(cnt or 0)
+                studied_map[top_did] = studied_map.get(top_did, 0) + int(st_cnt or 0)
+                mature_map[top_did] = mature_map.get(top_did, 0) + int(mat_cnt or 0)
+    except Exception:
+        pass
+    return {tid: (studied_map[tid], totals[tid], mature_map[tid]) for tid in top_by_name.values()}
+
+
+def list_practice_decks(
+    col: Any,
+    progress_map: dict[int, tuple[int, int, int]] | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """List top-level regular decks available for group/random practice (single SQL pass)."""
     if col is None:
         return []
+    pmap = progress_map if progress_map is not None else get_all_decks_progress(col)
     out: list[dict[str, Any]] = []
     for d in col.decks.all():
         name = d.get("name", "")
         if "::" in name or name in (FREE_DECK_NAME, DRILL_DECK_NAME, AHEAD_DECK_NAME):
             continue
-        if col.decks.is_filtered(d["id"]):
-            continue
         did = int(d["id"])
-        child_ids = [did] + [int(sub_id) for _, sub_id in col.decks.children(did)]
-        placeholders = ",".join("?" for _ in child_ids)
-        cnt = col.db.scalar(
-            f"SELECT COUNT(*) FROM cards WHERE did IN ({placeholders}) OR odid IN ({placeholders})",
-            *child_ids,
-            *child_ids,
-        ) or 0
+        if col.decks.is_filtered(did):
+            continue
+        cnt = int((pmap.get(did) or (0, 0, 0))[1])
         if cnt == 0:
             continue
-        out.append({"id": did, "name": name, "count": int(cnt)})
-    out.sort(key=lambda x: x["name"])
-    return out
+        d_lang = languages.detect_deck_language(col, did, deck_name=name)
+        out.append({"id": did, "name": name, "count": cnt, "lang": d_lang})
+    return deck_registry.sort_decks(out, cfg)
 
 
 def _clean_word_preview(flds_str: str) -> str:
@@ -348,6 +402,56 @@ def start_group_practice(col: Any, group_cids: list[int], reschedule: bool = Fal
     return did, cnt
 
 
+def start_deck_rebrush(
+    col: Any,
+    deck_id: int,
+    max_cards: int = 60,
+    reschedule: bool = False,
+) -> tuple[int, int]:
+    """Immediately re-drill a deck without modifying FSRS schedule.
+
+    - Decks with <= max_cards cards: replay the entire deck in order.
+    - Larger decks: replay cards studied today in this deck (up to max_cards),
+      falling back to the first 30 cards of the deck in order.
+    """
+    if col is None or int(deck_id or 0) <= 0:
+        return 0, 0
+    deck = col.decks.get(int(deck_id))
+    if deck is None:
+        return 0, 0
+    deck_name = str(deck.get("name") or "")
+    if not deck_name:
+        return 0, 0
+
+    child_ids = [int(deck_id)] + [int(sub_id) for _, sub_id in col.decks.children(int(deck_id))]
+    placeholders = ",".join("?" for _ in child_ids)
+    all_rows = col.db.all(
+        f"""
+        SELECT c.id
+        FROM cards c
+        WHERE c.did IN ({placeholders}) OR c.odid IN ({placeholders})
+        ORDER BY c.nid ASC, c.ord ASC
+        """,
+        *child_ids,
+        *child_ids,
+    )
+    all_cids = [int(r[0]) for r in all_rows]
+    if not all_cids:
+        return 0, 0
+
+    cap = max(1, int(max_cards))
+    if len(all_cids) <= cap:
+        chosen_cids = all_cids
+    else:
+        escaped = languages.escape_anki_search_val(deck_name)
+        today_cids = [int(x) for x in col.find_cards(f'deck:"{escaped}" rated:1')]
+        if today_cids:
+            chosen_cids = today_cids[:cap]
+        else:
+            chosen_cids = all_cids[: min(30, cap)]
+    return start_group_practice(col, chosen_cids, reschedule=reschedule)
+
+
 def start_random_practice(
     col: Any,
     deck_name: str | None,
@@ -363,7 +467,7 @@ def start_random_practice(
 
     clauses: list[str] = []
     if deck_name:
-        escaped_deck = deck_name.replace('"', '\\"')
+        escaped_deck = languages.escape_anki_search_val(deck_name)
         clauses.append(f'deck:"{escaped_deck}"')
     if scope == "today":
         clauses.append("rated:1")
@@ -372,7 +476,9 @@ def start_random_practice(
     elif scope == "new":
         clauses.append("is:new")
     elif scope == "mistakes":
-        clauses.append(f"tag:{mistake_tag}")
+        t_q = languages.format_tag_search(mistake_tag)
+        if t_q:
+            clauses.append(t_q)
 
     query = " ".join(clauses).strip() or "deck:*"
     matched = col.find_cards(query)
@@ -421,7 +527,7 @@ def start_review_ahead(
 
     clauses = [f"prop:due>=1", f"prop:due<={int(ahead_days)}"]
     if deck_name:
-        escaped = deck_name.replace('"', '\\"')
+        escaped = languages.escape_anki_search_val(deck_name)
         clauses.append(f'deck:"{escaped}"')
     query = " ".join(clauses)
     matched = col.find_cards(query)
@@ -456,8 +562,8 @@ def start_mistake_drill(col: Any, tag: str, limit: int = 50) -> tuple[int, int]:
         except Exception:
             pass
 
-    query = f"tag:{tag.strip()}"
-    if not col.find_cards(query):
+    query = languages.format_tag_search(tag)
+    if not query or not col.find_cards(query):
         return 0, 0
 
     fd = col.sched.get_or_create_filtered_deck(existing_did)
@@ -547,32 +653,34 @@ def build_free_practice_dialog(
     """Build cohesive Light/Dark PyQt6 dialog for 20-word group selection and free practice."""
     dlg = QDialog(parent)
     dlg.setWindowTitle(i18n.tr("fp_title"))
-    dlg.setMinimumSize(500, 420)
-    dlg.resize(540, 460)
+    dlg.setMinimumSize(640, 520)
+    dlg.resize(680, 560)
     if i18n.is_rtl():
         dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
     app_theme.apply_dialog_theme(dlg)
 
     root = QVBoxLayout(dlg)
-    root.setContentsMargins(16, 16, 16, 14)
+    root.setContentsMargins(20, 18, 20, 16)
     root.setSpacing(12)
 
     title_lbl = QLabel(i18n.tr("fp_title"), dlg)
     title_lbl.setObjectName("sqDlgTitle")
     root.addWidget(title_lbl)
 
-    # Top card: Deck + Mode selector
+    # Top card: Clean 2-row FormLayout so both Deck and Mode selectors get full width with zero clipping
     top_card = QFrame(dlg)
     top_card.setObjectName("sqCard")
-    top_form = QHBoxLayout(top_card)
-    top_form.setContentsMargins(12, 10, 12, 10)
-    top_form.setSpacing(8)
-    top_form.addWidget(QLabel(i18n.tr("fp_deck_lbl"), top_card))
-    deck_combo = QComboBox(top_card)
+    top_form = QFormLayout(top_card)
+    top_form.setContentsMargins(14, 12, 14, 12)
+    top_form.setHorizontalSpacing(10)
+    top_form.setVerticalSpacing(9)
+    top_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+
+    deck_combo = app_theme.tune_combo(QComboBox(top_card), min_chars=16)
     cfg_now = get_cfg_fn() if callable(get_cfg_fn) else {}
     roles = deck_registry.resolve_roles(col, cfg_now)
     core_did = int(roles.get("core_did") or 0)
-    decks = list_practice_decks(col)
+    decks = list_practice_decks(col, cfg=cfg_now)
     default_idx = 0
     for idx, d in enumerate(decks):
         deck_combo.addItem(i18n.tr("fp_deck_cnt", name=d["name"], n=d["count"]), d["id"])
@@ -582,10 +690,9 @@ def build_free_practice_dialog(
             default_idx = idx
     if decks:
         deck_combo.setCurrentIndex(default_idx)
-    top_form.addWidget(deck_combo, 1)
+    top_form.addRow(i18n.tr("fp_deck_lbl"), deck_combo)
 
-    top_form.addWidget(QLabel(i18n.tr("fp_mode_lbl"), top_card))
-    mode_combo = QComboBox(top_card)
+    mode_combo = app_theme.tune_combo(QComboBox(top_card), min_chars=16)
     cur_mode = get_cfg_fn().get("mode", "syllable")
     mode_idx = 0
     for idx, (k, _lbl) in enumerate(_MODE_CHOICES):
@@ -593,10 +700,12 @@ def build_free_practice_dialog(
         if k == cur_mode:
             mode_idx = idx
     mode_combo.setCurrentIndex(mode_idx)
-    top_form.addWidget(mode_combo)
+    top_form.addRow(i18n.tr("fp_mode_lbl"), mode_combo)
     root.addWidget(top_card)
 
     tabs = QTabWidget(dlg)
+    if tabs.tabBar() is not None:
+        tabs.tabBar().setDrawBase(False)
 
     # Tab 1: Group picker (20 words per group)
     tab_group = QWidget(dlg)
@@ -611,14 +720,14 @@ def build_free_practice_dialog(
     group_list = QListWidget(tab_group)
     tg_layout.addWidget(group_list, 1)
 
-    group_resched_cb = QCheckBox(i18n.tr("fp_chk_resched_grp"), tab_group)
+    group_resched_cb = app_theme.make_wrap_checkbox(i18n.tr("fp_chk_resched_grp"), tab_group)
     tg_layout.addWidget(group_resched_cb)
 
-    start_group_btn = QPushButton(i18n.tr("fp_btn_start_grp"), tab_group)
+    start_group_btn = QPushButton(app_theme.qt_text(i18n.tr("fp_btn_start_grp")), tab_group)
     start_group_btn.setObjectName("sqPrimaryBtn")
     start_group_btn.setDefault(True)
     tg_layout.addWidget(start_group_btn)
-    tabs.addTab(tab_group, i18n.tr("fp_tab_groups"))
+    tabs.addTab(tab_group, app_theme.qt_text(i18n.tr("fp_tab_groups")))
 
     # Tab 2: Random free practice
     tab_rand = QWidget(dlg)
@@ -626,9 +735,10 @@ def build_free_practice_dialog(
     tr_layout.setContentsMargins(8, 8, 8, 8)
     tr_layout.setSpacing(10)
     tr_form = QFormLayout()
+    tr_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
     tr_form.setVerticalSpacing(10)
 
-    scope_combo = QComboBox(tab_rand)
+    scope_combo = app_theme.tune_combo(QComboBox(tab_rand), min_chars=10)
     for k, tr_key in (
         ("all", "fp_sc_all"),
         ("today", "fp_sc_today"),
@@ -638,13 +748,13 @@ def build_free_practice_dialog(
     ):
         scope_combo.addItem(i18n.tr(tr_key), k)
 
-    count_combo = QComboBox(tab_rand)
+    count_combo = app_theme.tune_combo(QComboBox(tab_rand), min_chars=8)
     for n in (10, 20, 30, 50):
         count_combo.addItem(i18n.tr("fp_cnt_words", n=n), n)
     count_combo.setCurrentIndex(1)
 
-    all_decks_cb = QCheckBox(i18n.tr("fp_chk_any_deck"), tab_rand)
-    rand_resched_cb = QCheckBox(i18n.tr("fp_chk_resched"), tab_rand)
+    all_decks_cb = app_theme.make_wrap_checkbox(i18n.tr("fp_chk_any_deck"), tab_rand)
+    rand_resched_cb = app_theme.make_wrap_checkbox(i18n.tr("fp_chk_resched"), tab_rand)
 
     tr_form.addRow(i18n.tr("fp_lbl_scope"), scope_combo)
     tr_form.addRow(i18n.tr("fp_lbl_count"), count_combo)
@@ -653,10 +763,10 @@ def build_free_practice_dialog(
     tr_layout.addWidget(rand_resched_cb)
     tr_layout.addStretch(1)
 
-    start_rand_btn = QPushButton(i18n.tr("fp_btn_rand"), tab_rand)
+    start_rand_btn = QPushButton(app_theme.qt_text(i18n.tr("fp_btn_rand")), tab_rand)
     start_rand_btn.setObjectName("sqPrimaryBtn")
     tr_layout.addWidget(start_rand_btn)
-    tabs.addTab(tab_rand, i18n.tr("fp_tab_random"))
+    tabs.addTab(tab_rand, app_theme.qt_text(i18n.tr("fp_tab_random")))
 
     # Tab 3: Low-weight Review Ahead
     tab_ahead = QWidget(dlg)
@@ -669,8 +779,9 @@ def build_free_practice_dialog(
     ta_layout.addWidget(ta_desc)
 
     ta_form = QFormLayout()
+    ta_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
     ta_form.setVerticalSpacing(10)
-    ahead_days_combo = QComboBox(tab_ahead)
+    ahead_days_combo = app_theme.tune_combo(QComboBox(tab_ahead), min_chars=10)
     for d_val, d_key in (
         (1, "fp_days_1"),
         (3, "fp_days_3"),
@@ -681,12 +792,12 @@ def build_free_practice_dialog(
         ahead_days_combo.addItem(i18n.tr(d_key), d_val)
     ahead_days_combo.setCurrentIndex(1)
 
-    ahead_cnt_combo = QComboBox(tab_ahead)
+    ahead_cnt_combo = app_theme.tune_combo(QComboBox(tab_ahead), min_chars=8)
     for n in (10, 20, 30, 50):
         ahead_cnt_combo.addItem(i18n.tr("fp_max_cards", n=n), n)
     ahead_cnt_combo.setCurrentIndex(1)
 
-    ahead_weight_combo = QComboBox(tab_ahead)
+    ahead_weight_combo = app_theme.tune_combo(QComboBox(tab_ahead), min_chars=10)
     cur_w = float(get_cfg_fn().get("early_review_weight", 0.5))
     w_idx = 1
     for idx, (wv, wlbl) in enumerate(get_early_weight_choices()):
@@ -695,8 +806,7 @@ def build_free_practice_dialog(
             w_idx = idx
     ahead_weight_combo.setCurrentIndex(w_idx)
 
-    ahead_all_cb = QCheckBox(i18n.tr("fp_chk_any_ahead"), tab_ahead)
-    ahead_all_cb.setChecked(True)
+    ahead_all_cb = app_theme.make_wrap_checkbox(i18n.tr("fp_chk_any_ahead"), tab_ahead, checked=True)
 
     ta_form.addRow(i18n.tr("fp_lbl_range"), ahead_days_combo)
     ta_form.addRow(i18n.tr("fp_lbl_rev_cnt"), ahead_cnt_combo)
@@ -705,10 +815,10 @@ def build_free_practice_dialog(
     ta_layout.addWidget(ahead_all_cb)
     ta_layout.addStretch(1)
 
-    start_ahead_btn = QPushButton(i18n.tr("fp_btn_ahead"), tab_ahead)
+    start_ahead_btn = QPushButton(app_theme.qt_text(i18n.tr("fp_btn_ahead")), tab_ahead)
     start_ahead_btn.setObjectName("sqPrimaryBtn")
     ta_layout.addWidget(start_ahead_btn)
-    tabs.addTab(tab_ahead, i18n.tr("fp_tab_ahead"))
+    tabs.addTab(tab_ahead, app_theme.qt_text(i18n.tr("fp_tab_ahead")))
     if 0 <= initial_tab < tabs.count():
         tabs.setCurrentIndex(initial_tab)
 
@@ -716,9 +826,9 @@ def build_free_practice_dialog(
 
     # Bottom bar
     bottom_row = QHBoxLayout()
-    cleanup_btn = QPushButton(i18n.tr("fp_btn_cleanup"), dlg)
+    cleanup_btn = QPushButton(app_theme.qt_text(i18n.tr("fp_btn_cleanup")), dlg)
     cleanup_btn.setObjectName("sqWarnBtn")
-    close_btn = QPushButton(i18n.tr("common_close"), dlg)
+    close_btn = QPushButton(app_theme.qt_text(i18n.tr("common_close")), dlg)
     close_btn.setObjectName("sqGhostBtn")
     qconnect(close_btn.clicked, dlg.reject)
     bottom_row.addWidget(cleanup_btn)
@@ -833,4 +943,12 @@ def build_free_practice_dialog(
     qconnect(cleanup_btn.clicked, _on_cleanup)
 
     _populate_groups()
+    app_theme._polish_input_controls(dlg, app_theme.is_night_mode())
+    dlg._sq_fp_controls = {  # type: ignore[attr-defined]
+        "deck_combo": deck_combo,
+        "mode_combo": mode_combo,
+        "tabs": tabs,
+        "tg_hint": tg_hint,
+        "cleanup_btn": cleanup_btn,
+    }
     return dlg

@@ -259,6 +259,167 @@ VOCAB_TIERS: tuple[dict[str, Any], ...] = (
     {"key": "tier5", "name": "六级高阶", "band": "6500~9000", "weight": 2500, "pool": _TIER_5_WORDS},
 )
 
+# Concise English glosses for all 112 curated screening anchors so non-CJK UIs never leak Hanzi
+_VOCAB_TIER_EN_GLOSS: dict[str, str] = {
+    # Tier 1
+    "important": "of great significance or value",
+    "different": "not the same; distinct",
+    "develop": "grow, advance, or build gradually",
+    "believe": "accept as true; hold an opinion",
+    "problem": "a difficult matter needing a solution",
+    "possible": "able to happen or be done",
+    "support": "bear weight; give help or encouragement",
+    "remember": "keep in mind; recall from memory",
+    "continue": "persist or keep going without stopping",
+    "explain": "make clear by describing in detail",
+    "decide": "make a choice or reach a conclusion",
+    "improve": "make or become better",
+    "compare": "examine similarities and differences",
+    "provide": "supply or make available for use",
+    "discover": "find unexpectedly or for the first time",
+    "actually": "in fact; really",
+    "suggest": "put forward an idea for consideration",
+    "prepare": "make ready beforehand",
+    "protect": "keep safe from harm or injury",
+    "consider": "think carefully about",
+    "increase": "become or make greater in size or amount",
+    "control": "direct or regulate behavior or action",
+    "receive": "be given or presented with",
+    "expect": "regard as likely to happen",
+    # Tier 2
+    "acquire": "gain or obtain through effort",
+    "ambition": "a strong desire to achieve something",
+    "apparent": "clearly visible or seemingly true",
+    "attitude": "a settled way of thinking or feeling",
+    "challenge": "a demanding task; call into question",
+    "circumstance": "a condition or fact connected with an event",
+    "concentrate": "focus full attention; gather together",
+    "confidence": "firm trust or belief in oneself",
+    "consistent": "acting or done in the same way over time",
+    "consume": "use up, eat, or spend resources",
+    "determine": "establish firmly; decide or ascertain",
+    "efficient": "achieving maximum productivity with little waste",
+    "emphasis": "special importance or prominence given",
+    "enormous": "very large in size, quantity, or extent",
+    "essential": "absolutely necessary; fundamental",
+    "estimate": "roughly calculate or judge value",
+    "evidence": "facts or signs proving something is true",
+    "flexible": "able to bend or adapt easily",
+    "guarantee": "a formal promise or assurance",
+    "ignore": "refuse to notice or pay attention to",
+    "maintain": "keep in good condition; assert strongly",
+    "obvious": "easily perceived or understood; clear",
+    "potential": "having the capacity to develop later",
+    "strategy": "a long-term plan to achieve a goal",
+    # Tier 3
+    "abundant": "existing in very large quantities; plentiful",
+    "adequate": "satisfactory or acceptable in quality or amount",
+    "allocate": "distribute resources for a particular purpose",
+    "alternative": "available as another possibility or choice",
+    "compensate": "make up for loss, damage, or effort",
+    "compromise": "settle a dispute by mutual concession",
+    "consequence": "a result or effect of an action",
+    "contemporary": "belonging to the present time; modern",
+    "crucial": "decisive or critical in importance",
+    "diminish": "make or become smaller or less",
+    "distinguish": "recognize or treat as different",
+    "eliminate": "completely remove or get rid of",
+    "enhance": "intensify, increase, or further improve",
+    "equivalent": "equal in value, function, or meaning",
+    "fluctuate": "rise and fall irregularly in level",
+    "fundamental": "forming a necessary base or core",
+    "implement": "put a plan or system into effect",
+    "incentive": "something that motivates or encourages action",
+    "inevitable": "certain to happen; unavoidable",
+    "perspective": "a particular viewpoint or way of seeing",
+    # Tier 4
+    "ambiguous": "open to more than one interpretation; unclear",
+    "chronicle": "a factual written account of events in order",
+    "coherent": "logical, well-organized, and consistent",
+    "compatible": "able to exist or work together smoothly",
+    "credibility": "the quality of being trusted and believed",
+    "deteriorate": "become progressively worse",
+    "discrepancy": "an unexpected difference between facts",
+    "eloquent": "fluent, vivid, and persuasive in speech",
+    "feasible": "possible and practical to accomplish",
+    "formidable": "inspiring fear or respect through difficulty",
+    "imminent": "about to happen very soon",
+    "intricate": "very complicated or finely detailed",
+    "intrinsic": "belonging naturally; essential and inherent",
+    "jeopardize": "put into a situation of danger or loss",
+    "lucrative": "producing a great deal of profit",
+    "negligible": "so small as to be not worth considering",
+    "paradox": "a seemingly self-contradictory statement",
+    "plausible": "seeming reasonable or probable",
+    "resilient": "able to recover quickly from difficulties",
+    "tangible": "perceptible by touch; clear and concrete",
+    # Tier 5
+    "alleviate": "make pain or difficulty less severe",
+    "anachronism": "something placed outside its proper historical period",
+    "auspicious": "conducive to success; favorable",
+    "benevolent": "well-meaning and kindly",
+    "clandestine": "kept secret or done covertly",
+    "corroborate": "confirm or give support to a statement",
+    "dearth": "a scarcity or lack of something",
+    "ebullient": "cheerful and full of energy",
+    "ephemeral": "lasting for a very short time",
+    "equivocal": "uncertain or deliberately ambiguous",
+    "exacerbate": "make a problem or bad situation worse",
+    "fastidious": "very attentive to detail; hard to please",
+    "gregarious": "fond of company; sociable",
+    "harbinger": "a sign that announces what is to come",
+    "immutable": "unchanging over time; unable to be altered",
+    "inadvertently": "without intention; accidentally",
+    "mitigate": "make less severe, serious, or painful",
+    "ostensibly": "apparently or purportedly, but perhaps not actually",
+    "pernicious": "having a harmful effect in a subtle way",
+    "pragmatic": "dealing with things sensibly and realistically",
+    "recalcitrant": "stubbornly uncooperative toward authority",
+    "transient": "lasting only for a short time; temporary",
+    "ubiquitous": "present, appearing, or found everywhere",
+    "vindicate": "clear of blame or prove to be right",
+}
+
+_HANZI_CHECK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _resolve_tier_word_gloss(word: str, zh_gloss: str, study_lang: str | None = None) -> str:
+    """Resolve vocabulary screening gloss for active study_lang (never leaks Hanzi to non-CJK users)."""
+    sl = i18n.normalize_lang(study_lang or i18n.get_study_lang())
+    if sl == "zh_CN":
+        return zh_gloss
+    cached = data_store.get_cached_gloss(f"vtier:{word.strip().lower()}", sl)
+    if cached and cached.get("meaning"):
+        return str(cached["meaning"]).strip()
+    if sl == "zh_TW":
+        return zh_gloss
+    return _VOCAB_TIER_EN_GLOSS.get(word.strip().lower(), zh_gloss)
+
+
+def _resolve_card_quiz_meaning(
+    note: Any,
+    fields: dict[str, Any],
+    study_lang: str | None = None,
+) -> str:
+    """Resolve localized meaning for a deck card honoring gloss_cache and study_lang."""
+    sl = i18n.normalize_lang(study_lang or i18n.get_study_lang())
+    base_sl = i18n.ui_lang_to_base_lang(sl)
+    raw_m = str(fields.get("meaning_cn") or "")
+    plain_m = _clean_meaning(raw_m)
+    word_k = str(fields.get("word") or fields.get("english") or "").strip()
+    ex_en_k = str(fields.get("example_en") or "")
+    nid = int(getattr(note, "id", 0) or 0) if note is not None else 0
+    if nid > 0:
+        sh = data_store.compute_gloss_hash(word_k, re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", raw_m))).strip(), ex_en_k)
+        cached = data_store.get_cached_gloss(nid, sl, src_hash=sh)
+        if cached and cached.get("meaning"):
+            return _clean_meaning(str(cached["meaning"]))
+    if base_sl == "en":
+        men = _clean_meaning(str(fields.get("meaning_en") or ""))
+        if men and (not plain_m or not languages.text_matches_study_lang(plain_m, "en_US")):
+            return men
+    return plain_m
+
 
 def compute_grade(score: int) -> tuple[str, str]:
     """Return (letter_grade, short_comment) for 0..100 score."""
@@ -393,6 +554,7 @@ def _all_quiz_deck_names(col: Any, cfg: dict[str, Any] | None = None, include_ph
     pool = list(roles.get("word_decks") or [])
     if include_phrases:
         pool.extend(list(roles.get("phrase_decks") or []))
+    pool = deck_registry.sort_decks(pool, cfg)
     for d in pool:
         nm = str(d.get("name") or "")
         if nm and nm not in seen:
@@ -423,7 +585,7 @@ def _count_studied_word_cards(col: Any, cfg: dict[str, Any] | None = None) -> in
     total = 0
     for dname in _word_deck_names(col, cfg):
         try:
-            esc = dname.replace('"', '\\"')
+            esc = languages.escape_anki_search_val(dname)
             total += len(col.find_cards(f'deck:"{esc}" -is:new'))
         except Exception:
             pass
@@ -441,7 +603,7 @@ def compute_checkup_nudge(col: Any, mistake_tag: str = "拼写易错", cfg: dict
         tag = (mistake_tag or "拼写易错").strip()
         if tag:
             try:
-                mistake_count = len(col.find_cards(f"tag:{tag}"))
+                mistake_count = len(col.find_cards(languages.format_tag_search(tag)))
             except Exception:
                 mistake_count = 0
         try:
@@ -483,6 +645,7 @@ def compute_checkup_nudge(col: Any, mistake_tag: str = "拼写易错", cfg: dict
                 float(r.get("score", 0)) * float(r.get("weight", PRACTICE_WEIGHT))
                 for r in tail
             ) / w_sum
+    plan = proficiency.get_plan_profile(cfg)
     if last_deck_rec is not None and (
         int(last_deck_rec.get("score", 0)) < 70
         or (recent_weighted is not None and recent_weighted < 72.0)
@@ -490,6 +653,9 @@ def compute_checkup_nudge(col: Any, mistake_tag: str = "拼写易错", cfg: dict
         day_threshold, word_threshold = 3, 15
     elif len(non_vocab) >= 2 and all(int(r.get("score", 0)) >= 90 for r in non_vocab[-2:]):
         day_threshold, word_threshold = 10, 50
+    elif plan.get("configured"):
+        day_threshold = int(plan.get("checkup_day_step", 7) or 7)
+        word_threshold = int(plan.get("checkup_word_step", 30) or 30)
     else:
         day_threshold, word_threshold = 7, 30
 
@@ -595,7 +761,7 @@ def _extract_word_item(col: Any, cid: int, entry_kind: str = "all") -> dict[str,
     if fields["kind"] not in ("word", "phrase"):
         return None
     word = str(fields.get("word") or fields.get("english") or "").strip()
-    meaning = _clean_meaning(str(fields.get("meaning_cn") or ""))
+    meaning = _resolve_card_quiz_meaning(note, fields)
     if not word or not meaning or len(word) > 120:
         return None
     ek = classify_entry_kind(word)
@@ -619,15 +785,17 @@ def _collect_distractor_bank(
     col: Any,
     limit: int = 320,
     cfg: dict[str, Any] | None = None,
+    non_cjk_only: bool = False,
 ) -> list[tuple[str, str]]:
-    """Collect (word_lower, clean_meaning) pairs for realistic 4-option Chinese choices."""
+    """Collect (word_lower, clean_meaning) pairs for realistic 4-option choices in active study_lang."""
     bank: list[tuple[str, str]] = []
     seen_meanings: set[str] = set()
+    sl = i18n.get_study_lang()
     if col is not None:
         cids: list[int] = []
         for dname in _word_deck_names(col, cfg):
             try:
-                esc = dname.replace('"', '\\"')
+                esc = languages.escape_anki_search_val(dname)
                 cids.extend(col.find_cards(f'deck:"{esc}"')[:260])
             except Exception:
                 pass
@@ -637,13 +805,18 @@ def _collect_distractor_bank(
             if item is None:
                 continue
             m = item["meaning"]
+            if non_cjk_only and _HANZI_CHECK_RE.search(m):
+                continue
             if m not in seen_meanings:
                 seen_meanings.add(m)
                 bank.append((item["word"].lower(), m))
                 if len(bank) >= limit:
                     break
     for pool in (_TIER_1_WORDS, _TIER_2_WORDS, _TIER_3_FALLBACK, _TIER_4_FALLBACK, _TIER_5_WORDS):
-        for w, _ph, m in pool:
+        for w, _ph, zh_m in pool:
+            m = _resolve_tier_word_gloss(w, zh_m, study_lang=sl)
+            if non_cjk_only and _HANZI_CHECK_RE.search(m):
+                continue
             if m not in seen_meanings:
                 seen_meanings.add(m)
                 bank.append((w.lower(), m))
@@ -781,7 +954,7 @@ def build_deck_quiz_items(
             try:
                 if col.decks.by_name(dname) is None:
                     continue
-                esc = dname.replace('"', '\\"')
+                esc = languages.escape_anki_search_val(dname)
                 for cid in col.find_cards(f'deck:"{esc}" -is:new'):
                     if int(cid) not in seen_cids:
                         seen_cids.add(int(cid))
@@ -791,7 +964,7 @@ def build_deck_quiz_items(
     elif mode == "mistakes":
         tag = (mistake_tag or "拼写易错").strip()
         if tag:
-            raw_cids = [int(c) for c in col.find_cards(f"tag:{tag}")]
+            raw_cids = [int(c) for c in col.find_cards(languages.format_tag_search(tag))]
     else:  # overall
         targets = [deck_name] if deck_name else quiz_decks
         seen_cids = set()
@@ -801,7 +974,7 @@ def build_deck_quiz_items(
             try:
                 if col.decks.by_name(dname) is None:
                     continue
-                esc = dname.replace('"', '\\"')
+                esc = languages.escape_anki_search_val(dname)
                 for cid in col.find_cards(f'deck:"{esc}"'):
                     if int(cid) not in seen_cids:
                         seen_cids.add(int(cid))
@@ -890,7 +1063,9 @@ def build_vocab_screening_items(
 ) -> list[dict[str, Any]]:
     """Build 5-tier stratified vocabulary screening items combining curated anchors and live decks."""
     per_tier = max(4, min(10, int(total_count) // 5))
-    bank = _collect_distractor_bank(col, cfg=cfg)
+    sl = i18n.get_study_lang()
+    non_cjk = i18n.ui_lang_to_base_lang(sl) not in ("zh", "ja")
+    bank = _collect_distractor_bank(col, cfg=cfg, non_cjk_only=non_cjk)
     roles = deck_registry.resolve_roles(col, cfg) if col is not None else {}
     tier_role_names = {
         "tier3": str(roles.get("core_name") or ""),
@@ -905,17 +1080,22 @@ def build_vocab_screening_items(
         if col is not None and deck_name:
             try:
                 if col.decks.by_name(deck_name) is not None:
-                    esc = deck_name.replace('"', '\\"')
+                    esc = languages.escape_anki_search_val(deck_name)
                     cids = list(col.find_cards(f'deck:"{esc}"'))
                     if cids:
-                        pick_n = min(len(cids), per_tier * 2)
+                        pick_n = min(len(cids), per_tier * 3)
                         for cid in random.sample(cids, pick_n):
                             it = _extract_word_item(col, cid)
-                            if it and it["word"].lower() not in used_words and " " not in it["word"]:
+                            if (
+                                it
+                                and it["word"].lower() not in used_words
+                                and " " not in it["word"]
+                                and (not non_cjk or not _HANZI_CHECK_RE.search(str(it.get("meaning") or "")))
+                            ):
                                 used_words.add(it["word"].lower())
                                 it["qtype"] = "choice"
                                 it["tier_key"] = tier["key"]
-                                it["tier_name"] = tier["name"]
+                                it["tier_name"] = get_tier_label(tier["key"])
                                 it["tier_idx"] = t_idx
                                 tier_items.append(it)
                                 if len(tier_items) >= per_tier:
@@ -926,7 +1106,7 @@ def build_vocab_screening_items(
         if len(tier_items) < per_tier:
             fallback_pool = list(tier["pool"])
             random.shuffle(fallback_pool)
-            for w, ph, m in fallback_pool:
+            for w, ph, zh_m in fallback_pool:
                 if w.lower() in used_words:
                     continue
                 used_words.add(w.lower())
@@ -936,12 +1116,12 @@ def build_vocab_screening_items(
                         "nid": 0,
                         "word": w,
                         "phonetic": ph,
-                        "meaning": m,
+                        "meaning": _resolve_tier_word_gloss(w, zh_m, study_lang=sl),
                         "audio_file": "",
                         "ivl": 0,
                         "qtype": "choice",
                         "tier_key": tier["key"],
-                        "tier_name": tier["name"],
+                        "tier_name": get_tier_label(tier["key"]),
                         "tier_idx": t_idx,
                     }
                 )
@@ -1063,15 +1243,15 @@ def build_self_test_dialog(
 
     dlg = QDialog(parent)
     dlg.setWindowTitle(i18n.tr("quiz_exam_title") if exam_mode else i18n.tr("quiz_title"))
-    dlg.setMinimumSize(540, 520)
-    dlg.resize(590, 575)
+    dlg.setMinimumSize(580, 540)
+    dlg.resize(630, 600)
     if i18n.is_rtl():
         dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
     app_theme.apply_dialog_theme(dlg)
 
     root = QVBoxLayout(dlg)
-    root.setContentsMargins(16, 15, 16, 14)
-    root.setSpacing(10)
+    root.setContentsMargins(18, 16, 18, 15)
+    root.setSpacing(12)
 
     stack = QStackedWidget(dlg)
     root.addWidget(stack, 1)
@@ -1105,10 +1285,10 @@ def build_self_test_dialog(
     kind_row.setSpacing(7)
     mc_title = QLabel(i18n.tr("st_lbl_mode"), mode_card)
     mc_title.setObjectName("sqSecTitle")
-    practice_kind_btn = QPushButton(i18n.tr("quiz_practice_btn"), mode_card)
+    practice_kind_btn = QPushButton(app_theme.qt_text(i18n.tr("quiz_practice_btn")), mode_card)
     practice_kind_btn.setObjectName("sqDayToggle")
     practice_kind_btn.setCheckable(True)
-    exam_kind_btn = QPushButton(i18n.tr("quiz_exam_title"), mode_card)
+    exam_kind_btn = QPushButton(app_theme.qt_text(i18n.tr("quiz_exam_title")), mode_card)
     exam_kind_btn.setObjectName("sqDayToggle")
     exam_kind_btn.setCheckable(True)
     kind_row.addWidget(mc_title)
@@ -1128,7 +1308,7 @@ def build_self_test_dialog(
     mode_grid = QGridLayout()
     mode_grid.setSpacing(7)
     for idx, mk in enumerate(("studied", "mistakes", "overall", "vocab")):
-        b = QPushButton(mode_descs[mk], mode_card)
+        b = QPushButton(app_theme.qt_text(mode_descs[mk]), mode_card)
         b.setObjectName("sqDayToggle")
         b.setCheckable(True)
         mode_btns[mk] = b
@@ -1141,22 +1321,23 @@ def build_self_test_dialog(
         try:
             s_cnt = _count_studied_word_cards(col, cfg)
             clean_m_tag = (mistake_tag or "拼写易错").strip()
-            m_cnt = len(col.find_cards(f"tag:{clean_m_tag}")) if clean_m_tag else 0
+            m_cnt = len(col.find_cards(languages.format_tag_search(clean_m_tag))) if clean_m_tag else 0
             mode_btns["studied"].setText(i18n.tr("st_opt_studied", n=s_cnt))
             mode_btns["mistakes"].setText(i18n.tr("st_opt_mistakes", n=m_cnt))
         except Exception:
             pass
 
-    # Options row: Count | Content Type (Word/Phrase/Sentence) | Question Style | Deck
-    opt_row = QHBoxLayout()
-    opt_row.setSpacing(8)
-    opt_row.addWidget(QLabel(i18n.tr("st_lbl_cnt"), mode_card))
-    cnt_combo = QComboBox(mode_card)
-    opt_row.addWidget(cnt_combo)
+    # Options grid (2x2): Row 0 = Count | Content Type; Row 1 = Question Style | Deck
+    opt_grid = QGridLayout()
+    opt_grid.setHorizontalSpacing(12)
+    opt_grid.setVerticalSpacing(8)
+    opt_grid.addWidget(QLabel(i18n.tr("st_lbl_cnt"), mode_card), 0, 0)
+    cnt_combo = app_theme.tune_combo(QComboBox(mode_card), min_chars=8)
+    opt_grid.addWidget(cnt_combo, 0, 1)
 
     entry_kind_lbl = QLabel(i18n.tr("st_lbl_entry_kind"), mode_card)
-    opt_row.addWidget(entry_kind_lbl)
-    entry_kind_combo = QComboBox(mode_card)
+    opt_grid.addWidget(entry_kind_lbl, 0, 2)
+    entry_kind_combo = app_theme.tune_combo(QComboBox(mode_card), min_chars=8)
     for ek_val, ek_key in (
         ("all", "st_ek_all"),
         ("word", "st_ek_word"),
@@ -1164,18 +1345,18 @@ def build_self_test_dialog(
         ("sentence", "st_ek_sentence"),
     ):
         entry_kind_combo.addItem(i18n.tr(ek_key), ek_val)
-    opt_row.addWidget(entry_kind_combo)
+    opt_grid.addWidget(entry_kind_combo, 0, 3)
 
     style_lbl = QLabel(i18n.tr("st_lbl_style"), mode_card)
-    opt_row.addWidget(style_lbl)
-    style_combo = QComboBox(mode_card)
+    opt_grid.addWidget(style_lbl, 1, 0)
+    style_combo = app_theme.tune_combo(QComboBox(mode_card), min_chars=8)
     for sk in ("mixed", "en_to_cn", "blind_choice", "cn_to_en", "blind_dict"):
         style_combo.addItem(get_style_label(sk), sk)
-    opt_row.addWidget(style_combo)
+    opt_grid.addWidget(style_combo, 1, 1)
 
     deck_lbl = QLabel(i18n.tr("st_lbl_deck"), mode_card)
-    opt_row.addWidget(deck_lbl)
-    deck_combo = QComboBox(mode_card)
+    opt_grid.addWidget(deck_lbl, 1, 2)
+    deck_combo = app_theme.tune_combo(QComboBox(mode_card), min_chars=8)
     goal_name, _ = deck_registry.get_goal_meta(cfg)
     deck_combo.addItem(
         i18n.tr("st_all_lang_sum", goal=goal_name) if goal_name else i18n.tr("st_all_decks_sum"),
@@ -1190,8 +1371,10 @@ def build_self_test_dialog(
             dl = lang_by_name.get(dn, "en")
             disp = f"[{languages.get_lang_meta(dl)['short']}] {clean_n}" if (multi_lang or dl != "en") else clean_n
             deck_combo.addItem(disp, dn)
-    opt_row.addWidget(deck_combo, 1)
-    mc_lay.addLayout(opt_row)
+    opt_grid.addWidget(deck_combo, 1, 3)
+    opt_grid.setColumnStretch(1, 1)
+    opt_grid.setColumnStretch(3, 1)
+    mc_lay.addLayout(opt_grid)
     p0_lay.addWidget(mode_card)
 
     # Historical comparison card
@@ -1216,9 +1399,9 @@ def build_self_test_dialog(
     p0_lay.addWidget(hist_card, 1)
 
     p0_btns = QHBoxLayout()
-    close0_btn = QPushButton(i18n.tr("st_btn_later"), p0)
+    close0_btn = QPushButton(app_theme.qt_text(i18n.tr("st_btn_later")), p0)
     close0_btn.setObjectName("sqGhostBtn")
-    start_btn = QPushButton(i18n.tr("quiz_start"), p0)
+    start_btn = QPushButton(app_theme.qt_text(i18n.tr("quiz_start")), p0)
     start_btn.setObjectName("sqPrimaryBtn")
     p0_btns.addWidget(close0_btn)
     p0_btns.addStretch(1)
@@ -1241,7 +1424,7 @@ def build_self_test_dialog(
     q_prog_lbl.setObjectName("sqDlgTitle")
     q_badge_lbl = QLabel(get_mode_label("studied"), p1)
     q_badge_lbl.setObjectName("sqPillBadge")
-    finish_early_btn = QPushButton(i18n.tr("st_btn_submit_early"), p1)
+    finish_early_btn = QPushButton(app_theme.qt_text(i18n.tr("st_btn_submit_early")), p1)
     finish_early_btn.setObjectName("sqGhostBtn")
     finish_early_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     q_top.addWidget(q_prog_lbl)
@@ -1256,10 +1439,10 @@ def build_self_test_dialog(
 
     nav_row = QHBoxLayout()
     nav_row.setSpacing(8)
-    prev_q_btn = QPushButton(i18n.tr("st_btn_prev"), p1)
+    prev_q_btn = QPushButton(app_theme.qt_text(i18n.tr("st_btn_prev")), p1)
     prev_q_btn.setObjectName("sqGhostBtn")
     prev_q_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    jump_combo = QComboBox(p1)
+    jump_combo = app_theme.tune_combo(QComboBox(p1), min_chars=8)
     jump_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     jump_combo.setMinimumWidth(140)
     nav_stat_lbl = QLabel("", p1)
@@ -1281,7 +1464,7 @@ def build_self_test_dialog(
     q_phon_row = QHBoxLayout()
     q_phon_lbl = QLabel("", prompt_card)
     q_phon_lbl.setObjectName("sqDlgSub")
-    q_play_btn = QPushButton(i18n.tr("st_btn_replay"), prompt_card)
+    q_play_btn = QPushButton(app_theme.qt_text(i18n.tr("st_btn_replay")), prompt_card)
     q_play_btn.setObjectName("sqSoftBtn")
     q_play_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     q_phon_row.addStretch(1)
@@ -1309,9 +1492,9 @@ def build_self_test_dialog(
     choice_fb_lbl.setVisible(False)
     cb_lay.addWidget(choice_fb_lbl)
     skip_row = QHBoxLayout()
-    skip_choice_btn = QPushButton(i18n.tr("st_btn_skip_mc"), choice_box)
+    skip_choice_btn = QPushButton(app_theme.qt_text(i18n.tr("st_btn_skip_mc")), choice_box)
     skip_choice_btn.setObjectName("sqGhostBtn")
-    choice_next_btn = QPushButton(i18n.tr("st_btn_next"), choice_box)
+    choice_next_btn = QPushButton(app_theme.qt_text(i18n.tr("st_btn_next")), choice_box)
     choice_next_btn.setObjectName("sqPrimaryBtn")
     choice_next_btn.setVisible(False)
     skip_row.addWidget(skip_choice_btn)
@@ -1341,9 +1524,9 @@ def build_self_test_dialog(
     dict_fb_lbl = QLabel("", dict_box)
     dict_fb_lbl.setWordWrap(True)
     dict_btn_row = QHBoxLayout()
-    dict_skip_btn = QPushButton(i18n.tr("st_btn_skip"), dict_box)
+    dict_skip_btn = QPushButton(app_theme.qt_text(i18n.tr("st_btn_skip")), dict_box)
     dict_skip_btn.setObjectName("sqGhostBtn")
-    dict_submit_btn = QPushButton(i18n.tr("st_btn_submit"), dict_box)
+    dict_submit_btn = QPushButton(app_theme.qt_text(i18n.tr("st_btn_submit")), dict_box)
     dict_submit_btn.setObjectName("sqPrimaryBtn")
     dict_btn_row.addWidget(dict_skip_btn)
     dict_btn_row.addStretch(1)
@@ -1421,13 +1604,13 @@ def build_self_test_dialog(
         row_h = QHBoxLayout()
         row_h.setSpacing(8)
         nm = QLabel(f"{get_tier_label(t['key'])} ({t['band']})", tier_card)
-        nm.setFixedWidth(150)
+        nm.setMinimumWidth(115)
         pb = QProgressBar(tier_card)
         pb.setRange(0, 100)
         pb.setTextVisible(False)
         pc = QLabel("0%", tier_card)
-        pc.setFixedWidth(68)
-        pc.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        pc.setMinimumWidth(52)
+        pc.setAlignment(Qt.AlignmentFlag.AlignTrailing | Qt.AlignmentFlag.AlignVCenter)
         pc.setObjectName("sqDlgSub")
         row_h.addWidget(nm)
         row_h.addWidget(pb, 1)
@@ -1445,29 +1628,30 @@ def build_self_test_dialog(
     p2_lay.addWidget(miss_list, 1)
 
     # Default-checked post-quiz actions (applied automatically on close unless unchecked)
-    act_row = QHBoxLayout()
-    act_row.setSpacing(10)
-    auto_tag_cb = QCheckBox(i18n.tr("st_chk_tag_err", n=0), p2)
-    auto_tag_cb.setChecked(True)
+    act_wrap = QVBoxLayout()
+    act_wrap.setSpacing(6)
+    auto_tag_cb = app_theme.make_wrap_checkbox(i18n.tr("st_chk_tag_err", n=0), p2, checked=True)
     auto_tag_cb.setToolTip(i18n.tr("st_note_quiz_opt"))
-    auto_due_cb = QCheckBox(i18n.tr("st_chk_tom_rev", n=0), p2)
-    auto_due_cb.setChecked(True)
+    auto_due_cb = app_theme.make_wrap_checkbox(i18n.tr("st_chk_tom_rev", n=0), p2, checked=True)
     auto_due_cb.setToolTip(i18n.tr("st_note_quiz_opt"))
-    clear_pass_btn = QPushButton(i18n.tr("st_chk_grad", n=0), p2)
+    act_wrap.addWidget(auto_tag_cb)
+    act_wrap.addWidget(auto_due_cb)
+    act_row = QHBoxLayout()
+    act_row.setSpacing(8)
+    clear_pass_btn = QPushButton(app_theme.qt_text(i18n.tr("st_chk_grad", n=0)), p2)
     clear_pass_btn.setObjectName("sqSoftBtn")
-    add_vocab_btn = QPushButton(i18n.tr("st_chk_save_new", deck="", n=0), p2)
+    add_vocab_btn = QPushButton(app_theme.qt_text(i18n.tr("st_chk_save_new", deck="", n=0)), p2)
     add_vocab_btn.setObjectName("sqSoftBtn")
-    act_row.addWidget(auto_tag_cb)
-    act_row.addWidget(auto_due_cb)
     act_row.addWidget(clear_pass_btn)
     act_row.addWidget(add_vocab_btn)
     act_row.addStretch(1)
-    p2_lay.addLayout(act_row)
+    act_wrap.addLayout(act_row)
+    p2_lay.addLayout(act_wrap)
 
     p2_foot = QHBoxLayout()
-    again_btn = QPushButton(i18n.tr("st_btn_back_center"), p2)
+    again_btn = QPushButton(app_theme.qt_text(i18n.tr("st_btn_back_center")), p2)
     again_btn.setObjectName("sqGhostBtn")
-    done_btn = QPushButton(i18n.tr("st_btn_done_close"), p2)
+    done_btn = QPushButton(app_theme.qt_text(i18n.tr("st_btn_done_close")), p2)
     done_btn.setObjectName("sqPrimaryBtn")
     p2_foot.addWidget(again_btn)
     p2_foot.addStretch(1)
@@ -1695,6 +1879,9 @@ def build_self_test_dialog(
             if child_item.widget() is not None:
                 child_item.widget().deleteLater()
         it_lang = str(it.get("lang") or "en")
+        target_dir = Qt.LayoutDirection.RightToLeft if it_lang == "ar" else Qt.LayoutDirection.LeftToRight
+        dict_input.setLayoutDirection(target_dir)
+        q_word_lbl.setLayoutDirection(target_dir)
         show_chars_list: list[str] = []
         if is_typing and it_lang in ("es", "fr", "de"):
             sp_chars = languages.get_special_chars(it_lang)
@@ -1711,6 +1898,11 @@ def build_self_test_dialog(
                 if c not in show_chars_list:
                     show_chars_list.append(c)
             show_chars_list = show_chars_list[:10]
+        elif is_typing and it_lang == "ar":
+            sp_chars = languages.get_special_chars("ar")
+            w_raw = str(it.get("word", ""))
+            rel_ar = [c for c in sp_chars if c in w_raw]
+            show_chars_list = list(rel_ar if rel_ar else sp_chars[:8])
         if show_chars_list:
             for ch_s in show_chars_list:
                 cb_s = QPushButton(ch_s, dict_char_row_w)
@@ -2518,8 +2710,7 @@ def build_self_test_dialog(
             if not w or not cn:
                 continue
             try:
-                esc_w = w.replace('"', '\\"')
-                if col.find_notes(f'Word:"{esc_w}"') or col.find_notes(f'Front:"{esc_w}"'):
+                if deck_registry.has_existing_word(col, w):
                     continue
                 ok, _ = quick_add.add_word_to_vocab_deck(
                     col,
@@ -2717,4 +2908,5 @@ def build_self_test_dialog(
         "clear_passed": _on_clear_passed_mistakes,
         "add_vocab": _on_add_missed_to_vocab,
     }
+    app_theme._polish_input_controls(dlg, app_theme.is_night_mode())
     return dlg

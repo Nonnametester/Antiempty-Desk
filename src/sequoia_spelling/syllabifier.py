@@ -368,6 +368,37 @@ def _syllabify_russian(word: str) -> list[str]:
     return _splits_to_parts(word, splits)
 
 
+_JA_SMALL_KANA = frozenset("ゃゅょぁぃぅぇぉっャュョァィゥェォッー")
+_AR_LONG_VOWELS = frozenset("اويى")
+
+
+def _syllabify_east_asian(word: str, lang: str) -> list[str]:
+    """Split zh/ja/ko into natural character/mora/Hangul-block syllables."""
+    if not word:
+        return [word]
+    if lang == "ja":
+        parts: list[str] = []
+        for ch in word:
+            if parts and ch in _JA_SMALL_KANA:
+                parts[-1] += ch
+            else:
+                parts.append(ch)
+        return parts
+    # Chinese Hanzi & Korean Hangul blocks are each 1 natural syllable
+    return list(word)
+
+
+def _syllabify_arabic(word: str) -> list[str]:
+    """Keep short Arabic words whole, or gently split longer words after long vowels."""
+    if len(word) <= 4:
+        return [word]
+    splits: list[int] = []
+    for i in range(1, len(word) - 2):
+        if word[i] in _AR_LONG_VOWELS and (not splits or i + 1 - splits[-1] >= 2):
+            splits.append(i + 1)
+    return _splits_to_parts(word, splits) if splits else [word]
+
+
 def hyphenate_single(
     word: str,
     left_min: int = 2,
@@ -375,7 +406,7 @@ def hyphenate_single(
     allow_fallback: bool = True,
     lang: str = "en",
 ) -> list[str]:
-    """Split a single alphabetic word into syllables for en/es/fr/de/ru, preserving original casing."""
+    """Split a single word into syllables across all 9 supported languages, preserving original casing."""
     if not word:
         return [word]
     eff_lang = lang
@@ -384,6 +415,10 @@ def hyphenate_single(
         if hint:
             eff_lang = hint
 
+    if eff_lang in ("zh", "ja", "ko"):
+        return _syllabify_east_asian(word, eff_lang)
+    if eff_lang == "ar":
+        return _syllabify_arabic(word)
     if eff_lang == "es":
         return _syllabify_spanish(word)
     if eff_lang == "fr":

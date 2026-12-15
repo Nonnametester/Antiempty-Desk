@@ -21,8 +21,8 @@ else:
     import languages
 
 _CACHE_DIR = os.path.join(os.path.dirname(__file__), "_tts_cache")
-_YOUDAO_LE = {"en": "eng", "es": "es", "fr": "fr", "de": "de", "ru": "ru"}
-_BAIDU_LAN = {"en": "en", "es": "spa", "fr": "fra", "de": "de", "ru": "ru"}
+_YOUDAO_LE = {"en": "eng", "es": "es", "fr": "fr", "de": "de", "ru": "ru", "zh": "zh", "ja": "jap", "ko": "ko", "ar": "ar"}
+_BAIDU_LAN = {"en": "en", "es": "spa", "fr": "fra", "de": "de", "ru": "ru", "zh": "zh", "ja": "jp", "ko": "kor", "ar": "ara"}
 _HOST_COOLDOWN_UNTIL: dict[str, float] = {}
 _HOST_COOLDOWN_SEC = 300.0
 
@@ -57,7 +57,7 @@ def _clean_sentence(text: str) -> str:
 
 
 def build_tts_urls(clean_text: str, lang: str = "en") -> list[str]:
-    """Return ordered TTS MP3 URLs: authoritative international sources first, then China-direct mirrors."""
+    """Return ordered studio-grade TTS/pronunciation MP3 URLs for the target language."""
     eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
     q = urllib.parse.quote(clean_text)
     tl = languages.get_tts_tl(eff_lang)
@@ -72,6 +72,12 @@ def build_tts_urls(clean_text: str, lang: str = "en") -> list[str]:
         else f"https://dict.youdao.com/dictvoice?audio={q}&le={urllib.parse.quote(le)}"
     )
     baidu_cn = f"https://fanyi.baidu.com/gettts?lan={urllib.parse.quote(bd_lan)}&text={q}&spd=3&source=web"
+    # Youdao returns HTTP 500 for Spanish (le=es); skip it for es so playback never stalls
+    if eff_lang == "es":
+        return [google_primary, google_alt, baidu_cn]
+    # For single/two-word English headwords, Youdao dictvoice type=2 serves real studio dictionary audio
+    if eff_lang == "en" and 1 <= len(clean_text.split()) <= 2 and len(clean_text) <= 32:
+        return [youdao_cn, google_primary, google_alt, baidu_cn]
     return [google_primary, google_alt, youdao_cn, baidu_cn]
 
 

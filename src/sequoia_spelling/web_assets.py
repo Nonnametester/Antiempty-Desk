@@ -83,6 +83,8 @@ def _safe_json(obj: object) -> str:
 _SHARED_CARD_CSS = r"""
 <style id="sequoia-shared-css">
 :root {
+  --canvas: #f3f5f9 !important;
+  --canvas-elevated: #ffffff !important;
   --sq-canvas: #f3f5f9;
   --sq-surface: #ffffff;
   --sq-surface-2: #f8fafc;
@@ -104,7 +106,8 @@ _SHARED_CARD_CSS = r"""
 }
 :root.night-mode,
 .nightMode {
-  --canvas: #1c1d1f;
+  --canvas: #1c1d1f !important;
+  --canvas-elevated: #25272a !important;
   --sq-canvas: #1c1d1f;
   --sq-surface: #25272a;
   --sq-surface-2: #2e3035;
@@ -636,9 +639,9 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   max-width: 560px;
   padding: 10px 14px;
   background: var(--sq-surface-2);
-  border-left: 3px solid var(--sq-accent);
+  border-inline-start: 3px solid var(--sq-accent);
   border-radius: 10px;
-  text-align: left;
+  text-align: start;
   font-size: 15px;
   color: var(--sq-text-2);
 }
@@ -726,7 +729,7 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
 }
 .front-box .front-sentence {
   background: var(--sq-surface-2) !important;
-  border-left: 3px solid var(--sq-accent) !important;
+  border-inline-start: 3px solid var(--sq-accent) !important;
   color: var(--sq-text-2) !important;
   border-radius: 10px !important;
 }
@@ -827,6 +830,20 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   border-color: var(--sq-accent) !important;
   background: var(--sq-accent-soft) !important;
   color: var(--sq-accent) !important;
+}
+.sq-back-sheet[data-word-dir="rtl"] .back-word,
+.sq-back-sheet[data-word-dir="rtl"] .ex-en,
+.sq-phrase-sheet[data-word-dir="rtl"] .en,
+.sq-phrase-sheet[data-word-dir="rtl"] .line {
+  direction: rtl;
+  unicode-bidi: isolate;
+}
+.sq-back-sheet[data-word-dir="ltr"] .back-word,
+.sq-back-sheet[data-word-dir="ltr"] .ex-en,
+.sq-phrase-sheet[data-word-dir="ltr"] .en,
+.sq-phrase-sheet[data-word-dir="ltr"] .line {
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 @media (max-width: 600px) {
   html, body {
@@ -955,7 +972,7 @@ _BACK_CSS = r"""
 .sq-fsrs-tip {
   font-size: 11.5px;
   color: var(--sq-muted);
-  margin-left: 6px;
+  margin-inline-start: 6px;
 }
 
 .sq-back-sheet .section {
@@ -977,7 +994,7 @@ _BACK_CSS = r"""
 }
 .sq-back-sheet .tip-box {
   background: var(--sq-surface-2) !important;
-  border-left: 3px solid var(--sq-ok) !important;
+  border-inline-start: 3px solid var(--sq-ok) !important;
   border-radius: 10px !important;
   padding: 10px 14px !important;
   margin: 10px 0 !important;
@@ -1008,7 +1025,7 @@ _BACK_CSS = r"""
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-left: 6px !important;
+  margin-inline-start: 6px !important;
   padding: 2px 9px !important;
   border-radius: 999px !important;
   border: 1px solid var(--sq-border) !important;
@@ -1053,12 +1070,41 @@ _BACK_CSS = r"""
 }
 .sq-phrase-sheet .tip {
   background: var(--sq-surface-2) !important;
-  border-left: 3px solid var(--sq-accent);
+  border-inline-start: 3px solid var(--sq-accent);
   border-radius: 9px;
   padding: 9px 12px;
   color: var(--sq-text-2) !important;
   margin: 10px 0;
   font-size: 14.5px;
+}
+.sq-loc-gloss {
+  background: var(--sq-accent-soft);
+  border: 1px solid var(--sq-border);
+  border-inline-start: 3px solid var(--sq-accent);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin: 0 0 12px 0;
+  text-align: start;
+}
+.sq-loc-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--sq-accent);
+  letter-spacing: 0.3px;
+  margin-bottom: 4px;
+}
+.sq-loc-mean {
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--sq-text);
+  line-height: 1.5;
+}
+.sq-loc-ex {
+  margin-top: 5px;
+  font-size: 13px;
+  color: var(--sq-muted);
+  line-height: 1.45;
 }
 .sq-phrase-sheet .line {
   background: var(--sq-surface-2) !important;
@@ -1157,6 +1203,20 @@ _BACK_CSS = r"""
   background: var(--sq-accent-soft) !important;
   color: var(--sq-accent) !important;
 }
+.sq-back-sheet[data-word-dir="rtl"] .back-word,
+.sq-back-sheet[data-word-dir="rtl"] .ex-en,
+.sq-phrase-sheet[data-word-dir="rtl"] .en,
+.sq-phrase-sheet[data-word-dir="rtl"] .line {
+  direction: rtl;
+  unicode-bidi: isolate;
+}
+.sq-back-sheet[data-word-dir="ltr"] .back-word,
+.sq-back-sheet[data-word-dir="ltr"] .ex-en,
+.sq-phrase-sheet[data-word-dir="ltr"] .en,
+.sq-phrase-sheet[data-word-dir="ltr"] .line {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
 @media (max-width: 600px) {
   .sq-back-sheet,
   .sq-phrase-sheet {
@@ -1197,6 +1257,7 @@ def inject_front_ui(
     if mode not in ("syllable", "blind", "shadow", "listen", "off"):
         mode = "syllable"
     eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
+    word_dir = "rtl" if eff_lang == "ar" else "ltr"
     has_card_audio = has_card_audio_override if has_card_audio_override is not None else ("[anki:play:" in card_html)
     q_word = urllib.parse.quote(word.strip())
     local_af = str(local_audio_file or "").strip()
@@ -1325,7 +1386,7 @@ def inject_front_ui(
 
     sentence_block = ""
     if example_en:
-        sentence_block = f'<div class="sq-sentence-quote">{mask_sentence_text(example_en, word)}</div>'
+        sentence_block = f'<div class="sq-sentence-quote" dir="{word_dir}">{mask_sentence_text(example_en, word)}</div>'
 
     syl_count = sum(1 for t in syllables if not t.get("is_sep"))
     letter_count = sum(len(t["text"]) for t in syllables if not t.get("is_sep"))
@@ -1361,6 +1422,14 @@ def inject_front_ui(
                 f'<button type="button" class="sq-char-chip" data-ch="{html.escape(ch, quote=True)}" onclick="window._sqTypeChar && window._sqTypeChar(this.dataset.ch)">{html.escape(ch)}</button>'
                 for ch in ru_word_chars[:12]
             ]
+    elif eff_lang == "ar":
+        rel_ar = [ch for ch in spec_chars if ch in word]
+        show_ar = rel_ar if rel_ar else spec_chars[:8]
+        if show_ar:
+            char_btns_list = [
+                f'<button type="button" class="sq-char-chip" data-ch="{html.escape(ch, quote=True)}" onclick="window._sqTypeChar && window._sqTypeChar(this.dataset.ch)">{html.escape(ch)}</button>'
+                for ch in show_ar
+            ]
     char_bar_html = f'<div class="sq-char-bar" id="sq-char-bar">{"".join(char_btns_list)}</div>' if char_btns_list else ""
 
     payload = _safe_json(
@@ -1389,11 +1458,11 @@ def inject_front_ui(
     )
 
     input_block = (
-        '<input type="text" id="typeans" class="sq-hidden-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />'
+        f'<input type="text" id="typeans" class="sq-hidden-input" dir="{word_dir}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />'
         if mode != "blind"
         else '<div class="sq-blind-wrap">'
-        f'<input type="text" id="typeans" class="sq-blind-input" placeholder="{html.escape(i18n.tr("card_blind_ph"))}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />'
-        '<div id="sq-blind-diff" class="sq-diff-box" style="display:none;"></div>'
+        f'<input type="text" id="typeans" class="sq-blind-input" dir="{word_dir}" placeholder="{html.escape(i18n.tr("card_blind_ph"))}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />'
+        f'<div id="sq-blind-diff" class="sq-diff-box" dir="{word_dir}" style="display:none;"></div>'
         "</div>"
     )
 
@@ -1433,10 +1502,10 @@ def inject_front_ui(
 
     <div class="sq-info-slot" id="sq-info-slot">
       {meta_caption}
-      <div id="sq-shadow-word" class="sq-shadow-word"></div>
+      <div id="sq-shadow-word" class="sq-shadow-word" dir="{word_dir}"></div>
     </div>
 
-    <div id="sq-tiles" class="{tiles_cls}" style="display:none;"></div>
+    <div id="sq-tiles" class="{tiles_cls}" dir="{word_dir}" style="display:none;"></div>
     {input_block}
     {char_bar_html}
 
@@ -1521,11 +1590,11 @@ def inject_front_ui(
   }}
 
   function stripToLetters(s) {{
-    const cleaned = (s || "").replace(/[\\u0300\\u0301]/g, "");
+    const cleaned = (s || "").replace(/[\\u0300\\u0301\\u064B-\\u065F\\u0670\\u0640]/g, "");
     try {{
       return cleaned.replace(/[^\\p{{L}}]/gu, "");
     }} catch (err) {{
-      return cleaned.replace(/[^A-Za-zÀ-ÖØ-öø-ÿЀ-ӿ]/g, "");
+      return cleaned.replace(/[^A-Za-zÀ-ÖØ-öø-ÿЀ-ӿ\\u0600-\\u06FF\\u3040-\\u30FF\\u4E00-\\u9FFF\\uAC00-\\uD7AF]/g, "");
     }}
   }}
 
@@ -1534,13 +1603,20 @@ def inject_front_ui(
     try {{
       return /^\\p{{L}}$/u.test(k);
     }} catch (err) {{
-      return /^[A-Za-zÀ-ÖØ-öø-ÿЀ-ӿ]$/.test(k);
+      return /^[A-Za-zÀ-ÖØ-öø-ÿЀ-ӿ\\u0600-\\u06FF\\u3040-\\u30FF\\u4E00-\\u9FFF\\uAC00-\\uD7AF]$/.test(k);
     }}
   }}
 
   function normMatch(s) {{
     var str = (s || "").toLowerCase();
-    if (CFG.lenientAccents) {{
+    if (CFG.lang === "ar") {{
+      str = str.replace(/[\\u064B-\\u065F\\u0670\\u0640]/g, "");
+      if (CFG.lenientAccents) {{
+        str = str.replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي");
+      }}
+    }} else if (CFG.lang === "zh" || CFG.lang === "ja" || CFG.lang === "ko") {{
+      if (str.normalize) str = str.normalize("NFKC");
+    }} else if (CFG.lenientAccents) {{
       if (CFG.lang === "ru") {{
         str = str.replace(/ё/g, "е");
       }} else {{
@@ -1676,16 +1752,24 @@ def inject_front_ui(
     }});
   }}
 
+  function escHtml(s) {{
+    return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }}
+
   let isComposing = false;
+  let justComposed = false;
   input.addEventListener("compositionstart", () => {{
     isComposing = true;
+    justComposed = false;
     if (!isPassed && (CFG.lang === "en")) {{
       setBanner("sq-warn", CFG.i18n.imeWarn);
     }}
   }});
-  input.addEventListener("compositionend", () => {{
-    isComposing = false;
-  }});
+  if (CFG.mode === "blind") {{
+    input.addEventListener("compositionend", () => {{
+      isComposing = false;
+    }});
+  }}
 
   if (CFG.mode === "syllable" || CFG.mode === "shadow") {{
     tilesEl.style.display = "flex";
@@ -1730,7 +1814,7 @@ def inject_front_ui(
           tile.className = "sq-tile";
           if (CFG.mode === "shadow") {{
             tile.classList.add("has-ghost");
-            tile.innerHTML = `<span class="sq-ghost">${{ch}}</span>`;
+            tile.innerHTML = `<span class="sq-ghost">${{escHtml(ch)}}</span>`;
           }}
           grp.appendChild(tile);
           letters.push({{ ch: ch, orig: ch }});
@@ -1766,7 +1850,7 @@ def inject_front_ui(
         el.className = "sq-tile";
         if (CFG.mode === "shadow") {{
           el.classList.add("has-ghost");
-          el.innerHTML = `<span class="sq-ghost">${{letters[i].orig}}</span>`;
+          el.innerHTML = `<span class="sq-ghost">${{escHtml(letters[i].orig)}}</span>`;
         }} else {{
           el.innerHTML = "";
         }}
@@ -1796,7 +1880,7 @@ def inject_front_ui(
       const status = (round === 1 && !hadMistake && !usedHint) ? "pass" : "corrected";
       setBanner("sq-success", status === "pass" ? CFG.i18n.passOk : CFG.i18n.corrDone);
       pycmd("sequoia:result:" + status);
-      pycmd("sequoia:replay");
+      window._sqReplay();
       if (CFG.autoFlipOnPass) {{
         setTimeout(() => pycmd("sequoia:ans"), 550);
       }}
@@ -1829,7 +1913,7 @@ def inject_front_ui(
         consecErrors++;
         if (consecErrors >= 2) {{
           el.classList.add("has-ghost");
-          el.innerHTML = `<span class="sq-ghost">${{expected}}</span>`;
+          el.innerHTML = `<span class="sq-ghost">${{escHtml(expected)}}</span>`;
         }}
       }}
     }}
@@ -1850,7 +1934,7 @@ def inject_front_ui(
     }};
 
     input.addEventListener("input", () => {{
-      if (isComposing) return;
+      if (isComposing || justComposed) return;
       if (isPassed || isResetting) {{
         input.value = typedChars.join("");
         return;
@@ -1867,6 +1951,8 @@ def inject_front_ui(
 
     input.addEventListener("compositionend", (e) => {{
       isComposing = false;
+      justComposed = true;
+      setTimeout(() => {{ justComposed = false; }}, 0);
       const added = stripToLetters(e.data || "");
       if (!isPassed && !isResetting && added) {{
         for (const ch of added) processChar(ch);
@@ -1875,6 +1961,7 @@ def inject_front_ui(
     }});
 
     function handleNavOrEditKey(e) {{
+      if (isComposing || e.isComposing || e.keyCode === 229) return false;
       if (e.key === "Tab") {{
         e.preventDefault();
         window._sqReplay();
@@ -1896,7 +1983,7 @@ def inject_front_ui(
           el.className = "sq-tile";
           if (CFG.mode === "shadow") {{
             el.classList.add("has-ghost");
-            el.innerHTML = `<span class="sq-ghost">${{letters[cursor].orig}}</span>`;
+            el.innerHTML = `<span class="sq-ghost">${{escHtml(letters[cursor].orig)}}</span>`;
           }} else {{
             el.innerHTML = "";
           }}
@@ -1926,6 +2013,7 @@ def inject_front_ui(
     // Recover typing/navigation cleanly when hidden #typeans loses focus after clicks or Alt-Tab
     window._sqDocKey = function(e) {{
       if (!document.body.contains(panelEl)) return;
+      if (isComposing || e.isComposing || e.keyCode === 229) return;
       if (document.activeElement === input || e.ctrlKey || e.metaKey || e.altKey) return;
       const ae = document.activeElement;
       if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
@@ -1965,6 +2053,7 @@ def inject_front_ui(
     }};
 
     input.addEventListener("keydown", (e) => {{
+      if (isComposing || e.isComposing || e.keyCode === 229) return;
       if (e.key === "Tab") {{
         e.preventDefault();
         window._sqReplay();
@@ -1986,12 +2075,12 @@ def inject_front_ui(
           isPassed = true;
           setProgress(1);
           blindDiffEl.style.display = "block";
-          blindDiffEl.innerHTML = `<span class="sq-diff-ok">${{CFG.word}}</span>`;
+          blindDiffEl.innerHTML = `<span class="sq-diff-ok">${{escHtml(CFG.word)}}</span>`;
           playPassChime();
           const status = (round === 1 && !hadMistake && !usedHint) ? "pass" : "corrected";
           setBanner("sq-success", status === "pass" ? CFG.i18n.blindPass : CFG.i18n.blindCorr);
           pycmd("sequoia:result:" + status);
-          pycmd("sequoia:replay");
+          window._sqReplay();
           if (CFG.autoFlipOnPass) {{
             setTimeout(() => pycmd("sequoia:ans"), 550);
           }}
@@ -2005,13 +2094,13 @@ def inject_front_ui(
             const g = got[i] || "";
             const ex = exp[i] || "";
             if (g === ex) {{
-              diffHtml += `<span class="sq-diff-ok">${{ex}}</span>`;
+              diffHtml += `<span class="sq-diff-ok">${{escHtml(ex)}}</span>`;
             }} else {{
-              if (g) diffHtml += `<span class="sq-diff-bad">${{g}}</span>`;
-              if (ex) diffHtml += `<span class="sq-diff-ok">${{ex}}</span>`;
+              if (g) diffHtml += `<span class="sq-diff-bad">${{escHtml(g)}}</span>`;
+              if (ex) diffHtml += `<span class="sq-diff-ok">${{escHtml(ex)}}</span>`;
             }}
           }}
-          blindDiffEl.innerHTML = diffHtml + '<div style="font-size:13px;margin-top:5px;">' + CFG.i18n.syl + renderColoredSyllablesHtml() + '</div>';
+          blindDiffEl.innerHTML = diffHtml + '<div style="font-size:13px;margin-top:5px;">' + escHtml(CFG.i18n.syl) + renderColoredSyllablesHtml() + '</div>';
           blindDiffEl.style.display = "block";
           setBanner("sq-warn", CFG.i18n.typo);
           window._sqReplay();
@@ -2022,6 +2111,7 @@ def inject_front_ui(
 
     window._sqDocKey = function(e) {{
       if (!document.body.contains(panelEl)) return;
+      if (isComposing || e.isComposing || e.keyCode === 229) return;
       if (document.activeElement === input || e.ctrlKey || e.metaKey || e.altKey) return;
       const ae = document.activeElement;
       if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
@@ -2160,6 +2250,26 @@ def _fold_back_secondary_sections(html_str: str) -> str:
     return rebuilt + drawer
 
 
+def _render_localized_gloss_block(
+    localized_meaning: str = "",
+    localized_example_tr: str = "",
+    localized_lang_label: str = "",
+) -> str:
+    lm = str(localized_meaning or "").strip()
+    le = str(localized_example_tr or "").strip()
+    if not lm and not le:
+        return ""
+    lang_lbl = str(localized_lang_label or i18n.get_lang_display_name(i18n.get_study_lang())).strip()
+    badge_title = i18n.tr("wa_loc_badge")
+    badge = html.escape(f"{badge_title} · {lang_lbl}" if lang_lbl else badge_title)
+    parts = [f'<div class="sq-loc-badge">{badge}</div>']
+    if lm:
+        parts.append(f'<div class="sq-loc-mean">{html.escape(lm)}</div>')
+    if le:
+        parts.append(f'<div class="sq-loc-ex">{html.escape(le)}</div>')
+    return f'<div class="sq-loc-gloss">{"".join(parts)}</div>'
+
+
 def inject_back_ui(
     card_html: str,
     word: str,
@@ -2171,6 +2281,9 @@ def inject_back_ui(
     lang: str = "en",
     local_audio_file: str = "",
     has_card_audio_override: bool | None = None,
+    localized_meaning: str = "",
+    localized_example_tr: str = "",
+    localized_lang_label: str = "",
 ) -> str:
     """Render cohesive editorial Back card with colored syllable chips, natural TTS & highlights."""
     highlighted = highlight_word_in_back(card_html, word)
@@ -2190,6 +2303,7 @@ def inject_back_ui(
 
     show_syl = cfg.get("show_syllables_on_back", True)
     eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
+    word_dir = "rtl" if eff_lang == "ar" else "ltr"
     has_back_card_audio = has_card_audio_override if has_card_audio_override is not None else ("[anki:play:" in card_html)
     local_af_back = str(local_audio_file or "").strip()
     needs_back_tts = bool((word or local_af_back) and not has_back_card_audio)
@@ -2209,7 +2323,10 @@ def inject_back_ui(
                 chips.append(f'<span class="{cls}">{html.escape(tok["text"])}</span>')
 
         syl_part = (
-            f'<div class="sq-back-syls"><span>{html.escape(i18n.tr("card_back_syl"))}</span>' + "".join(chips) + "</div>"
+            f'<div class="sq-back-syls"><span>{html.escape(i18n.tr("card_back_syl"))}</span>'
+            f'<span dir="{word_dir}" style="display:inline-flex;flex-wrap:wrap;gap:5px;align-items:center;">'
+            + "".join(chips)
+            + "</span></div>"
             if show_syl and chips
             else ""
         )
@@ -2239,14 +2356,19 @@ def inject_back_ui(
         right_html = f'<div style="display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;">{"".join(badges)}</div>' if badges else ""
         bar = f'<div class="sq-back-bar">{syl_part}{right_html}</div>'
 
+    loc_block = _render_localized_gloss_block(
+        localized_meaning=localized_meaning,
+        localized_example_tr=localized_example_tr,
+        localized_lang_label=localized_lang_label,
+    )
     m = re.search(r'(<div\s+class="back-header"[^>]*>.*?</div>)', highlighted, flags=re.I | re.S)
-    if m and bar:
+    if m and (bar or loc_block):
         idx = m.end()
-        body = highlighted[:idx] + bar + highlighted[idx:]
+        body = highlighted[:idx] + bar + loc_block + highlighted[idx:]
     else:
-        body = bar + highlighted
+        body = bar + loc_block + highlighted
 
-    return f'{_SHARED_CARD_CSS}{_BACK_CSS}<div class="sq-back-sheet">{body}</div>'
+    return f'{_SHARED_CARD_CSS}{_BACK_CSS}<div class="sq-back-sheet" data-word-dir="{word_dir}">{body}</div>'
 
 
 def inject_phrase_card_ui(
@@ -2259,10 +2381,13 @@ def inject_phrase_card_ui(
     lang: str = "en",
     local_audio_file: str = "",
     has_card_audio_override: bool | None = None,
+    localized_meaning: str = "",
+    localized_lang_label: str = "",
 ) -> str:
     """Unify phrase/sentence cards with Light/Dark theme, native audio/TTS buttons, and blind-listening."""
     out = card_html
     eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
+    word_dir = "rtl" if eff_lang == "ar" else "ltr"
     has_card_audio = has_card_audio_override if has_card_audio_override is not None else ("[anki:play:" in card_html)
     local_af = str(local_audio_file or "").strip()
     q_en = urllib.parse.quote(english.strip()) if english else ""
@@ -2338,7 +2463,7 @@ def inject_phrase_card_ui(
             f'      <button type="button" class="sq-ghost-btn" onclick="var el=document.getElementById(\'sq-phr-reveal\'); el.style.display = el.style.display === \'none\' ? \'block\' : \'none\';">{html.escape(i18n.tr("wa_phrase_reveal"))}</button>'
             '    </div>'
             '  </div>'
-            f'  <div id="sq-phr-reveal" class="sq-phrase-sheet" style="display:none;margin-top:10px;">{out}</div>'
+            f'  <div id="sq-phr-reveal" class="sq-phrase-sheet" data-word-dir="{word_dir}" style="display:none;margin-top:10px;">{out}</div>'
             f"{key_js}"
             '</div>'
         )
@@ -2368,4 +2493,12 @@ def inject_phrase_card_ui(
             "setTimeout(function(){ if(window.pycmd) pycmd(cmd); }, 130);"
             "})();</script>"
         )
-    return f'{_SHARED_CARD_CSS}{_FRONT_CSS}{_BACK_CSS}<div class="sq-phrase-sheet">{ahead_html}{fallback_top_bar}{out}{fallback_auto_js}</div>'
+    loc_block = (
+        _render_localized_gloss_block(
+            localized_meaning=localized_meaning,
+            localized_lang_label=localized_lang_label,
+        )
+        if is_answer and localized_meaning
+        else ""
+    )
+    return f'{_SHARED_CARD_CSS}{_FRONT_CSS}{_BACK_CSS}<div class="sq-phrase-sheet" data-word-dir="{word_dir}">{ahead_html}{fallback_top_bar}{loc_block}{out}{fallback_auto_js}</div>'

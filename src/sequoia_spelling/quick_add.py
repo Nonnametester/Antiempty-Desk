@@ -95,18 +95,7 @@ def download_us_audio(word: str, media_dir: str, timeout_sec: float = 3.0) -> st
     return download_word_audio(word, media_dir, lang="en", timeout_sec=timeout_sec)
 
 
-_UI_TO_GTX_TL: dict[str, str] = {
-    "zh_CN": "zh-CN",
-    "zh_TW": "zh-TW",
-    "en_US": "en",
-    "de_DE": "de",
-    "fr_FR": "fr",
-    "ru_RU": "ru",
-    "ja_JP": "ja",
-    "ko_KR": "ko",
-    "es_ES": "es",
-    "ar_SA": "ar",
-}
+_UI_TO_GTX_TL: dict[str, str] = dict(i18n.UI_TO_GTX_TL)
 
 
 def _fetch_gtx_gloss(clean: str, src_lang: str, target_tl: str, timeout: float = 4.0) -> str:
@@ -158,7 +147,7 @@ def _fetch_mymemory_gloss(clean: str, src_lang: str, target_tl: str, timeout: fl
 def _fetch_youdao_dict(clean: str, eff_lang: str, timeout: float = 3.5) -> dict[str, str]:
     """China-direct authoritative dictionary lookup via Youdao Suggest + JSON API."""
     out = {"meaning_cn": "", "phonetic_us": "", "example_en": ""}
-    le_map = {"en": "eng", "es": "es", "fr": "fr", "de": "de", "ru": "ru"}
+    le_map = {"en": "eng", "es": "es", "fr": "fr", "de": "de", "ru": "ru", "ja": "jap", "ko": "ko"}
     le = le_map.get(eff_lang, "eng")
     # 1. Youdao Suggest (fast, clean Chinese gloss across en/es/fr/de/ru)
     try:
@@ -227,36 +216,56 @@ def _fetch_wiktionary_def(clean: str, eff_lang: str, timeout: float = 3.0) -> st
     return ""
 
 
-def lookup_word_online(word: str, timeout: float = 3.5, lang: str = "en") -> dict[str, str]:
-    """Multi-source dictionary lookup: authoritative international sources first, then China-direct best."""
+def lookup_word_online(
+    word: str,
+    timeout: float = 3.5,
+    lang: str = "en",
+    study_lang: str | None = None,
+) -> dict[str, str]:
+    """Multi-source dictionary lookup following active Study Language (L1) with monolingual & L2->L1 routing."""
     clean = word.strip()
     eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
     result = {"meaning_cn": "", "phonetic_us": "", "meaning_en": "", "example_en": ""}
     if not clean:
         return result
 
-    ui_lang = i18n.get_lang()
-    target_tl = _UI_TO_GTX_TL.get(ui_lang, "zh-CN")
+    eff_study = i18n.normalize_lang(study_lang) if study_lang is not None else i18n.get_study_lang()
+    target_tl = _UI_TO_GTX_TL.get(eff_study, "zh-CN")
+    study_base = i18n.ui_lang_to_base_lang(eff_study)
+    is_zh_l1 = target_tl.startswith("zh")
     foreign_to = min(timeout, 2.8)
 
     if eff_lang != "en":
-        tl = "en" if target_tl == eff_lang else target_tl
-        # 1. Foreign authoritative: Google Translate -> Wiktionary -> MyMemory
-        gloss = _fetch_gtx_gloss(clean, eff_lang, tl, timeout=foreign_to)
-        if not gloss and tl == "en":
+        if eff_lang == study_base:
+            # Monolingual L2 == L1 mode (e.g. ja_JP learning Japanese, es_ES learning Spanish)
+            gloss = _fetch_wiktionary_def(clean, eff_lang, timeout=foreign_to)
+            if gloss and target_tl != "en":
+                tr_g = _fetch_gtx_gloss(gloss, "en", target_tl, timeout=foreign_to)
+                if tr_g:
+                    gloss = tr_g
+            if gloss:
+                result["meaning_cn"] = gloss
+            return result
+
+        # Bilingual L2 -> L1 lookup (Google GTX -> Wiktionary -> MyMemory -> Youdao ONLY if L1 is zh_*)
+        gloss = _fetch_gtx_gloss(clean, eff_lang, target_tl, timeout=foreign_to)
+        if not gloss and target_tl == "en":
             gloss = _fetch_wiktionary_def(clean, eff_lang, timeout=foreign_to)
         if not gloss:
-            gloss = _fetch_mymemory_gloss(clean, eff_lang, tl, timeout=foreign_to)
-        # 2. China-direct authoritative fallback: Youdao Dict
-        if not gloss:
+            gloss = _fetch_mymemory_gloss(clean, eff_lang, target_tl, timeout=foreign_to)
+        if not gloss and is_zh_l1:
             yd = _fetch_youdao_dict(clean, eff_lang, timeout=timeout)
             gloss = yd.get("meaning_cn", "")
+            if gloss and eff_study == "zh_TW":
+                tw_gloss = _fetch_gtx_gloss(gloss, "zh-CN", "zh-TW", timeout=foreign_to)
+                if tw_gloss:
+                    gloss = tw_gloss
         if gloss:
             result["meaning_cn"] = gloss
         return result
 
     # English study word:
-    # 1. Foreign authoritative first: Free Dictionary API (phonetic, EN def, example) + Google Translate (target UI gloss)
+    # 1. Foreign authoritative first: Free Dictionary API (phonetic, EN def, example) + Google Translate (target L1 gloss)
     try:
         f_url = f"https://api.dictionaryapi.dev/api/v2/entries/en/{urllib.parse.quote(clean)}"
         req = urllib.request.Request(f_url, headers={"User-Agent": "Mozilla/5.0"})
@@ -299,22 +308,29 @@ def lookup_word_online(word: str, timeout: float = 3.5, lang: str = "en") -> dic
         if gloss:
             result["meaning_cn"] = gloss
 
-    # 2. China-direct authoritative best: Youdao Dict (fills any missing CN gloss, phonetic, or example seamlessly!)
-    if not result["meaning_cn"] or not result["phonetic_us"] or not result["example_en"]:
-        if target_tl.startswith("zh") or not result["phonetic_us"] or not result["example_en"]:
-            yd = _fetch_youdao_dict(clean, "en", timeout=timeout)
-            if not result["meaning_cn"] and target_tl.startswith("zh") and yd.get("meaning_cn"):
-                result["meaning_cn"] = yd["meaning_cn"]
-            if not result["phonetic_us"] and yd.get("phonetic_us"):
-                result["phonetic_us"] = yd["phonetic_us"]
-            if not result["example_en"] and yd.get("example_en"):
-                result["example_en"] = yd["example_en"]
+    # 2. China-direct authoritative fallback: Youdao Dict
+    #    - Fill Chinese meaning ONLY when study_lang (L1) is Chinese!
+    #    - Phonetics & English example sentences are language-neutral and safe as fallback.
+    if (is_zh_l1 and not result["meaning_cn"]) or not result["phonetic_us"] or not result["example_en"]:
+        yd = _fetch_youdao_dict(clean, "en", timeout=timeout)
+        if is_zh_l1 and not result["meaning_cn"] and yd.get("meaning_cn"):
+            yd_m = yd["meaning_cn"]
+            if eff_study == "zh_TW":
+                tw_m = _fetch_gtx_gloss(yd_m, "zh-CN", "zh-TW", timeout=foreign_to)
+                if tw_m:
+                    yd_m = tw_m
+            result["meaning_cn"] = yd_m
+        if not result["phonetic_us"] and yd.get("phonetic_us"):
+            result["phonetic_us"] = yd["phonetic_us"]
+        if not result["example_en"] and yd.get("example_en"):
+            result["example_en"] = yd["example_en"]
 
     # 3. Last-resort MyMemory translation fallback
     if not result["meaning_cn"] and target_tl != "en":
         mm = _fetch_mymemory_gloss(clean, "en", target_tl, timeout=foreign_to)
         if mm:
             result["meaning_cn"] = mm
+    # 4. Monolingual English mode (en_US learning English): promote authoritative English definition!
     if not result["meaning_cn"] and result["meaning_en"] and target_tl == "en":
         result["meaning_cn"] = result["meaning_en"]
     return result
@@ -507,7 +523,8 @@ def build_quick_add_dialog(
     """Create cohesive Light/Dark quick-add vocabulary QDialog with 1-click online lookup."""
     dlg = QDialog(parent or mw)
     target_lbl = i18n.tr("role_vocab_default")
-    default_lang = "en"
+    plan_tl = str((cfg or {}).get("plan_target_lang") or "").strip().lower()
+    default_lang = plan_tl if plan_tl in languages.SUPPORTED_LANGS else "en"
     if mw is not None and getattr(mw, "col", None) is not None:
         try:
             _, target_name = _resolve_target_vocab_deck(mw.col, cfg)
@@ -517,18 +534,35 @@ def build_quick_add_dialog(
             roles_qa = deck_registry.resolve_roles(mw.col, cfg)
             vocab_did_qa = int(roles_qa.get("vocab_did") or 0)
             core_did_qa = int(roles_qa.get("core_did") or 0)
-            default_lang = languages.detect_deck_language(mw.col, vocab_did_qa or core_did_qa)
+            ref_did_qa = 0
+            for cand_did in (vocab_did_qa, core_did_qa):
+                if cand_did <= 0:
+                    continue
+                if languages.get_deck_lang_override(cand_did):
+                    ref_did_qa = cand_did
+                    break
+                try:
+                    c_ids = [cand_did] + [int(sid) for _, sid in mw.col.decks.children(cand_did)]
+                    ph = ",".join("?" for _ in c_ids)
+                    row_cnt = mw.col.db.first(f"SELECT 1 FROM cards WHERE did IN ({ph}) LIMIT 1", *c_ids)
+                    if row_cnt is not None:
+                        ref_did_qa = cand_did
+                        break
+                except Exception:
+                    pass
+            if ref_did_qa > 0:
+                default_lang = languages.detect_deck_language(mw.col, ref_did_qa)
         except Exception:
             pass
     dlg.setWindowTitle(f"{i18n.tr('qa_title')} · {target_lbl}")
-    dlg.setMinimumWidth(440)
-    dlg.resize(480, 395)
+    dlg.setMinimumWidth(480)
+    dlg.resize(520, 430)
     if i18n.is_rtl():
         dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
     app_theme.apply_dialog_theme(dlg)
 
     root = QVBoxLayout(dlg)
-    root.setContentsMargins(16, 16, 16, 14)
+    root.setContentsMargins(20, 18, 20, 16)
     root.setSpacing(12)
 
     title_lbl = QLabel(i18n.tr("qa_title"), dlg)
@@ -543,10 +577,12 @@ def build_quick_add_dialog(
     form_card = QFrame(dlg)
     form_card.setObjectName("sqCard")
     form = QFormLayout(form_card)
-    form.setContentsMargins(14, 14, 14, 14)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+    form.setContentsMargins(16, 15, 16, 15)
+    form.setHorizontalSpacing(14)
     form.setVerticalSpacing(10)
 
-    lang_combo = QComboBox(form_card)
+    lang_combo = app_theme.tune_combo(QComboBox(form_card), min_chars=10)
     l_idx = 0
     for idx, lk in enumerate(languages.SUPPORTED_LANGS):
         lm = languages.get_lang_meta(lk)
@@ -558,7 +594,7 @@ def build_quick_add_dialog(
     word_row = QHBoxLayout()
     word_edit = QLineEdit(form_card)
     word_edit.setPlaceholderText(i18n.tr("qa_ph_word"))
-    lookup_btn = QPushButton(i18n.tr("qa_lookup"), form_card)
+    lookup_btn = QPushButton(app_theme.qt_text(i18n.tr("qa_lookup")), form_card)
     lookup_btn.setObjectName("sqSoftBtn")
     lookup_btn.setAutoDefault(False)
     lookup_btn.setDefault(False)
@@ -592,12 +628,12 @@ def build_quick_add_dialog(
 
     btn_row = QHBoxLayout()
     btn_row.addStretch(1)
-    cancel_btn = QPushButton(i18n.tr("common_cancel"), dlg)
+    cancel_btn = QPushButton(app_theme.qt_text(i18n.tr("common_cancel")), dlg)
     cancel_btn.setObjectName("sqGhostBtn")
     cancel_btn.setAutoDefault(False)
     cancel_btn.setDefault(False)
     qconnect(cancel_btn.clicked, dlg.reject)
-    save_btn = QPushButton(i18n.tr("qa_save"), dlg)
+    save_btn = QPushButton(app_theme.qt_text(i18n.tr("qa_save")), dlg)
     save_btn.setObjectName("sqPrimaryBtn")
     save_btn.setAutoDefault(False)
     save_btn.setDefault(False)
@@ -614,7 +650,7 @@ def build_quick_add_dialog(
         if dialog_state["closed"]:
             return
         lookup_btn.setEnabled(True)
-        lookup_btn.setText(i18n.tr("qa_lookup"))
+        lookup_btn.setText(app_theme.qt_text(i18n.tr("qa_lookup")))
 
         filled = False
         if info.get("meaning_cn") and not meaning_edit.text().strip():
@@ -661,7 +697,7 @@ def build_quick_add_dialog(
         if taskman is not None and hasattr(taskman, "run_on_main"):
             dialog_state["looking_up"] = True
             lookup_btn.setEnabled(False)
-            lookup_btn.setText(i18n.tr("qa_looking_up"))
+            lookup_btn.setText(app_theme.qt_text(i18n.tr("qa_looking_up")))
             status_lbl.setStyleSheet(f"color: {app_theme.status_color('muted')}; font-size: 12px;")
             status_lbl.setText(i18n.tr("qa_looking_msg"))
 
@@ -698,10 +734,7 @@ def build_quick_add_dialog(
             status_lbl.setStyleSheet(f"color: {app_theme.status_color('err')}; font-size: 12px;")
             status_lbl.setText(i18n.tr("qa_err_no_col"))
             return
-        escaped_w = w.replace('"', '\\"')
-        has_dup = bool(
-            mw.col.find_notes(f'Word:"{escaped_w}"') or mw.col.find_notes(f'Front:"{escaped_w}"')
-        )
+        has_dup = deck_registry.has_existing_word(mw.col, w)
         if dup_confirmed["word"] != w.lower() and has_dup:
             dup_confirmed["word"] = w.lower()
             status_lbl.setStyleSheet(f"color: {app_theme.status_color('warn')}; font-size: 12px;")
@@ -770,6 +803,7 @@ def build_quick_add_dialog(
     qconnect(meaning_edit.returnPressed, _on_save)
     qconnect(save_btn.clicked, _on_save)
     qconnect(ex_cn_edit.returnPressed, _on_save)
+    app_theme._polish_input_controls(dlg, app_theme.is_night_mode())
     dlg._sq_quick_add = {  # type: ignore[attr-defined]
         "lang_combo": lang_combo,
         "word_edit": word_edit,

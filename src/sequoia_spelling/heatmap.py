@@ -9,11 +9,12 @@ import urllib.parse
 from typing import Any
 
 if __package__:
-    from . import app_theme, deck_registry, i18n
+    from . import app_theme, deck_registry, i18n, proficiency
 else:
     import app_theme
     import deck_registry
     import i18n
+    import proficiency
 
 _WK_KEYS = ("wk_mon", "wk_tue", "wk_wed", "wk_thu", "wk_fri", "wk_sat", "wk_sun")
 _WK_S_KEYS = ("wk_s_mon", "wk_s_tue", "wk_s_wed", "wk_s_thu", "wk_s_fri", "wk_s_sat", "wk_s_sun")
@@ -31,8 +32,16 @@ def _upcoming_lbl_loc() -> tuple[str, ...]:
     return (i18n.tr("day_tom"), i18n.tr("day_dat"), "+3", "+4", "+5", "+6", "+7")
 
 
+_STUDY_STATS_CACHE: tuple[tuple[Any, ...], dict[str, Any]] | None = None
+
+
+def invalidate_study_stats_cache() -> None:
+    global _STUDY_STATS_CACHE
+    _STUDY_STATS_CACHE = None
+
+
 def _deck_progress_by_id(col: Any, deck_id: int) -> tuple[int, int, int, int]:
-    """Return (studied, total, mature, did) for a deck ID and its subdecks."""
+    """Return (studied, total, mature, did) for a deck ID and its subdecks via single SQL query."""
     if col is None or not deck_id:
         return 0, 0, 0, 0
     try:
@@ -40,13 +49,21 @@ def _deck_progress_by_id(col: Any, deck_id: int) -> tuple[int, int, int, int]:
         d = col.decks.get(did)
         if d is None:
             return 0, 0, 0, 0
-        esc = str(d.get("name", "")).replace('"', '\\"')
-        if not esc:
-            return 0, 0, 0, 0
-        total = len(col.find_cards(f'deck:"{esc}"'))
-        studied = len(col.find_cards(f'deck:"{esc}" -is:new')) if total > 0 else 0
-        mature = len(col.find_cards(f'deck:"{esc}" prop:ivl>=21')) if studied > 0 else 0
-        return studied, total, mature, did
+        child_ids = [did] + [int(sub_id) for _, sub_id in col.decks.children(did)]
+        ph = ",".join("?" for _ in child_ids)
+        row = col.db.first(
+            f"""
+            SELECT COUNT(*),
+                   SUM(CASE WHEN type != 0 THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN type = 2 AND ivl >= 21 THEN 1 ELSE 0 END)
+            FROM cards
+            WHERE (CASE WHEN odid > 0 THEN odid ELSE did END) IN ({ph})
+            """,
+            *child_ids,
+        )
+        if not row:
+            return 0, 0, 0, did
+        return int(row[1] or 0), int(row[0] or 0), int(row[2] or 0), did
     except Exception:
         return 0, 0, 0, 0
 
@@ -55,9 +72,37 @@ def compute_study_stats(
     col: Any,
     exam_date_str: str | None = "",
     cfg: dict[str, Any] | None = None,
+    roles_override: dict[str, Any] | None = None,
+    progress_map: dict[int, tuple[int, int, int]] | None = None,
 ) -> dict[str, Any]:
     """Compute lifetime totals, adaptive goal roadmap pace, weekly check-ins, 7-day forecast, and monthly archive."""
+    global _STUDY_STATS_CACHE
     today = datetime.date.today()
+    cache_key: tuple[Any, ...] | None = None
+    if col is not None and hasattr(col, "db"):
+        try:
+            rev_meta = col.db.first("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM revlog") or (0, 0)
+            card_meta = col.db.first("SELECT COUNT(*), COALESCE(MAX(mod), 0) FROM cards") or (0, 0)
+            goal_n, goal_d = deck_registry.get_goal_meta(cfg)
+            cache_key = (
+                id(col),
+                int(rev_meta[0] or 0),
+                int(rev_meta[1] or 0),
+                int(card_meta[0] or 0),
+                int(card_meta[1] or 0),
+                today.isoformat(),
+                str(exam_date_str or ""),
+                str(goal_n or ""),
+                str(goal_d or ""),
+                i18n.get_lang(),
+                str((cfg or {}).get("core_deck_id") or ""),
+                str((cfg or {}).get("adv_deck_id") or ""),
+                str((cfg or {}).get("phrase_deck_id") or ""),
+            )
+            if _STUDY_STATS_CACHE is not None and _STUDY_STATS_CACHE[0] == cache_key:
+                return dict(_STUDY_STATS_CACHE[1])
+        except Exception:
+            cache_key = None
     midnight_ts = datetime.datetime.combine(today, datetime.time.min).timestamp()
     rollover_delta_sec = 0.0
     if col is not None:
@@ -150,10 +195,23 @@ def compute_study_stats(
             has_exam_date = False
 
     # Long-term Goal deck progress (bound ID or auto-detected, rename-safe)
-    roles = deck_registry.resolve_roles(col, cfg)
-    core_studied, core_total, core_mature, core_did = _deck_progress_by_id(col, int(roles.get("core_did") or 0))
-    adv_studied, adv_total, _, _ = _deck_progress_by_id(col, int(roles.get("adv_did") or 0))
-    phr_studied, phr_total, _, _ = _deck_progress_by_id(col, int(roles.get("phrase_did") or 0))
+    roles = roles_override if roles_override is not None else deck_registry.resolve_roles(col, cfg)
+    c_did_cfg = int(roles.get("core_did") or 0)
+    a_did_cfg = int(roles.get("adv_did") or 0)
+    p_did_cfg = int(roles.get("phrase_did") or 0)
+    if progress_map is not None and c_did_cfg in progress_map:
+        core_studied, core_total, core_mature = progress_map[c_did_cfg]
+        core_did = c_did_cfg
+    else:
+        core_studied, core_total, core_mature, core_did = _deck_progress_by_id(col, c_did_cfg)
+    if progress_map is not None and a_did_cfg in progress_map:
+        adv_studied, adv_total, _ = progress_map[a_did_cfg]
+    else:
+        adv_studied, adv_total, _, _ = _deck_progress_by_id(col, a_did_cfg)
+    if progress_map is not None and p_did_cfg in progress_map:
+        phr_studied, phr_total, _ = progress_map[p_did_cfg]
+    else:
+        phr_studied, phr_total, _, _ = _deck_progress_by_id(col, p_did_cfg)
     core_short = str(roles.get("core_short") or i18n.tr("role_core_default"))
     adv_short = str(roles.get("adv_short") or i18n.tr("role_adv_default"))
     phr_short = str(roles.get("phrase_short") or i18n.tr("role_phr_default"))
@@ -210,11 +268,27 @@ def compute_study_stats(
             }
         )
 
-    # Near-term 7-day forecast
+    # Near-term 7-day forecast (single SQL pass when sched.today is available; fallback to find_cards)
     upcoming_7d: list[dict[str, Any]] = []
+    fc_counts: dict[int, int] | None = None
+    if col is not None:
+        try:
+            sched_today = getattr(getattr(col, "sched", None), "today", None)
+            if isinstance(sched_today, int) and hasattr(col, "db"):
+                rows_fc = col.db.all(
+                    "SELECT (due - ?) AS d, COUNT(*) FROM cards WHERE queue = 2 AND due > ? AND due <= ? GROUP BY d",
+                    sched_today,
+                    sched_today,
+                    sched_today + 7,
+                )
+                fc_counts = {int(r[0]): int(r[1]) for r in rows_fc}
+        except Exception:
+            fc_counts = None
     for i in range(1, 8):
         cnt = 0
-        if col is not None:
+        if fc_counts is not None:
+            cnt = int(fc_counts.get(i, 0))
+        elif col is not None:
             try:
                 cnt = len(col.find_cards(f"prop:due={i}"))
             except Exception:
@@ -232,7 +306,7 @@ def compute_study_stats(
     tomorrow_due = upcoming_7d[0]["count"] if upcoming_7d else 0
     upcoming_7d_total = sum(u["count"] for u in upcoming_7d)
 
-    return {
+    result_stats = {
         "streak": streak,
         "today_reviews": today_reviews,
         "today_words": today_words,
@@ -271,6 +345,9 @@ def compute_study_stats(
         "upcoming_7d_total": upcoming_7d_total,
         "monthly_history": monthly_history,
     }
+    if cache_key is not None:
+        _STUDY_STATS_CACHE = (cache_key, dict(result_stats))
+    return result_stats
 
 
 def compute_detailed_charts_data(
@@ -385,6 +462,7 @@ def render_heatmap_card(
     ahead_count: int = 0,
     learner_profile: dict[str, Any] | None = None,
     recent_history: list[dict[str, Any]] | None = None,
+    cfg: dict[str, Any] | None = None,
 ) -> str:
     """Render collapsible Goal & Action Compass card (Roadmap + Nudge + Near-Term / Steps / Monthly)."""
     streak = int(stats.get("streak", 0))
@@ -503,6 +581,42 @@ def render_heatmap_card(
         if lp_summary:
             prof_strip_html += f'<div class="sq-prof-summary">{html.escape(lp_summary)}</div>'
 
+    plan_info: dict[str, Any] = {}
+    if isinstance(learner_profile, dict) and isinstance(learner_profile.get("plan"), dict):
+        plan_info = dict(learner_profile["plan"])
+    elif cfg is not None:
+        plan_info = proficiency.get_plan_profile(cfg)
+
+    plan_pill_html = ""
+    if plan_info.get("configured"):
+        sc_key = str(plan_info.get("scenario") or "exam")
+        sc_name = i18n.tr(f"plan_sc_{sc_key}")
+        p_mins = int(plan_info.get("daily_mins", 20) or 20)
+        p_rec_new = int(plan_info.get("target_new_per_day", 18) or 18)
+        w_m = plan_info.get("weights") or {"reading": 0.35, "spelling": 0.35, "listening": 0.30}
+        wr = int(round(float(w_m.get("reading", 0.35)) * 100))
+        ws = int(round(float(w_m.get("spelling", 0.35)) * 100))
+        wl = int(round(float(w_m.get("listening", 0.30)) * 100))
+        today_m_disp = int(round(today_minutes))
+        plan_meta = i18n.tr(
+            "heat_plan_live_meta",
+            tm=today_m_disp,
+            pm=p_mins,
+            rec=p_rec_new,
+            wr=wr,
+            ws=ws,
+            wl=wl,
+        )
+        plan_pill_html = (
+            '<div class="sq-plan-pill-row">'
+            '  <div class="sq-plan-pill-left">'
+            f'    <span class="sq-plan-tag">{app_theme.svg_icon("compass", 11)} {html.escape(sc_name)}</span>'
+            f'    <span>{html.escape(plan_meta)}</span>'
+            '  </div>'
+            f'  <button type="button" class="sq-plan-sync-btn" onclick="pycmd(\'sequoia:deck_plan:core\')">{html.escape(i18n.tr("heat_plan_sync_btn"))}</button>'
+            '</div>'
+        )
+
     goal_prefix = f"{html.escape(raw_goal)} · " if raw_goal else ""
     ms_tag = html.escape(i18n.tr("heat_milestone_tag"))
     ms_sep = "" if ms_tag.startswith("（") else " "
@@ -516,6 +630,7 @@ def render_heatmap_card(
         f'    <div class="sq-goal-fill" style="width:{min(100.0, max(0.0, core_pct))}%;"></div>'
         '  </div>'
         f'  <div class="sq-goal-pace">{pace_html}</div>'
+        f'  {plan_pill_html}'
         f'  {prof_strip_html}'
         '  <div class="sq-life-row">'
         f'    <span>{i18n.tr("heat_life_row", days=total_active_days, words=total_unique_words, revs=total_reviews, hrs=total_hours)}</span>'
@@ -611,7 +726,19 @@ def render_heatmap_card(
                 "tag": i18n.tr("step1_tight_tag"),
                 "desc": str(lp_adv.get("text") or i18n.tr("step1_tight_d")),
                 "btn": str(lp_adv.get("action_label") or i18n.tr("step1_tight_btn")),
-                "cmd": str(lp_adv.get("action_cmd") or "sequoia:open_settings"),
+                "cmd": str(lp_adv.get("action_cmd") or "sequoia:deck_plan"),
+            }
+        )
+    elif adv_needed and adv_key == "plan_pace_mismatch":
+        steps_data.append(
+            {
+                "num": 1,
+                "state": "now",
+                "title": i18n.tr("step1_plan_sync_t"),
+                "tag": i18n.tr("step1_plan_sync_tag"),
+                "desc": str(lp_adv.get("text") or ""),
+                "btn": str(lp_adv.get("action_label") or i18n.tr("adv_plan_pace_btn")),
+                "cmd": str(lp_adv.get("action_cmd") or "sequoia:deck_plan"),
             }
         )
     else:
@@ -836,7 +963,6 @@ def render_heatmap_card(
     rtl_attr = ' dir="rtl"' if i18n.is_rtl() else ""
 
     return (
-        "<style>#studiedToday { display: none !important; }</style>"
         f'<details class="sq-heat-fold" id="sq-heat-fold" open{rtl_attr}>'
         '  <summary class="sq-heat-summary">'
         f'    <span class="sq-heat-title">{summary_left}</span>'

@@ -236,6 +236,8 @@ def show_toast(
 TOOLBAR_CSS = """
 <style id="sequoia-toolbar-css">
 :root {
+  --canvas: #f3f5f9 !important;
+  --canvas-elevated: #ffffff !important;
   --sq-bg: #f3f5f9;
   --sq-card: #ffffff;
   --sq-border: #e2e8f0;
@@ -246,7 +248,8 @@ TOOLBAR_CSS = """
 }
 :root.night-mode,
 .nightMode {
-  --canvas: #1c1d1f;
+  --canvas: #1c1d1f !important;
+  --canvas-elevated: #25272a !important;
   --sq-bg: #1c1d1f;
   --sq-card: #25272a;
   --sq-border: #3a3d44;
@@ -310,7 +313,7 @@ body.fancy .hitem:last-child {
 }
 .hitem svg,
 .hitem img {
-  margin-left: 4px !important;
+  margin-inline-start: 4px !important;
   opacity: 0.72;
   vertical-align: -2px;
 }
@@ -367,17 +370,20 @@ body.fancy .hitem:active {
 DECK_BOTTOM_CSS = """
 <style id="sequoia-deckbottom-css">
 :root {
+  --canvas: #f3f5f9 !important;
+  --canvas-elevated: #ffffff !important;
   --sq-bg: #f3f5f9;
   --sq-card: #ffffff;
-  --sq-border: #dbe3ee;
-  --sq-text: #1e293b;
+  --sq-border: #e2e8f0;
+  --sq-text: #0f172a;
   --sq-muted: #64748b;
   --sq-accent: #2563eb;
   --sq-accent-soft: rgba(37, 99, 235, 0.08);
 }
 :root.night-mode,
 .nightMode {
-  --canvas: #1c1d1f;
+  --canvas: #1c1d1f !important;
+  --canvas-elevated: #25272a !important;
   --sq-bg: #1c1d1f;
   --sq-card: #25272a;
   --sq-border: #3a3d44;
@@ -493,6 +499,8 @@ button.sq-bot-toggle:active,
 DECK_BROWSER_CSS = """
 <style id="sequoia-deckbrowser-css">
 :root {
+  --canvas: #f3f5f9 !important;
+  --canvas-elevated: #ffffff !important;
   --sq-bg: #f3f5f9;
   --sq-card: #ffffff;
   --sq-surface-2: #f8fafc;
@@ -512,7 +520,8 @@ DECK_BROWSER_CSS = """
 }
 :root.night-mode,
 .nightMode {
-  --canvas: #1c1d1f;
+  --canvas: #1c1d1f !important;
+  --canvas-elevated: #25272a !important;
   --sq-bg: #1c1d1f;
   --sq-card: #25272a;
   --sq-surface-2: #2e3035;
@@ -739,7 +748,7 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   border-radius: 10px;
   background: var(--sq-mode-soft, var(--sq-accent-soft));
   border: 1px solid var(--sq-border);
-  border-left: 3px solid var(--sq-mode-c, var(--sq-accent));
+  border-inline-start: 3px solid var(--sq-mode-c, var(--sq-accent));
   font-size: 12px;
 }
 .sq-mode-desc {
@@ -852,6 +861,13 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   color: var(--sq-muted);
   line-height: 1.4;
 }
+.sq-hero-greet {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sq-accent);
+  margin-bottom: 3px;
+  letter-spacing: 0.15px;
+}
 center > table:first-of-type {
   width: var(--sq-w) !important;
   max-width: 740px !important;
@@ -883,18 +899,18 @@ th.decktd, td.decktd {
   overflow: hidden !important;
   text-overflow: ellipsis !important;
   white-space: nowrap !important;
-  padding-left: 12px !important;
-  padding-right: 10px !important;
+  padding-inline-start: 12px !important;
+  padding-inline-end: 10px !important;
   vertical-align: middle !important;
 }
 th.count, td.count, tr.deck td[align="end"] {
   width: 64px !important;
   min-width: 60px !important;
   max-width: 68px !important;
-  text-align: right !important;
+  text-align: end !important;
   white-space: nowrap !important;
-  padding-left: 4px !important;
-  padding-right: 12px !important;
+  padding-inline-start: 4px !important;
+  padding-inline-end: 12px !important;
   vertical-align: middle !important;
   font-variant-numeric: tabular-nums !important;
   font-feature-settings: "tnum" 1 !important;
@@ -907,8 +923,8 @@ th.optscol, td.opts, td.optscol {
   min-width: 48px !important;
   max-width: 48px !important;
   text-align: center !important;
-  padding-left: 8px !important;
-  padding-right: 12px !important;
+  padding-inline-start: 8px !important;
+  padding-inline-end: 12px !important;
   vertical-align: middle !important;
 }
 .sq-deck-import-btn,
@@ -948,14 +964,20 @@ tr.deck td {
   padding-bottom: 9px !important;
   vertical-align: middle !important;
   font-size: 14px;
-  border-left: none !important;
-  border-right: none !important;
+  border-inline-start: none !important;
+  border-inline-end: none !important;
 }
 tr.deck td:first-child {
-  border-radius: 10px 0 0 10px !important;
+  border-start-start-radius: 10px !important;
+  border-end-start-radius: 10px !important;
+  border-start-end-radius: 0 !important;
+  border-end-end-radius: 0 !important;
 }
 tr.deck td:last-child {
-  border-radius: 0 10px 10px 0 !important;
+  border-start-end-radius: 10px !important;
+  border-end-end-radius: 10px !important;
+  border-start-start-radius: 0 !important;
+  border-end-start-radius: 0 !important;
 }
 tr.deck.current td {
   background: var(--sq-current) !important;
@@ -1043,7 +1065,7 @@ a.collapse {
   color: var(--sq-muted) !important;
   font-weight: 700;
   text-decoration: none !important;
-  margin-right: 2px;
+  margin-inline-end: 2px;
 }
 a.collapse:hover {
   color: var(--sq-accent) !important;
@@ -1052,7 +1074,7 @@ a.collapse:hover {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  margin-left: 8px;
+  margin-inline-start: 8px;
   font-size: 11px;
   font-weight: 500;
   color: var(--sq-muted);
@@ -1085,7 +1107,7 @@ a.collapse:hover {
 }
 .sq-lang-pill {
   display: inline-block;
-  margin-left: 7px;
+  margin-inline-start: 7px;
   padding: 1px 6px;
   border-radius: 6px;
   font-size: 10.5px;
@@ -1413,7 +1435,6 @@ details.sq-ov-fold[open] .sq-chev {
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, #2563eb 0%, #10b981 100%);
-  transition: width 0.25s ease;
 }
 :root.night-mode .sq-goal-fill,
 .nightMode .sq-goal-fill {
@@ -1426,6 +1447,52 @@ details.sq-ov-fold[open] .sq-chev {
 }
 .sq-goal-pace b {
   color: var(--sq-accent);
+}
+.sq-plan-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: var(--sq-card);
+  border: 1px solid var(--sq-border);
+  font-size: 11.5px;
+  color: var(--sq-muted);
+}
+.sq-plan-pill-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.sq-plan-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--sq-accent-soft);
+  color: var(--sq-accent);
+  font-weight: 700;
+  font-size: 11px;
+}
+.sq-plan-sync-btn {
+  appearance: none;
+  border: 1px solid var(--sq-border);
+  background: transparent;
+  color: var(--sq-accent);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.sq-plan-sync-btn:hover {
+  border-color: var(--sq-accent);
+  background: var(--sq-accent-soft);
 }
 .sq-life-row {
   display: flex;
@@ -1644,7 +1711,7 @@ details.sq-ov-fold[open] .sq-chev {
   height: 6px;
   border-radius: 999px;
   background: var(--sq-accent);
-  margin-left: 2px;
+  margin-inline-start: 2px;
 }
 .sq-nudge-bar {
   display: flex;
@@ -1757,7 +1824,7 @@ details.sq-ov-fold[open] .sq-chev {
   border: 1px solid var(--sq-border);
 }
 .sq-step-row.is-now {
-  border-left: 3px solid var(--sq-accent);
+  border-inline-start: 3px solid var(--sq-accent);
   background: var(--sq-accent-soft);
 }
 .sq-step-row.is-done {
@@ -2281,12 +2348,12 @@ details.sq-ov-fold[open] .sq-chev {
   th.count, td.count {
     width: 38px !important;
     min-width: 36px !important;
-    padding-right: 3px !important;
+    padding-inline-end: 3px !important;
     font-size: 11.5px;
   }
   th.decktd, td.decktd {
-    padding-left: 6px !important;
-    padding-right: 4px !important;
+    padding-inline-start: 6px !important;
+    padding-inline-end: 4px !important;
   }
 }
 </style>
@@ -2295,6 +2362,8 @@ details.sq-ov-fold[open] .sq-chev {
 OVERVIEW_CSS = """
 <style id="sequoia-overview-css">
 :root {
+  --canvas: #f3f5f9 !important;
+  --canvas-elevated: #ffffff !important;
   --sq-bg: #f3f5f9;
   --sq-card: #ffffff;
   --sq-surface-2: #f8fafc;
@@ -2309,7 +2378,8 @@ OVERVIEW_CSS = """
 }
 :root.night-mode,
 .nightMode {
-  --canvas: #1c1d1f;
+  --canvas: #1c1d1f !important;
+  --canvas-elevated: #25272a !important;
   --sq-bg: #1c1d1f;
   --sq-card: #25272a;
   --sq-surface-2: #2e3035;
@@ -2537,9 +2607,10 @@ h3 {
   vertical-align: -2px;
 }
 .sq-fin-card {
-  width: min(560px, calc(100vw - 32px));
-  margin: 26px auto 0;
-  padding: 26px 24px 20px;
+  box-sizing: border-box;
+  width: min(680px, calc(100vw - 32px));
+  margin: 18px auto 0;
+  padding: 22px 24px 18px;
   background: var(--sq-card);
   border: 1px solid var(--sq-border);
   border-radius: 18px;
@@ -2575,7 +2646,7 @@ h3 {
   border-radius: 12px;
   background: var(--sq-surface-2);
   border: 1px solid var(--sq-border);
-  text-align: left;
+  text-align: start;
 }
 .sq-fin-prog-head {
   display: flex;
@@ -2629,8 +2700,241 @@ h3 {
 }
 .sq-fin-card .sq-ov-fold {
   width: 100%;
-  margin-top: 16px;
+  margin-top: 14px;
   box-shadow: none;
+}
+.sq-fin-btn.accent,
+.fancy button.sq-fin-btn.accent {
+  border-color: var(--sq-accent) !important;
+  color: var(--sq-accent) !important;
+  background: var(--sq-accent-soft) !important;
+}
+.sq-fin-btn.accent:hover,
+.fancy button.sq-fin-btn.accent:hover {
+  background: var(--sq-accent) !important;
+  color: #ffffff !important;
+  border-color: var(--sq-accent) !important;
+}
+
+/* Finished-deck 3-tab Quick Word Review Card */
+.sq-fin-words-card {
+  box-sizing: border-box;
+  width: min(680px, calc(100vw - 32px));
+  margin: 14px auto 26px;
+  padding: 16px 18px 14px;
+  background: var(--sq-card);
+  border: 1px solid var(--sq-border);
+  border-radius: 18px;
+  box-shadow: var(--sq-shadow);
+  text-align: start;
+}
+.sq-fw-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.sq-fw-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  background: var(--sq-surface-2);
+  border: 1px solid var(--sq-border);
+  border-radius: 11px;
+}
+.sq-fw-tab,
+.fancy button.sq-fw-tab {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  border: none !important;
+  background: transparent !important;
+  color: var(--sq-muted) !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  line-height: 1.35 !important;
+  padding: 5px 11px !important;
+  border-radius: 8px !important;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.sq-fw-tab:hover,
+.fancy button.sq-fw-tab:hover {
+  color: var(--sq-text) !important;
+  background: var(--sq-card) !important;
+}
+.sq-fw-tab.active,
+.fancy button.sq-fw-tab.active {
+  background: var(--sq-card) !important;
+  color: var(--sq-accent) !important;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08) !important;
+}
+.sq-fw-tab-cnt {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--sq-surface-2);
+  color: var(--sq-muted);
+}
+.sq-fw-tab.active .sq-fw-tab-cnt {
+  background: var(--sq-accent-soft);
+  color: var(--sq-accent);
+}
+.sq-fw-search {
+  flex: 1 1 170px;
+  max-width: 230px;
+  min-width: 140px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--sq-border);
+  background: var(--sq-surface-2);
+  color: var(--sq-text);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.sq-fw-search:focus {
+  border-color: var(--sq-accent);
+  background: var(--sq-card);
+}
+.sq-fw-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-inline-end: 2px;
+}
+.sq-fw-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--sq-surface-2);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: border-color 0.13s ease, background 0.13s ease;
+}
+.sq-fw-row:hover {
+  border-color: var(--sq-accent);
+  background: var(--sq-accent-soft);
+}
+.sq-fw-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.sq-fw-word {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--sq-text);
+  word-break: break-word;
+}
+.sq-fw-phon {
+  font-size: 12px;
+  color: var(--sq-muted);
+  font-family: "Segoe UI", "Consolas", sans-serif;
+}
+.sq-fw-gloss {
+  font-size: 12.5px;
+  color: var(--sq-muted);
+  flex: 1 1 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sq-fw-badge {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.sq-fw-badge.st-new {
+  background: rgba(100, 116, 139, 0.12);
+  color: var(--sq-muted);
+}
+.sq-fw-badge.st-learn {
+  background: var(--sq-accent-soft);
+  color: var(--sq-accent);
+}
+.sq-fw-badge.st-mature {
+  background: var(--sq-ok-bg);
+  color: var(--sq-ok);
+}
+.sq-fw-badge.st-lapse {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+:root.night-mode .sq-fw-badge.st-lapse,
+.nightMode .sq-fw-badge.st-lapse {
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+}
+.sq-fw-spk,
+.fancy button.sq-fw-spk {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  flex: 0 0 auto;
+  width: 28px !important;
+  height: 28px !important;
+  padding: 0 !important;
+  border-radius: 8px !important;
+  border: 1px solid var(--sq-border) !important;
+  background: var(--sq-card) !important;
+  color: var(--sq-muted) !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.13s ease, border-color 0.13s ease;
+}
+.sq-fw-spk:hover,
+.fancy button.sq-fw-spk:hover {
+  color: var(--sq-accent) !important;
+  border-color: var(--sq-accent) !important;
+}
+.sq-fw-empty {
+  padding: 26px 14px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--sq-muted);
+  border-radius: 10px;
+  background: var(--sq-surface-2);
+}
+.sq-fw-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--sq-muted);
+}
+.sq-fw-more,
+.fancy button.sq-fw-more {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  border: 1px solid var(--sq-border) !important;
+  background: var(--sq-surface-2) !important;
+  color: var(--sq-accent) !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  padding: 4px 12px !important;
+  border-radius: 8px !important;
+  cursor: pointer;
 }
 @media (max-width: 600px) {
   center > table, .container {
@@ -2639,7 +2943,10 @@ h3 {
   }
   .sq-fin-card {
     padding: 20px 16px 16px;
-    margin-top: 16px;
+    margin-top: 14px;
+  }
+  .sq-fin-words-card {
+    padding: 14px 12px 12px;
   }
   .sq-fin-title {
     font-size: 18px;
@@ -2659,8 +2966,14 @@ h3 {
 
 BOTTOM_BAR_CSS = """
 <style id="sequoia-bottombar-css">
-:root.night-mode {
-  --canvas: #1c1d1f;
+:root {
+  --canvas: #f3f5f9 !important;
+  --canvas-elevated: #ffffff !important;
+}
+:root.night-mode,
+.nightMode {
+  --canvas: #1c1d1f !important;
+  --canvas-elevated: #25272a !important;
 }
 html, body {
   margin: 0 !important;
@@ -2944,16 +3257,500 @@ QMenu::separator {{
 }}
 """
     central_qss = (
-        f"QMainWindow, QWidget#centralwidget, QFrame {{ background-color: {bg}; border: none; }}"
+        f"QWidget#centralwidget {{ background-color: {bg}; border: none; }}"
         f"QFrame[frameShape=\"4\"], QFrame[frameShape=\"5\"] {{ color: {bg}; background-color: {bg}; max-height: 0px; border: none; }}"
     )
     return menubar_qss, central_qss
+
+
+_ANKI_CANVAS_SYNCED: bool = False
+_LAST_APP_PALETTE_NIGHT: bool | None = None
+
+
+def sync_anki_canvas_colors() -> None:
+    """Align Anki's built-in CANVAS palette tokens with Antiempty Desk so WebViews never flash mismatched colors."""
+    global _ANKI_CANVAS_SYNCED
+    if _ANKI_CANVAS_SYNCED:
+        return
+    try:
+        import _aqt.colors as _ac
+
+        if isinstance(getattr(_ac, "CANVAS", None), dict):
+            _ac.CANVAS["light"] = "#f3f5f9"
+            _ac.CANVAS["dark"] = "#1c1d1f"
+        if isinstance(getattr(_ac, "CANVAS_ELEVATED", None), dict):
+            _ac.CANVAS_ELEVATED["light"] = "#ffffff"
+            _ac.CANVAS_ELEVATED["dark"] = "#25272a"
+        _ANKI_CANVAS_SYNCED = True
+    except Exception:
+        pass
+
+
+def _disable_qt_combo_roll_effect() -> None:
+    """Disable Qt's legacy Windows QRollEffect on QComboBox popups.
+
+    QRollEffect unrolls a grabbed bitmap row-by-row from bottom up, clipping away the top
+    rounded corners until the final frame when it snaps to the real translucent container.
+    """
+    try:
+        from aqt.qt import QApplication, Qt
+
+        qapp = QApplication.instance()
+        if qapp is not None and qapp.isEffectEnabled(Qt.UIEffect.UI_AnimateCombo):
+            qapp.setEffectEnabled(Qt.UIEffect.UI_AnimateCombo, False)
+    except Exception:
+        pass
+
+
+def sync_app_palette(night: bool | None = None) -> None:
+    """Keep QApplication's Window/Base palette aligned with active theme so new dialogs never flash wrong background."""
+    global _LAST_APP_PALETTE_NIGHT
+    _disable_qt_combo_roll_effect()
+    eff_night = is_night_mode() if night is None else bool(night)
+    if _LAST_APP_PALETTE_NIGHT is eff_night:
+        return
+    try:
+        from aqt.qt import QApplication, QColor, QPalette
+
+        qapp = QApplication.instance()
+        if qapp is None or not hasattr(qapp, "palette") or not hasattr(qapp, "setPalette"):
+            return
+        bg_hex = "#1c1d1f" if eff_night else "#f3f5f9"
+        fg_hex = "#eceef1" if eff_night else "#0f172a"
+        pal = qapp.palette()
+        qbg = QColor(bg_hex)
+        qfg = QColor(fg_hex)
+        pal.setColor(QPalette.ColorRole.Window, qbg)
+        pal.setColor(QPalette.ColorRole.Base, qbg)
+        pal.setColor(QPalette.ColorRole.WindowText, qfg)
+        pal.setColor(QPalette.ColorRole.Text, qfg)
+        qapp.setPalette(pal)
+        _LAST_APP_PALETTE_NIGHT = eff_night
+    except Exception:
+        pass
+
+
+def install_canvas_guard(view: Any, night: bool | None = None) -> None:
+    """Install a DocumentCreation QWebEngineScript so the page background matches active theme before first paint."""
+    if view is None:
+        return
+    eff_night = is_night_mode() if night is None else bool(night)
+    if getattr(view, "_sq_canvas_guard_night", None) is eff_night:
+        return
+    bg_hex = "#1c1d1f" if eff_night else "#f3f5f9"
+    try:
+        from aqt.qt import QWebEngineScript
+
+        page = view.page() if hasattr(view, "page") else None
+        scripts = page.scripts() if (page is not None and hasattr(page, "scripts")) else None
+        if scripts is None:
+            return
+        script_name = "sequoia-canvas-guard"
+        for existing in list(scripts.find(script_name)):
+            scripts.remove(existing)
+        sc = QWebEngineScript()
+        sc.setName(script_name)
+        sc.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+        sc.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+        sc.setRunsOnSubFrames(False)
+        sc.setSourceCode(
+            "(function(){"
+            f"var bg={json.dumps(bg_hex)};"
+            "var de=document.documentElement;"
+            "if(de){de.style.backgroundColor=bg;}"
+            "var id='sq-canvas-guard-style';"
+            "var el=document.getElementById(id);"
+            "if(!el){el=document.createElement('style');el.id=id;}"
+            "el.textContent=':root{--canvas:'+bg+'!important;}html,body{background-color:'+bg+'!important;}';"
+            "var host=document.head||de;"
+            "if(host&&el.parentNode!==host){host.appendChild(el);}"
+            "})();"
+        )
+        scripts.insert(sc)
+        try:
+            setattr(view, "_sq_canvas_guard_night", eff_night)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def tint_webview(view: Any, night: bool | None = None) -> None:
+    """Idempotently tint a QWebEngineView via QWebEnginePage.setBackgroundColor + QPalette + DocumentCreation guard."""
+    if view is None:
+        return
+    eff_night = is_night_mode() if night is None else bool(night)
+    bg_hex = "#1c1d1f" if eff_night else "#f3f5f9"
+    try:
+        from aqt.qt import QColor, QPalette
+
+        qbg = QColor(bg_hex)
+        if getattr(view, "_sq_wv_bg_night", None) is not eff_night:
+            if hasattr(view, "palette") and hasattr(view, "setPalette"):
+                pal = view.palette()
+                pal.setColor(QPalette.ColorRole.Window, qbg)
+                pal.setColor(QPalette.ColorRole.Base, qbg)
+                view.setPalette(pal)
+            if hasattr(view, "setAutoFillBackground"):
+                view.setAutoFillBackground(True)
+            try:
+                setattr(view, "_sq_wv_bg_night", eff_night)
+            except Exception:
+                pass
+        if hasattr(view, "page"):
+            page = view.page()
+            if page is not None and hasattr(page, "setBackgroundColor"):
+                cur_bg = page.backgroundColor() if hasattr(page, "backgroundColor") else None
+                if cur_bg is None or cur_bg != qbg:
+                    page.setBackgroundColor(qbg)
+        install_canvas_guard(view, eff_night)
+    except Exception:
+        pass
+
+
+def guard_webview_bar_heights(mw_obj: Any = None) -> None:
+    """Prevent Anki's Top/Bottom WebView `_onHeight(0)` from collapsing prelocked bars during startup.
+
+    During `AnkiQt.moveToState('deckBrowser')`, Anki calls `bottomWeb.adjustHeightToFit()`
+    before `DeckBrowser._drawButtons()` has populated HTML. When `bottomWeb` still holds the
+    blank `force_load_hack()` document, `offsetHeight` returns `0` and collapses the bar to 0px,
+    causing a visible vertical jump when buttons finish loading moments later.
+    """
+    try:
+        from aqt.webview import AnkiWebView
+
+        if not getattr(AnkiWebView, "_sq_patched_on_height", False):
+            orig_on_height = AnkiWebView._onHeight
+
+            def _sq_on_height(self_wv: Any, qvar: Any) -> Any:
+                try:
+                    min_h = int(getattr(self_wv, "_sq_bar_min_height", 0) or 0)
+                except Exception:
+                    min_h = 0
+                if min_h > 0:
+                    if qvar is None:
+                        return None
+                    try:
+                        val = int(qvar)
+                    except Exception:
+                        val = 0
+                    if val <= 4:
+                        return None
+                    val = max(min_h, val)
+                    return orig_on_height(self_wv, val)
+                return orig_on_height(self_wv, qvar)
+
+            AnkiWebView._onHeight = _sq_on_height  # type: ignore[method-assign]
+            AnkiWebView._sq_patched_on_height = True  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+    if mw_obj is not None:
+        for attr in ("toolbarWeb", "bottomWeb"):
+            wv = getattr(mw_obj, attr, None)
+            if wv is not None:
+                try:
+                    setattr(wv, "_sq_bar_min_height", 32)
+                except Exception:
+                    pass
+        tb_wv = getattr(getattr(mw_obj, "toolbar", None), "web", None)
+        if tb_wv is not None:
+            try:
+                setattr(tb_wv, "_sq_bar_min_height", 32)
+            except Exception:
+                pass
+
+
+def prelock_main_layout(mw_obj: Any) -> None:
+    """Lock toolbar/bottom webview initial heights and layout stretches before first show.
+
+    Prevents Anki's TopWebView from grabbing ~50% of the window height prior to its
+    async JS `adjustHeightToFit()` callback (which otherwise flashes a tall empty top
+    band above an uncommitted black MainWebView compositor surface).
+    """
+    if mw_obj is None:
+        return
+    night = is_night_mode()
+    try:
+        guard_webview_bar_heights(mw_obj)
+        tweb = getattr(mw_obj, "toolbarWeb", None) or getattr(getattr(mw_obj, "toolbar", None), "web", None)
+        sweb = getattr(mw_obj, "bottomWeb", None)
+        mweb = getattr(mw_obj, "web", None)
+        for wv in (tweb, mweb, sweb):
+            if wv is not None:
+                tint_webview(wv, night)
+        if tweb is not None and hasattr(tweb, "setFixedHeight"):
+            cur_th = int(tweb.maximumHeight()) if hasattr(tweb, "maximumHeight") else 999999
+            if cur_th > 200 or cur_th <= 4:
+                tweb.setFixedHeight(44)
+        if sweb is not None and hasattr(sweb, "setFixedHeight"):
+            cur_sh = int(sweb.maximumHeight()) if hasattr(sweb, "maximumHeight") else 999999
+            if cur_sh > 200 or cur_sh <= 4:
+                sweb.setFixedHeight(44)
+        ml = getattr(mw_obj, "mainLayout", None)
+        if ml is not None and hasattr(ml, "setStretch") and hasattr(ml, "count") and ml.count() >= 3:
+            ml.setStretch(0, 0)
+            ml.setStretch(1, 1)
+            ml.setStretch(2, 0)
+            if hasattr(ml, "setSpacing"):
+                ml.setSpacing(0)
+            if hasattr(ml, "setContentsMargins"):
+                ml.setContentsMargins(0, 0, 0, 0)
+    except Exception:
+        pass
+
+
+def arm_window_first_paint_reveal(
+    win: Any,
+    webview: Any,
+    ready_predicate: Any = None,
+    timeout_ms: int = 900,
+    allow_offscreen: bool = False,
+    extra_webviews: Any = None,
+    wait_for_paint_signal: bool = False,
+) -> Any:
+    """Keep a Qt window invisible (opacity 0) until its WebEngine surface commits its first real frame.
+
+    Eliminates the Windows Qt6 WebEngine D3D11/ANGLE solid-black rectangle flash and
+    mid-layout homepage pop-in during cold startup and when opening SvelteKit dialogs
+    (ImportDialog / NewDeckStats). Always restores opacity to 1.0 via a hard failsafe timer
+    and disconnects loadFinished listeners once revealed.
+    """
+    def _noop() -> None:
+        return None
+
+    if win is None or not hasattr(win, "setWindowOpacity"):
+        return _noop
+    if not allow_offscreen and os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen":
+        return _noop
+    existing = getattr(win, "_sq_reveal_fn", None)
+    if callable(existing) and getattr(win, "_sq_reveal_armed", False):
+        return existing
+
+    try:
+        from aqt.qt import QTimer
+    except Exception:
+        return _noop
+
+    extras = [w for w in (extra_webviews or ()) if w is not None and w is not webview]
+    state: dict[str, Any] = {
+        "revealed": False,
+        "raf_pending": False,
+        "main_loaded": False,
+        "paint_signaled": False,
+        "pending_extras": set(range(len(extras))),
+        "extra_grace_started": False,
+    }
+    connected_slots: list[tuple[Any, Any]] = []
+
+    def _disconnect_all() -> None:
+        for sig_obj, slot_fn in connected_slots:
+            try:
+                sig_obj.disconnect(slot_fn)
+            except Exception:
+                pass
+        connected_slots.clear()
+
+    def _reveal() -> None:
+        if state["revealed"]:
+            return
+        state["revealed"] = True
+        _disconnect_all()
+        try:
+            setattr(win, "_sq_reveal_armed", False)
+            setattr(win, "_sq_first_paint_ack", None)
+        except Exception:
+            pass
+        try:
+            win.setWindowOpacity(1.0)
+        except Exception:
+            pass
+
+    def _finish_after_paint() -> None:
+        if state["revealed"]:
+            return
+        # Allow ~2 vsync frames (~34ms) after renderer double-rAF signal for DWM SwapChain presentation
+        try:
+            QTimer.singleShot(34, _reveal)
+        except Exception:
+            _reveal()
+
+    def _schedule_raf_reveal() -> None:
+        if state["revealed"] or state["raf_pending"]:
+            return
+        state["raf_pending"] = True
+        if state["paint_signaled"]:
+            _finish_after_paint()
+            return
+        try:
+            page = webview.page() if (webview is not None and hasattr(webview, "page")) else None
+            if page is not None and hasattr(page, "runJavaScript"):
+                if wait_for_paint_signal:
+                    # Flush renderer layout and let double-rAF pycmd signal trigger _finish_after_paint,
+                    # with a tight 135ms fallback in case pycmd isn't wired on this view.
+                    page.runJavaScript(
+                        "document.body ? document.body.offsetHeight : 0;",
+                        lambda _res=None: QTimer.singleShot(135, _reveal),
+                    )
+                    QTimer.singleShot(220, _reveal)
+                else:
+                    # Force renderer layout flush, then wait ~3 vsync frames (55ms) for D3D11 SwapChain commit
+                    page.runJavaScript(
+                        "document.body ? document.body.offsetHeight : 0;",
+                        lambda _res=None: QTimer.singleShot(55, _reveal),
+                    )
+                    QTimer.singleShot(160, _reveal)
+                return
+        except Exception:
+            pass
+        QTimer.singleShot(55, _reveal)
+
+    def _maybe_proceed_reveal() -> None:
+        if state["revealed"] or state["raf_pending"]:
+            return
+        if not state["main_loaded"]:
+            return
+        if not state["pending_extras"]:
+            _schedule_raf_reveal()
+            return
+        if not state["extra_grace_started"]:
+            state["extra_grace_started"] = True
+            try:
+                QTimer.singleShot(140, _schedule_raf_reveal)
+            except Exception:
+                _schedule_raf_reveal()
+
+    def _on_first_paint_ack() -> None:
+        state["paint_signaled"] = True
+        if state["revealed"]:
+            return
+        if callable(ready_predicate):
+            try:
+                if not ready_predicate():
+                    return
+            except Exception:
+                pass
+        state["main_loaded"] = True
+        if not state["pending_extras"]:
+            _finish_after_paint()
+        elif not state["extra_grace_started"]:
+            state["extra_grace_started"] = True
+            try:
+                QTimer.singleShot(120, _finish_after_paint)
+            except Exception:
+                _finish_after_paint()
+
+    try:
+        win.setWindowOpacity(0.0)
+        setattr(win, "_sq_reveal_armed", True)
+        setattr(win, "_sq_reveal_fn", _schedule_raf_reveal)
+        setattr(win, "_sq_first_paint_ack", _on_first_paint_ack)
+    except Exception:
+        return _noop
+
+    def _on_load_finished(_ok: bool = True) -> None:
+        if state["revealed"] or state["raf_pending"]:
+            return
+        if callable(ready_predicate):
+            try:
+                if not ready_predicate():
+                    return
+            except Exception:
+                pass
+        state["main_loaded"] = True
+        _maybe_proceed_reveal()
+
+    if webview is not None and hasattr(webview, "loadFinished"):
+        try:
+            webview.loadFinished.connect(_on_load_finished)
+            connected_slots.append((webview.loadFinished, _on_load_finished))
+        except Exception:
+            pass
+
+    for idx_ex, wv_ex in enumerate(extras):
+        if hasattr(wv_ex, "loadFinished"):
+            def _make_extra_cb(i_ex: int) -> Any:
+                def _on_ex_done(_ok: bool = True) -> None:
+                    state["pending_extras"].discard(i_ex)
+                    if state["main_loaded"] and not state["pending_extras"]:
+                        if state["paint_signaled"]:
+                            _finish_after_paint()
+                        else:
+                            _maybe_proceed_reveal()
+                return _on_ex_done
+
+            cb_ex = _make_extra_cb(idx_ex)
+            try:
+                wv_ex.loadFinished.connect(cb_ex)
+                connected_slots.append((wv_ex.loadFinished, cb_ex))
+            except Exception:
+                state["pending_extras"].discard(idx_ex)
+        else:
+            state["pending_extras"].discard(idx_ex)
+
+    try:
+        QTimer.singleShot(max(200, int(timeout_ms)), _reveal)
+    except Exception:
+        _reveal()
+
+    return _schedule_raf_reveal
+
+
+def inject_webview_user_css(view: Any, script_name: str, css_text: str) -> None:
+    """Install a DocumentReady QWebEngineScript so custom CSS applies before first paint (zero unstyled flash)."""
+    if view is None or not css_text:
+        return
+    try:
+        from aqt.qt import QWebEngineScript
+
+        page = view.page() if hasattr(view, "page") else None
+        scripts = page.scripts() if (page is not None and hasattr(page, "scripts")) else None
+        if scripts is None:
+            return
+        for existing in list(scripts.find(script_name)):
+            scripts.remove(existing)
+        sc = QWebEngineScript()
+        sc.setName(script_name)
+        sc.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+        sc.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+        sc.setRunsOnSubFrames(False)
+        css_js = json.dumps(css_text)
+        sc.setSourceCode(
+            "(function(){"
+            f"var id={json.dumps(script_name)};"
+            "var el=document.getElementById(id);"
+            "if(!el){el=document.createElement('style');el.id=id;}"
+            f"el.textContent={css_js};"
+            "var host=document.head||document.documentElement;"
+            "if(host&&el.parentNode!==host){host.appendChild(el);}"
+            "})();"
+        )
+        scripts.insert(sc)
+    except Exception:
+        pass
+
+
+def _has_native_win_id(widget: Any) -> bool:
+    """Return True if widget already has an allocated native Win32 HWND (avoid premature winId() flash)."""
+    if widget is None:
+        return False
+    test_attr = getattr(widget, "testAttribute", None)
+    if callable(test_attr):
+        try:
+            from aqt.qt import Qt
+
+            return bool(test_attr(Qt.WidgetAttribute.WA_WState_Created))
+        except Exception:
+            return False
+    return True
 
 
 def _apply_win32_dark_titlebar(widget: Any, night: bool) -> None:
     import os
 
     if os.name != "nt" or widget is None:
+        return
+    if not _has_native_win_id(widget):
         return
     try:
         import ctypes
@@ -2965,6 +3762,10 @@ def _apply_win32_dark_titlebar(widget: Any, night: bool) -> None:
         hwnd = int(win_id_fn())
         if not hwnd:
             return
+        prev_state = getattr(widget, "_sq_win32_titlebar_state", None)
+        if prev_state == (hwnd, bool(night)):
+            return
+
         dwmapi = ctypes.windll.dwmapi
         dwmapi.DwmSetWindowAttribute.argtypes = [
             wintypes.HWND,
@@ -2986,87 +3787,102 @@ def _apply_win32_dark_titlebar(widget: Any, night: bool) -> None:
         text_color = ctypes.c_uint32(0x00F1EEEC if night else 0x002A170F)
         dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text_color), ctypes.sizeof(text_color))
 
-        # Force non-client frame repaint immediately
-        user32 = ctypes.windll.user32
-        user32.SetWindowPos.argtypes = [
-            wintypes.HWND,
-            wintypes.HWND,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            wintypes.UINT,
-        ]
-        user32.SetWindowPos.restype = wintypes.BOOL
-        user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0004 | 0x0010 | 0x0020)
+        try:
+            setattr(widget, "_sq_win32_titlebar_state", (hwnd, bool(night)))
+        except Exception:
+            pass
+
+        # Only trigger non-client frame repaint when switching theme on an ALREADY visible window
+        # (avoids the jarring white/frame jump when a dialog first opens!)
+        is_vis = bool(widget.isVisible()) if hasattr(widget, "isVisible") else False
+        if is_vis and prev_state is not None:
+            user32 = ctypes.windll.user32
+            user32.SetWindowPos.argtypes = [
+                wintypes.HWND,
+                wintypes.HWND,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                wintypes.UINT,
+            ]
+            user32.SetWindowPos.restype = wintypes.BOOL
+            user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0004 | 0x0010 | 0x0020)
     except Exception:
         pass
 
 
 def _schedule_titlebar_reapply(widget: Any) -> None:
-    """Re-apply Win32 dark titlebar after Qt6 native window polish/show."""
+    """Attach a zero-flicker Qt event filter so Win32 dark titlebar & icon apply right at WinIdChange/Show."""
     if widget is None:
         return
-    try:
-        from aqt.qt import QTimer
-
-        QTimer.singleShot(150, lambda w=widget: _apply_win32_dark_titlebar(w, is_night_mode()))
-    except Exception:
-        pass
+    if _has_native_win_id(widget):
+        _apply_win32_dark_titlebar(widget, is_night_mode())
+        _apply_win32_hicon(widget)
+    _install_win32_polish_filter(widget)
 
 
 def apply_main_window_theme(mw_obj: Any, hide_menubar: bool = True) -> None:
-    """Style Anki's native QMenuBar, centralwidget, titlebar, and WebEngine backgrounds seamlessly."""
+    """Style Anki's native QMenuBar, centralwidget, titlebar, and WebEngine backgrounds seamlessly and idempotently."""
     if mw_obj is None or getattr(mw_obj, "form", None) is None:
         return
+    sync_anki_canvas_colors()
     night = is_night_mode()
+    sync_app_palette(night)
     _apply_win32_dark_titlebar(mw_obj, night)
     _schedule_titlebar_reapply(mw_obj)
-    menubar_qss, central_qss = get_main_window_qss(night)
-    menubar = getattr(mw_obj.form, "menubar", None)
-    if menubar is not None:
-        if hasattr(menubar, "setStyleSheet"):
-            menubar.setStyleSheet(menubar_qss)
-        if hasattr(menubar, "setVisible"):
-            menubar.setVisible(not bool(hide_menubar))
-    cw = getattr(mw_obj.form, "centralwidget", None)
-    if cw is not None:
-        if hasattr(cw, "setStyleSheet"):
-            cw.setStyleSheet(central_qss)
+
+    target_state = (bool(night), bool(hide_menubar))
+    prev_state = getattr(mw_obj, "_sq_main_theme_state", None)
+    if prev_state != target_state:
+        menubar_qss, central_qss = get_main_window_qss(night)
+        bg_hex = "#1c1d1f" if night else "#f3f5f9"
         try:
-            cw_lay = cw.layout() if hasattr(cw, "layout") else None
-            if cw_lay is not None:
-                cw_lay.setSpacing(0)
-                cw_lay.setContentsMargins(0, 0, 0, 0)
-        except Exception:
-            pass
-    if hasattr(mw_obj, "setStyleSheet"):
-        try:
-            mw_obj.setStyleSheet(central_qss)
+            from aqt.qt import QColor, QPalette
+
+            qbg = QColor(bg_hex)
+            for host in (mw_obj, getattr(mw_obj.form, "centralwidget", None)):
+                if host is None:
+                    continue
+                if hasattr(host, "palette") and hasattr(host, "setPalette"):
+                    pal = host.palette()
+                    pal.setColor(QPalette.ColorRole.Window, qbg)
+                    pal.setColor(QPalette.ColorRole.Base, qbg)
+                    host.setPalette(pal)
+                if hasattr(host, "setAutoFillBackground"):
+                    host.setAutoFillBackground(True)
         except Exception:
             pass
 
-    bg_hex = "#1c1d1f" if night else "#f3f5f9"
-    try:
-        from aqt.qt import QColor
+        menubar = getattr(mw_obj.form, "menubar", None)
+        if menubar is not None:
+            if hasattr(menubar, "setStyleSheet"):
+                menubar.setStyleSheet(menubar_qss)
+            if hasattr(menubar, "setVisible"):
+                menubar.setVisible(not bool(hide_menubar))
+        cw = getattr(mw_obj.form, "centralwidget", None)
+        if cw is not None:
+            if hasattr(cw, "setStyleSheet"):
+                cw.setStyleSheet(central_qss)
+            try:
+                cw_lay = cw.layout() if hasattr(cw, "layout") else None
+                if cw_lay is not None:
+                    cw_lay.setSpacing(0)
+                    cw_lay.setContentsMargins(0, 0, 0, 0)
+            except Exception:
+                pass
+        try:
+            setattr(mw_obj, "_sq_main_theme_state", target_state)
+        except Exception:
+            pass
 
-        qbg = QColor(bg_hex)
-        tb_web = getattr(getattr(mw_obj, "toolbar", None), "web", None)
-        for view in (
-            getattr(mw_obj, "web", None),
-            getattr(mw_obj, "bottomWeb", None),
-            tb_web,
-        ):
-            if view is None:
-                continue
-            if hasattr(view, "setStyleSheet"):
-                view.setStyleSheet(f"background-color: {bg_hex}; border: none;")
-            if hasattr(view, "page"):
-                page = view.page()
-                if page is not None and hasattr(page, "setBackgroundColor"):
-                    page.setBackgroundColor(qbg)
-    except Exception:
-        pass
+    tb_web = getattr(getattr(mw_obj, "toolbar", None), "web", None)
+    for view in (
+        getattr(mw_obj, "web", None),
+        getattr(mw_obj, "bottomWeb", None),
+        tb_web,
+    ):
+        tint_webview(view, night)
 
 
 def status_color(kind: str = "muted") -> str:
@@ -3091,9 +3907,17 @@ def status_color(kind: str = "muted") -> str:
     return palette.get(kind, palette["muted"])
 
 
+_DIALOG_QSS_CACHE: dict[bool, str] = {}
+_POPUP_QSS_CACHE: dict[bool, str] = {}
+
+
 def get_qt_dialog_qss(night_mode: bool = False) -> str:
-    """Return cohesive Light/Dark PyQt6 QSS matching the web card design system."""
-    if night_mode:
+    """Return cohesive Light/Dark PyQt6 QSS matching the web card design system (cached)."""
+    key = bool(night_mode)
+    cached = _DIALOG_QSS_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if key:
         p = {
             "bg": "#1c1d1f",
             "card": "#25272a",
@@ -3116,6 +3940,11 @@ def get_qt_dialog_qss(night_mode: bool = False) -> str:
             "bad_bg": "rgba(224, 123, 114, 0.16)",
             "bad_border": "#b85c54",
             "bad_text": "#e07b72",
+            "import_hero_bg": "#28241e",
+            "import_hero_border": "#c78b36",
+            "dis_bg": "#202226",
+            "dis_border": "#2d3036",
+            "dis_text": "#5e636e",
         }
     else:
         p = {
@@ -3140,6 +3969,11 @@ def get_qt_dialog_qss(night_mode: bool = False) -> str:
             "bad_bg": "#fee2e2",
             "bad_border": "#dc2626",
             "bad_text": "#dc2626",
+            "import_hero_bg": "#eff6ff",
+            "import_hero_border": "#93c5fd",
+            "dis_bg": "#e8edf4",
+            "dis_border": "#d9e1ec",
+            "dis_text": "#94a3b8",
         }
 
     chk_png = os.path.join(os.path.dirname(__file__), "check_mark.png")
@@ -3148,8 +3982,17 @@ def get_qt_dialog_qss(night_mode: bool = False) -> str:
         if os.path.isfile(chk_png)
         else ""
     )
+    chev_png = os.path.join(
+        os.path.dirname(__file__),
+        "chevron_down_dark.png" if night_mode else "chevron_down_light.png",
+    )
+    chev_img_rule = (
+        f'  image: url("{chev_png.replace(os.sep, "/")}");\n'
+        if os.path.isfile(chev_png)
+        else ""
+    )
 
-    return f"""
+    qss_out = f"""
 QDialog {{
   background-color: {p['bg']};
   color: {p['text']};
@@ -3161,10 +4004,76 @@ QFrame#sqCard {{
   border: 1px solid {p['border']};
   border-radius: 14px;
 }}
+QFrame#sqPlanAdviceCard {{
+  background-color: {p['surf2']};
+  border: 1px solid {p['border']};
+  border-radius: 12px;
+}}
+QLabel#sqFormLabel {{
+  color: {p['muted']};
+  font-size: 12.5px;
+  font-weight: 600;
+  background: transparent;
+}}
+QLabel#sqPlanBadgeOk {{
+  background-color: {p['ok_bg']};
+  color: {p['ok_text']};
+  border: 1px solid {p['ok_border']};
+  border-radius: 10px;
+  padding: 2px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+}}
+QLabel#sqPlanBadgeWarn {{
+  background-color: {p['warn_bg']};
+  color: {p['warn_text']};
+  border: 1px solid {p['warn_border']};
+  border-radius: 10px;
+  padding: 2px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+}}
+QLabel#sqPlanBadgeErr {{
+  background-color: {p['bad_bg']};
+  color: {p['bad_text']};
+  border: 1px solid {p['bad_border']};
+  border-radius: 10px;
+  padding: 2px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+}}
+QLabel#sqFieldErr {{
+  color: {p['bad_text']};
+  font-size: 12px;
+  font-weight: 600;
+  background: transparent;
+}}
+QLabel#sqPlanAlgoHint {{
+  color: {p['accent']};
+  font-size: 12px;
+  font-weight: 600;
+  background: transparent;
+}}
 QFrame#sqStatTile {{
   background-color: {p['card']};
   border: 1px solid {p['border']};
   border-radius: 12px;
+}}
+QFrame#sqImportHero {{
+  background-color: {p['import_hero_bg']};
+  border: 1.5px solid {p['import_hero_border']};
+  border-radius: 12px;
+}}
+QLabel#sqImportHeroTitle {{
+  font-size: 15px;
+  font-weight: 700;
+  color: {p['text']};
+}}
+QFrame#sqImportHero QPushButton#sqPrimaryBtn {{
+  font-size: 14px;
+  font-weight: 700;
+  padding: 10px 22px;
+  border-radius: 9px;
 }}
 QLabel {{
   background: transparent;
@@ -3216,9 +4125,10 @@ QPushButton:hover {{
   background-color: {p['accent_soft']};
 }}
 QPushButton:disabled {{
-  color: {p['muted']};
-  background-color: {p['surf2']};
-  border: 1px solid {p['border']};
+  color: {p['dis_text']};
+  background-color: {p['dis_bg']};
+  border: 1px solid {p['dis_border']};
+  font-weight: 500;
 }}
 QPushButton#sqPrimaryBtn {{
   background-color: {p['primary_bg']};
@@ -3233,9 +4143,10 @@ QPushButton#sqPrimaryBtn:hover {{
   color: #ffffff;
 }}
 QPushButton#sqPrimaryBtn:disabled {{
-  background-color: {p['surf2']};
-  border: 1px solid {p['border']};
-  color: {p['muted']};
+  background-color: {p['dis_bg']};
+  border: 1px solid {p['dis_border']};
+  color: {p['dis_text']};
+  font-weight: 500;
 }}
 QPushButton#sqSoftBtn {{
   background-color: {p['accent_soft']};
@@ -3246,9 +4157,10 @@ QPushButton#sqSoftBtn:hover {{
   border-color: {p['accent']};
 }}
 QPushButton#sqSoftBtn:disabled {{
-  background-color: {p['surf2']};
-  border: 1px solid {p['border']};
-  color: {p['muted']};
+  background-color: {p['dis_bg']};
+  border: 1px solid {p['dis_border']};
+  color: {p['dis_text']};
+  font-weight: 500;
 }}
 QPushButton#sqWarnBtn {{
   background-color: {p['warn_bg']};
@@ -3256,23 +4168,27 @@ QPushButton#sqWarnBtn {{
   color: {p['warn_text']};
 }}
 QPushButton#sqWarnBtn:disabled {{
-  background-color: {p['surf2']};
-  border: 1px solid {p['border']};
-  color: {p['muted']};
+  background-color: {p['dis_bg']};
+  border: 1px solid {p['dis_border']};
+  color: {p['dis_text']};
+  font-weight: 500;
 }}
 QPushButton#sqGhostBtn {{
-  background-color: transparent;
+  background-color: {p['card']};
   border: 1px solid {p['border']};
-  color: {p['muted']};
+  color: {p['text']};
+  font-weight: 600;
 }}
 QPushButton#sqGhostBtn:hover {{
-  background-color: {p['hover']};
-  color: {p['text']};
+  border-color: {p['accent']};
+  background-color: {p['accent_soft']};
+  color: {p['accent']};
 }}
 QPushButton#sqGhostBtn:disabled {{
-  background-color: {p['surf2']};
-  border: 1px solid {p['border']};
-  color: {p['muted']};
+  background-color: {p['dis_bg']};
+  border: 1px solid {p['dis_border']};
+  color: {p['dis_text']};
+  font-weight: 500;
 }}
 QPushButton#sqChipBtn {{
   background-color: {p['surf2']};
@@ -3358,47 +4274,227 @@ QPushButton#sqOptBtnSel {{
   font-weight: 700;
   text-align: left;
 }}
-QLineEdit, QComboBox, QSpinBox, QTextEdit, QTextBrowser {{
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextEdit, QTextBrowser {{
   background-color: {p['surf2']};
   color: {p['text']};
   border: 1px solid {p['border']};
   border-radius: 9px;
-  padding: 6px 10px;
-  min-height: 20px;
+  padding: 6px 11px;
+  min-height: 22px;
   selection-background-color: {p['accent_soft']};
 }}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QTextEdit:focus, QTextBrowser:focus {{
+QComboBox {{
+  combobox-popup: 0;
+  padding: 6px 12px;
+  min-height: 24px;
+  font-size: 13px;
+  font-weight: 500;
+}}
+QComboBox:hover {{
+  background-color: {p['card']};
+  border-color: {p['muted']};
+}}
+QComboBox:on {{
+  background-color: {p['card']};
   border-color: {p['accent']};
 }}
-QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QTextEdit:focus, QTextBrowser:focus {{
+  border-color: {p['accent']};
+}}
+QLineEdit[sqInvalid="true"] {{
+  border: 1.5px solid {p['bad_border']};
+  background-color: {p['bad_bg']};
+}}
+QFrame#sqDateBox {{
+  background-color: {p['surf2']};
+  border: 1px solid {p['border']};
+  border-radius: 9px;
+  min-height: 36px;
+}}
+QFrame#sqDateBox:hover {{
+  background-color: {p['card']};
+  border-color: {p['muted']};
+}}
+QFrame#sqDateBox[sqFocused="true"] {{
+  background-color: {p['card']};
+  border: 1px solid {p['accent']};
+}}
+QFrame#sqDateBox[sqInvalid="true"] {{
+  border: 1.5px solid {p['bad_border']};
+  background-color: {p['bad_bg']};
+}}
+QLineEdit#sqDateSeg {{
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  padding: 2px 1px;
+  min-height: 22px;
+  color: {p['text']};
+  font-size: 13px;
+  font-weight: 500;
+  selection-background-color: {p['accent_soft']};
+  selection-color: {p['accent']};
+}}
+QLineEdit#sqDateSeg:focus {{
+  border: none;
+  background-color: {p['accent_soft']};
+}}
+QFrame#sqDateSep {{
+  background-color: {p['muted']};
+  border: none;
+  border-radius: 1px;
+}}
+QToolButton#sqDateClearBtn {{
+  background: transparent;
+  color: {p['muted']};
+  border: none;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  min-width: 20px;
+  max-width: 20px;
+  min-height: 20px;
+  max-height: 20px;
+  padding: 0;
+}}
+QToolButton#sqDateClearBtn:hover {{
+  background-color: {p['accent_soft']};
+  color: {p['accent']};
+}}
+QFrame#sqCalCard {{
+  background-color: {p['card']};
+  border: 1px solid {p['border']};
+  border-radius: 12px;
+}}
+QPushButton#sqCalNavBtn {{
+  background-color: {p['surf2']};
+  color: {p['text']};
+  border: 1px solid {p['border']};
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 700;
+  min-width: 30px;
+  max-width: 30px;
+  min-height: 30px;
+  max-height: 30px;
+  padding: 0;
+}}
+QPushButton#sqCalNavBtn:hover {{
+  background-color: {p['accent_soft']};
+  border-color: {p['accent']};
+  color: {p['accent']};
+}}
+QPushButton#sqCalNavBtn:disabled {{
+  background-color: {p['dis_bg']};
+  border-color: {p['dis_border']};
+  color: {p['dis_text']};
+}}
+QLabel#sqCalWk {{
+  color: {p['muted']};
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 0;
+}}
+QLabel#sqCalWkEnd {{
+  color: {p['accent']};
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 0;
+}}
+QPushButton#sqCalDay {{
+  background-color: transparent;
+  color: {p['text']};
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  min-width: 38px;
+  min-height: 32px;
+  padding: 0;
+}}
+QPushButton#sqCalDay:hover {{
+  background-color: {p['accent_soft']};
+  color: {p['accent']};
+}}
+QPushButton#sqCalDay[sqOtherMonth="true"] {{
+  color: {p['muted']};
+}}
+QPushButton#sqCalDay[sqToday="true"] {{
+  border: 1px solid {p['border']};
+}}
+QPushButton#sqCalDay[sqSelected="true"] {{
+  background-color: {p['primary_bg']};
+  color: #ffffff;
+  border: 1px solid {p['primary_bg']};
+  font-weight: 700;
+}}
+QPushButton#sqCalDay[sqSelected="true"]:hover {{
+  background-color: {p['primary_hover']};
+  color: #ffffff;
+}}
+QPushButton#sqCalDay:disabled {{
+  background-color: transparent;
+  border-color: transparent;
+  color: {p['dis_text']};
+  font-weight: 400;
+}}
+QPushButton#sqCalDay[sqToday="true"]:disabled {{
+  border: 1px solid {p['border']};
+}}
+QLabel#sqCalPreview {{
+  color: {p['accent']};
+  background-color: {p['accent_soft']};
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: 12.5px;
+  font-weight: 700;
+}}
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
   color: {p['muted']};
   background-color: {p['bg']};
   border-color: {p['border']};
 }}
 QComboBox::drop-down {{
+  subcontrol-origin: padding;
+  subcontrol-position: top right;
+  width: 30px;
   border: none;
-  width: 24px;
   background: transparent;
+}}
+QComboBox::down-arrow {{
+{chev_img_rule}  width: 14px;
+  height: 14px;
 }}
 QComboBox QAbstractItemView {{
   background-color: {p['card']};
   color: {p['text']};
   border: 1px solid {p['border']};
+  border-radius: 11px;
+  padding: 4px;
   selection-background-color: {p['accent_soft']};
   selection-color: {p['accent']};
   outline: 0;
 }}
+QComboBox QAbstractItemView::item {{
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: none;
+}}
 QRadioButton {{
-  spacing: 8px;
+  spacing: 9px;
   color: {p['text']};
   font-size: 13px;
+  min-height: 24px;
   padding: 3px 2px;
   background: transparent;
 }}
 QRadioButton::indicator {{
-  width: 15px;
-  height: 15px;
-  border-radius: 8px;
+  width: 16px;
+  height: 16px;
+  border-radius: 9px;
   border: 1.5px solid {p['muted']};
   background-color: {p['surf2']};
 }}
@@ -3412,18 +4508,19 @@ QRadioButton::indicator:checked {{
   height: 8px;
 }}
 QCheckBox {{
-  spacing: 8px;
+  spacing: 9px;
   color: {p['text']};
   font-size: 13px;
-  padding: 2px 0;
+  min-height: 24px;
+  padding: 3px 2px;
   background: transparent;
 }}
 QCheckBox:disabled {{
   color: {p['muted']};
 }}
 QCheckBox::indicator {{
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   border-radius: 4px;
   border: 1.5px solid {p['muted']};
   background-color: {p['surf2']};
@@ -3438,6 +4535,27 @@ QCheckBox::indicator:checked {{
 QCheckBox::indicator:disabled {{
   border-color: {p['border']};
   background-color: {p['bg']};
+}}
+QCheckBox#sqBoxOnly {{
+  spacing: 0px;
+  min-height: 20px;
+  padding: 1px 0px;
+  background: transparent;
+}}
+QRadioButton#sqBoxOnly {{
+  spacing: 0px;
+  min-height: 20px;
+  padding: 1px 0px;
+  background: transparent;
+}}
+QLabel#sqWrapOptLbl {{
+  color: {p['text']};
+  font-size: 13px;
+  background: transparent;
+  padding: 1px 0px;
+}}
+QLabel#sqWrapOptLbl:disabled {{
+  color: {p['muted']};
 }}
 QTabWidget::pane {{
   background-color: {p['card']};
@@ -3461,11 +4579,11 @@ QTabBar::tab {{
   background-color: transparent;
   color: {p['muted']};
   border: 1px solid transparent;
-  border-radius: 9px;
-  padding: 6px 14px;
-  margin-right: 4px;
-  margin-bottom: 6px;
-  font-size: 12.5px;
+  border-radius: 10px;
+  padding: 7px 16px;
+  margin-right: 6px;
+  margin-bottom: 8px;
+  font-size: 13px;
   font-weight: 600;
 }}
 QTabBar::tab:hover {{
@@ -3509,6 +4627,46 @@ QProgressBar::chunk {{
   border-radius: 4px;
   background-color: {p['accent']};
 }}
+QTableWidget, QTableView {{
+  background-color: {p['card']};
+  alternate-background-color: {p['surf2']};
+  color: {p['text']};
+  border: 1px solid {p['border']};
+  border-radius: 10px;
+  gridline-color: {p['border']};
+  selection-background-color: {p['accent_soft']};
+  selection-color: {p['accent']};
+  outline: 0;
+}}
+QTableWidget::item, QTableView::item {{
+  padding: 5px 10px;
+  border: none;
+}}
+QTableWidget::item:hover, QTableView::item:hover {{
+  background-color: {p['hover']};
+}}
+QTableWidget::item:selected, QTableView::item:selected {{
+  background-color: {p['accent_soft']};
+  color: {p['accent']};
+}}
+QHeaderView::section {{
+  background-color: {p['surf2']};
+  color: {p['muted']};
+  border: none;
+  border-bottom: 1px solid {p['border']};
+  border-right: 1px solid {p['border']};
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 700;
+}}
+QHeaderView::section:last {{
+  border-right: none;
+}}
+QTableCornerButton::section {{
+  background-color: {p['surf2']};
+  border: none;
+  border-bottom: 1px solid {p['border']};
+}}
 QScrollArea, QScrollArea > QWidget > QWidget {{
   background-color: transparent;
   border: none;
@@ -3544,11 +4702,17 @@ QScrollBar::add-page, QScrollBar::sub-page {{
   height: 0;
 }}
 """
+    _DIALOG_QSS_CACHE[key] = qss_out
+    return qss_out
 
 
 def get_popup_menu_qss(night_mode: bool = False) -> str:
-    """Return cohesive Light/Dark QSS for context/deck popup QMenus and submenus."""
-    if night_mode:
+    """Return cohesive Light/Dark QSS for context/deck popup QMenus and submenus (cached)."""
+    key = bool(night_mode)
+    cached = _POPUP_QSS_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if key:
         card, border = "#25272a", "#3a3d44"
         text, accent = "#eceef1", "#f0a33b"
         accent_soft = "rgba(240, 163, 59, 0.16)"
@@ -3557,7 +4721,7 @@ def get_popup_menu_qss(night_mode: bool = False) -> str:
         text, accent = "#0f172a", "#2563eb"
         accent_soft = "rgba(37, 99, 235, 0.10)"
 
-    return f"""
+    out = f"""
 QMenu {{
   background-color: {card};
   color: {text};
@@ -3585,6 +4749,8 @@ QMenu::separator {{
   margin: 4px 8px;
 }}
 """
+    _POPUP_QSS_CACHE[key] = out
+    return out
 
 
 def apply_popup_menu_theme(menu: Any) -> None:
@@ -3609,12 +4775,1462 @@ def apply_popup_menu_theme(menu: Any) -> None:
         menu.setStyleSheet(qss)
     if hasattr(menu, "actions"):
         for act in menu.actions():
+            try:
+                if hasattr(act, "text") and hasattr(act, "setText"):
+                    t_a = act.text()
+                    if t_a and "&" in t_a:
+                        t_esc = qt_text(t_a)
+                        if t_esc != t_a:
+                            act.setText(t_esc)
+            except Exception:
+                pass
             sub = act.menu() if hasattr(act, "menu") else None
             if sub is not None:
                 apply_popup_menu_theme(sub)
 
 
 _APP_ICON_CACHE: Any = None
+_WIN32_HICON_CACHE: tuple[int, int] | None = None
+_DUP_TITLE_PREFIX_RE = re.compile(r"^\s*Antiempty\s+Desk\s*[·•\-—|:]+\s*", re.IGNORECASE)
+
+
+def _sanitize_window_title(win: Any) -> None:
+    """Prevent duplicate 'Antiempty Desk · X - Antiempty Desk' when Qt appends applicationDisplayName."""
+    if win is None or not hasattr(win, "windowTitle") or not hasattr(win, "setWindowTitle"):
+        return
+    try:
+        cur = str(win.windowTitle() or "")
+        if not cur:
+            return
+        cleaned = _DUP_TITLE_PREFIX_RE.sub("", cur).strip()
+        if cleaned and cleaned != cur:
+            win.setWindowTitle(cleaned)
+    except Exception:
+        pass
+
+
+def _get_win32_hicons() -> tuple[int, int]:
+    """Load and cache Win32 HICON handles once per process (zero disk I/O or handle leaks per dialog)."""
+    global _WIN32_HICON_CACHE
+    if _WIN32_HICON_CACHE is not None:
+        return _WIN32_HICON_CACHE
+    if os.name != "nt":
+        _WIN32_HICON_CACHE = (0, 0)
+        return _WIN32_HICON_CACHE
+    try:
+        ico_path = os.path.join(os.path.dirname(__file__), "app_icon.ico")
+        if os.path.isfile(ico_path):
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            user32.LoadImageW.argtypes = [
+                wintypes.HINSTANCE,
+                wintypes.LPCWSTR,
+                wintypes.UINT,
+                ctypes.c_int,
+                ctypes.c_int,
+                wintypes.UINT,
+            ]
+            user32.LoadImageW.restype = wintypes.HANDLE
+            h_big = int(user32.LoadImageW(None, ico_path, 1, 48, 48, 0x00000010) or 0)
+            h_small = int(user32.LoadImageW(None, ico_path, 1, 16, 16, 0x00000010) or 0)
+            _WIN32_HICON_CACHE = (h_big, h_small)
+            return _WIN32_HICON_CACHE
+    except Exception:
+        pass
+    _WIN32_HICON_CACHE = (0, 0)
+    return _WIN32_HICON_CACHE
+
+
+def _apply_win32_hicon(win: Any) -> None:
+    """Send cached Win32 WM_SETICON only if the widget already has a native HWND."""
+    if os.name != "nt" or win is None or not _has_native_win_id(win):
+        return
+    try:
+        win_id_fn = getattr(win, "winId", None)
+        if not callable(win_id_fn):
+            return
+        hwnd = int(win_id_fn())
+        if not hwnd or getattr(win, "_sq_win32_icon_hwnd", 0) == hwnd:
+            return
+        h_big, h_small = _get_win32_hicons()
+        if not h_big and not h_small:
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.SendMessageW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        ]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+        if h_big:
+            user32.SendMessageW(hwnd, 0x0080, 1, h_big)
+        if h_small:
+            user32.SendMessageW(hwnd, 0x0080, 0, h_small)
+        try:
+            setattr(win, "_sq_win32_icon_hwnd", hwnd)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+_AMP_ESCAPE_RE = re.compile(r"(?<!&)&(?!&)")
+
+
+def qt_text(text: str) -> str:
+    """Escape literal '&' as '&&' for Qt buttons/tabs/actions so '&' never turns into an underscore mnemonic."""
+    s = str(text or "")
+    if "&" not in s:
+        return s
+    return _AMP_ESCAPE_RE.sub("&&", s)
+
+
+_wheel_guard_singleton: Any = None
+
+
+def _get_no_closed_wheel_filter() -> Any:
+    """Return a shared QObject event filter that blocks accidental wheel changes on closed QComboBox and unfocused spinboxes."""
+    global _wheel_guard_singleton
+    if _wheel_guard_singleton is not None:
+        return _wheel_guard_singleton
+    try:
+        from aqt.qt import (
+            QAbstractScrollArea,
+            QAbstractSpinBox,
+            QApplication,
+            QComboBox,
+            QEvent,
+            QObject,
+            QSlider,
+        )
+
+        class _SqNoClosedWheelFilter(QObject):
+            def eventFilter(self, obj: Any, event: Any) -> bool:  # type: ignore[override]
+                try:
+                    if event is None or event.type() != QEvent.Type.Wheel:
+                        return False
+                    block = False
+                    if isinstance(obj, QComboBox):
+                        view = obj.view() if hasattr(obj, "view") else None
+                        # Only allow wheel when the dropdown popup list itself is open
+                        if view is None or not view.isVisible():
+                            block = True
+                    elif isinstance(obj, (QAbstractSpinBox, QSlider)):
+                        if not obj.hasFocus():
+                            block = True
+                    if not block:
+                        return False
+                    # Forward wheel smoothly to nearest enclosing QAbstractScrollArea so page scrolling feels seamless
+                    parent = obj.parentWidget() if hasattr(obj, "parentWidget") else None
+                    while parent is not None:
+                        if isinstance(parent, QAbstractScrollArea):
+                            vbar = parent.verticalScrollBar()
+                            if vbar is not None and vbar.maximum() > vbar.minimum():
+                                QApplication.sendEvent(vbar, event)
+                            break
+                        parent = parent.parentWidget() if hasattr(parent, "parentWidget") else None
+                    event.ignore()
+                    return True
+                except Exception:
+                    return False
+
+        app = QApplication.instance()
+        _wheel_guard_singleton = _SqNoClosedWheelFilter(app)
+        return _wheel_guard_singleton
+    except Exception:
+        return None
+
+
+def _make_combo_item_delegate(combo: Any, night: bool) -> Any:
+    """Create a crisp HiDPI anti-aliased item delegate for QComboBox popups (rounded pill highlight + vector checkmark)."""
+    from aqt.qt import (
+        QColor,
+        QPainter,
+        QPainterPath,
+        QPen,
+        QRectF,
+        QSize,
+        QStyle,
+        QStyledItemDelegate,
+        QStyleOptionViewItem,
+        Qt,
+    )
+
+    class _SqComboItemDelegate(QStyledItemDelegate):
+        def __init__(self, parent_combo: Any, is_night: bool) -> None:
+            super().__init__(parent_combo)
+            self._combo = parent_combo
+            self._night = bool(is_night)
+
+        def set_night(self, is_night: bool) -> None:
+            self._night = bool(is_night)
+
+        def sizeHint(self, option: Any, index: Any) -> Any:  # type: ignore[override]
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            fm = opt.fontMetrics
+            tw = fm.horizontalAdvance(str(opt.text or "")) if fm is not None else 60
+            return QSize(max(tw + 48, 110), max(fm.height() + 14 if fm is not None else 34, 34))
+
+        def paint(self, painter: Any, option: Any, index: Any) -> None:  # type: ignore[override]
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+            is_night = self._night
+            is_selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+            is_hover = bool(opt.state & QStyle.StateFlag.State_MouseOver)
+            is_enabled = bool(opt.state & QStyle.StateFlag.State_Enabled)
+            is_current = False
+            try:
+                is_current = int(index.row()) == int(self._combo.currentIndex())
+            except Exception:
+                pass
+
+            rect = QRectF(opt.rect).adjusted(3.0, 2.0, -3.0, -2.0)
+
+            if is_selected or is_hover:
+                if is_selected:
+                    bg = QColor(240, 163, 59, 44) if is_night else QColor(37, 99, 235, 28)
+                else:
+                    bg = QColor(51, 54, 60, 220) if is_night else QColor(241, 245, 249, 255)
+                path = QPainterPath()
+                path.addRoundedRect(rect, 7.0, 7.0)
+                painter.fillPath(path, bg)
+
+            if not is_enabled:
+                fg = QColor("#6b707a") if is_night else QColor("#94a3b8")
+            elif is_current or is_selected:
+                fg = QColor("#f0a33b") if is_night else QColor("#1d4ed8")
+            else:
+                fg = QColor("#eceef1") if is_night else QColor("#0f172a")
+
+            font = opt.font
+            font.setWeight(600 if is_current else 400)
+            painter.setFont(font)
+            painter.setPen(fg)
+
+            is_rtl = opt.direction == Qt.LayoutDirection.RightToLeft
+            text_rect = rect.adjusted(28.0 if is_rtl else 10.0, 0.0, -10.0 if is_rtl else -28.0, 0.0)
+            elided = painter.fontMetrics().elidedText(
+                str(opt.text or ""),
+                Qt.TextElideMode.ElideRight,
+                max(10, int(text_rect.width())),
+            )
+            align = (
+                (Qt.AlignmentFlag.AlignRight if is_rtl else Qt.AlignmentFlag.AlignLeft)
+                | Qt.AlignmentFlag.AlignVCenter
+            )
+            painter.drawText(text_rect, align, elided)
+
+            if is_current:
+                cx = rect.left() + 14.0 if is_rtl else rect.right() - 15.0
+                cy = rect.center().y()
+                ck_color = QColor("#f0a33b") if is_night else QColor("#2563eb")
+                pen = QPen(ck_color, 2.0)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                ck_path = QPainterPath()
+                ck_path.moveTo(cx - 4.2, cy + 0.2)
+                ck_path.lineTo(cx - 1.2, cy + 3.2)
+                ck_path.lineTo(cx + 4.4, cy - 3.0)
+                painter.drawPath(ck_path)
+
+            painter.restore()
+
+    return _SqComboItemDelegate(combo, night)
+
+
+def _apply_combo_popup_surface(lv: Any, night: bool) -> None:
+    """Apply an explicit opaque rounded card surface to a polished QComboBox QListView (never transparent)."""
+    try:
+        from aqt.qt import QColor, QPalette
+
+        card_bg = "#25272a" if night else "#ffffff"
+        border_col = "#3f434c" if night else "#cbd5e1"
+        scroll_col = "#4a4f59" if night else "#cbd5e1"
+        text_col = "#eceef1" if night else "#0f172a"
+
+        lv.setObjectName("sqComboPopupView")
+        lv.setStyleSheet(
+            f"""
+QListView#sqComboPopupView {{
+  background-color: {card_bg};
+  color: {text_col};
+  border: 1px solid {border_col};
+  border-radius: 11px;
+  padding: 5px;
+  outline: 0;
+}}
+QListView#sqComboPopupView QScrollBar:vertical {{
+  background: transparent;
+  width: 6px;
+  margin: 4px 1px;
+}}
+QListView#sqComboPopupView QScrollBar::handle:vertical {{
+  background: {scroll_col};
+  border-radius: 3px;
+  min-height: 20px;
+}}
+QListView#sqComboPopupView QScrollBar::add-line:vertical,
+QListView#sqComboPopupView QScrollBar::sub-line:vertical,
+QListView#sqComboPopupView QScrollBar::add-page:vertical,
+QListView#sqComboPopupView QScrollBar::sub-page:vertical {{
+  background: none;
+  border: none;
+  height: 0px;
+}}
+"""
+        )
+        vp = lv.viewport() if hasattr(lv, "viewport") else None
+        if vp is not None:
+            vp.setObjectName("sqComboPopupViewport")
+            vp.setAutoFillBackground(True)
+            pal = vp.palette()
+            pal.setColor(QPalette.ColorRole.Base, QColor(card_bg))
+            pal.setColor(QPalette.ColorRole.Window, QColor(card_bg))
+            vp.setPalette(pal)
+            vp.setStyleSheet(f"#sqComboPopupViewport {{ background-color: {card_bg}; border: none; }}")
+            vp.update()
+    except Exception:
+        pass
+
+
+def compute_combo_popup_min_width(combo: Any, max_width: int = 620) -> int:
+    """Compute ideal popup width so long QComboBox items never truncate with ellipsis."""
+    if combo is None:
+        return 0
+    try:
+        from aqt.qt import QFontMetrics
+
+        view = combo.view() if hasattr(combo, "view") else None
+        font = view.font() if view is not None else combo.font()
+        fm = QFontMetrics(font)
+        widest = 0
+        for i in range(int(combo.count())):
+            txt = str(combo.itemText(i) or "")
+            if txt:
+                w = int(fm.horizontalAdvance(txt))
+                if w > widest:
+                    widest = w
+        if widest <= 0:
+            return int(combo.width())
+        # Padding: left/right item inset (24) + checkmark badge (28) + scrollbar & border margin (24)
+        needed = widest + 76
+        base_w = max(int(combo.width()), int(combo.minimumWidth()))
+        return min(max(base_w, needed), max(base_w, int(max_width)))
+    except Exception:
+        return 0
+
+
+def _install_combo_popup_reveal(combo: Any, container: Any) -> None:
+    """Add auto-fit popup width, 4px floating breathing gap, and smooth whole-card fade-in."""
+    if combo is None or container is None or getattr(container, "_sq_popup_reveal_installed", False):
+        return
+    try:
+        from aqt.qt import (
+            QApplication,
+            QEasingCurve,
+            QEvent,
+            QObject,
+            QPoint,
+            QPropertyAnimation,
+            Qt,
+        )
+
+        def _should_fade() -> bool:
+            try:
+                qapp = QApplication.instance()
+                if qapp is None:
+                    return False
+                if str(qapp.platformName() or "").lower() in ("offscreen", "minimal"):
+                    return False
+                return bool(qapp.isEffectEnabled(Qt.UIEffect.UI_General))
+            except Exception:
+                return False
+
+        class _SqComboPopupRevealFilter(QObject):
+            def __init__(self, cb: Any, cont: Any) -> None:
+                super().__init__(cont)
+                self._cb = cb
+                self._cont = cont
+                self._gap_applied = False
+                self._anim = QPropertyAnimation(cont, b"windowOpacity", self)
+                self._anim.setDuration(90)
+                self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+            def _apply_floating_gap(self) -> None:
+                if self._gap_applied:
+                    return
+                try:
+                    gap = 4
+                    cb = self._cb
+                    cont = self._cont
+                    cb_tl = cb.mapToGlobal(QPoint(0, 0))
+                    cb_bl = cb.mapToGlobal(QPoint(0, cb.height()))
+                    scr = None
+                    if hasattr(cb, "screen"):
+                        scr = cb.screen()
+                    if scr is None:
+                        qapp = QApplication.instance()
+                        if qapp is not None and hasattr(qapp, "screenAt"):
+                            scr = qapp.screenAt(cb_tl)
+                        if scr is None and qapp is not None and hasattr(qapp, "primaryScreen"):
+                            scr = qapp.primaryScreen()
+                    avail = scr.availableGeometry() if scr is not None else None
+                    max_pop_w = (avail.width() - 32) if avail is not None else 620
+                    ideal_w = compute_combo_popup_min_width(cb, max_width=min(620, max(240, max_pop_w)))
+                    if ideal_w > cont.width():
+                        lv = cb.view() if hasattr(cb, "view") else None
+                        if lv is not None:
+                            lv.setMinimumWidth(ideal_w)
+                        cont.setMinimumWidth(ideal_w)
+                        cont.resize(ideal_w, cont.height())
+                        if avail is not None and cont.x() + ideal_w > avail.right():
+                            nx = max(avail.left() + 8, avail.right() - ideal_w + 1)
+                            cont.move(nx, cont.y())
+                    cy = cont.y()
+                    ch = cont.height()
+                    if cy >= cb_bl.y() - 3:
+                        ny = cy + gap
+                        if avail is not None:
+                            ny = min(ny, avail.bottom() - ch + 1)
+                        if ny > cy:
+                            cont.move(cont.x(), ny)
+                    elif cy + ch <= cb_tl.y() + 3:
+                        ny = cy - gap
+                        if avail is not None:
+                            ny = max(ny, avail.top())
+                        if ny < cy:
+                            cont.move(cont.x(), ny)
+                    self._gap_applied = True
+                except Exception:
+                    pass
+
+            def eventFilter(self, obj: Any, ev: Any) -> bool:
+                try:
+                    et = ev.type()
+                    if et == QEvent.Type.Show and not ev.spontaneous():
+                        self._apply_floating_gap()
+                        if _should_fade():
+                            try:
+                                self._anim.stop()
+                                cur = float(self._cont.windowOpacity())
+                                if cur >= 0.99:
+                                    cur = 0.0
+                                    self._cont.setWindowOpacity(0.0)
+                                self._anim.setStartValue(cur)
+                                self._anim.setEndValue(1.0)
+                                self._anim.start()
+                            except Exception:
+                                self._cont.setWindowOpacity(1.0)
+                        else:
+                            self._cont.setWindowOpacity(1.0)
+                    elif et == QEvent.Type.Hide:
+                        self._gap_applied = False
+                        try:
+                            self._anim.stop()
+                        except Exception:
+                            pass
+                        if _should_fade():
+                            try:
+                                self._cont.setWindowOpacity(0.0)
+                            except Exception:
+                                pass
+                        else:
+                            try:
+                                self._cont.setWindowOpacity(1.0)
+                            except Exception:
+                                pass
+                except Exception:
+                    try:
+                        self._cont.setWindowOpacity(1.0)
+                    except Exception:
+                        pass
+                return False
+
+        flt = _SqComboPopupRevealFilter(combo, container)
+        container.installEventFilter(flt)
+        if _should_fade() and not container.isVisible():
+            container.setWindowOpacity(0.0)
+        try:
+            setattr(container, "_sq_popup_reveal_filter", flt)
+            setattr(container, "_sq_popup_reveal_installed", True)
+        except Exception:
+            pass
+    except Exception:
+        try:
+            container.setWindowOpacity(1.0)
+        except Exception:
+            pass
+
+
+def polish_combobox(combo: Any, night: bool | None = None) -> Any:
+    """Apply crisp HiDPI custom popup list, opaque rounded card, vector-checkmark delegate, and closed-wheel guard."""
+    if combo is None:
+        return combo
+    _disable_qt_combo_roll_effect()
+    eff_night = is_night_mode() if night is None else bool(night)
+    try:
+        from aqt.qt import QAbstractItemView, QFrame, QListView, Qt
+
+        # 1. Disable accidental wheel scrolling while closed (must click to open first)
+        combo.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        if not getattr(combo, "_sq_wheel_guard_installed", False):
+            flt = _get_no_closed_wheel_filter()
+            if flt is not None:
+                combo.installEventFilter(flt)
+                try:
+                    setattr(combo, "_sq_wheel_guard_installed", True)
+                except Exception:
+                    pass
+
+        # 2. Attach clean QListView + opaque card surface + HiDPI anti-aliased delegate
+        if not getattr(combo, "_sq_popup_polished", False):
+            lv = QListView(combo)
+            lv.setFrameShape(QFrame.Shape.NoFrame)
+            lv.setMouseTracking(True)
+            lv.setUniformItemSizes(True)
+            lv.setSpacing(1)
+            lv.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            lv.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+            lv.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            delegate = _make_combo_item_delegate(combo, eff_night)
+            lv.setItemDelegate(delegate)
+            combo.setView(lv)
+            _apply_combo_popup_surface(lv, eff_night)
+            try:
+                setattr(combo, "_sq_combo_delegate", delegate)
+                setattr(combo, "_sq_popup_polished", True)
+            except Exception:
+                pass
+            # Scope container translucency strictly by objectName so it NEVER cascades to QListView
+            container = lv.parentWidget()
+            if container is not None and container is not combo:
+                try:
+                    container.setObjectName("sqComboPopupContainer")
+                    container.setWindowFlags(
+                        container.windowFlags()
+                        | Qt.WindowType.FramelessWindowHint
+                        | Qt.WindowType.NoDropShadowWindowHint
+                    )
+                    container.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+                    container.setStyleSheet("#sqComboPopupContainer { background: transparent; border: none; }")
+                    _install_combo_popup_reveal(combo, container)
+                except Exception:
+                    pass
+        else:
+            delegate = getattr(combo, "_sq_combo_delegate", None)
+            if delegate is not None and hasattr(delegate, "set_night"):
+                delegate.set_night(eff_night)
+            view = combo.view() if hasattr(combo, "view") else None
+            if view is not None:
+                _apply_combo_popup_surface(view, eff_night)
+                container = view.parentWidget() if hasattr(view, "parentWidget") else None
+                if container is not None and container is not combo:
+                    _install_combo_popup_reveal(combo, container)
+        view_now = combo.view() if hasattr(combo, "view") else None
+        if view_now is not None and int(combo.count()) > 0:
+            ideal_w = compute_combo_popup_min_width(combo)
+            if ideal_w > 0:
+                view_now.setMinimumWidth(ideal_w)
+    except Exception:
+        pass
+    return combo
+
+
+def _polish_input_controls(root: Any, night: bool) -> None:
+    """Recursively polish all QComboBox & spinbox/slider controls inside a dialog or window."""
+    if root is None or not hasattr(root, "findChildren"):
+        return
+    try:
+        from aqt.qt import QAbstractSpinBox, QComboBox, QSlider, Qt
+
+        for cb in root.findChildren(QComboBox):
+            polish_combobox(cb, night=night)
+        flt = _get_no_closed_wheel_filter()
+        if flt is not None:
+            for ctrl in list(root.findChildren(QAbstractSpinBox)) + list(root.findChildren(QSlider)):
+                try:
+                    ctrl.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                    if not getattr(ctrl, "_sq_wheel_guard_installed", False):
+                        ctrl.installEventFilter(flt)
+                        setattr(ctrl, "_sq_wheel_guard_installed", True)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+MIN_VALID_BASE_DATE = __import__("datetime").date(2026, 12, 12)
+
+
+def safe_today() -> Any:
+    """Return local today, falling back to 2026-12-12 if local clock cannot be read or is earlier/invalid."""
+    import datetime
+
+    try:
+        t = datetime.date.today()
+        if isinstance(t, datetime.date) and MIN_VALID_BASE_DATE <= t <= datetime.date(2100, 12, 31):
+            return t
+    except Exception:
+        pass
+    return MIN_VALID_BASE_DATE
+
+
+def _split_date_tokens(raw_text: str) -> tuple[str, str, str]:
+    """Split a pasted/programmatic date string into (year_digits, month_digits, day_digits)."""
+    import datetime
+
+    raw = str(raw_text or "").strip()
+    if not raw:
+        return "", "", ""
+    # 1. Explicit 3-group separated form: YYYY-M-D, YYYY/M/D, YYYY.M.D, YYYY年M月D日
+    m3 = re.match(r"^\s*(\d{1,4})\s*[-/.年\s]\s*(\d{1,2})\s*[-/.月\s]\s*(\d{1,2})\s*日?\s*$", raw)
+    if m3:
+        return m3.group(1)[:4], m3.group(2)[:2], m3.group(3)[:2]
+    digits = re.sub(r"\D", "", raw)
+    if not digits:
+        return "", "", ""
+    if len(digits) == 8:
+        return digits[:4], digits[4:6], digits[6:8]
+    if len(digits) == 7:
+        y_s = digits[:4]
+        # Ambiguous 7-digit e.g. 2026628 -> (2026, 6, 28) vs (2026, 62, 8)
+        cands = [(digits[4:5], digits[5:7]), (digits[4:6], digits[6:7])]
+        valid_cands = []
+        for ms, ds in cands:
+            try:
+                datetime.date(int(y_s), int(ms), int(ds))
+                valid_cands.append((ms, ds))
+            except Exception:
+                pass
+        if len(valid_cands) == 1:
+            return y_s, valid_cands[0][0], valid_cands[0][1]
+        if len(valid_cands) > 1:
+            # Prefer 2-digit month 10..12 if valid, else 1-digit month
+            if int(cands[1][0]) in (10, 11, 12):
+                return y_s, cands[1][0], cands[1][1]
+            return y_s, cands[0][0], cands[0][1]
+        return y_s, digits[4:5], digits[5:7]
+    if len(digits) == 6:
+        # e.g. 202668 -> 2026-6-8
+        y_s = digits[:4]
+        return y_s, digits[4:5], digits[5:6]
+    # Partial digits (1..5): fill year first, then month
+    return digits[:4], digits[4:6], digits[6:8]
+
+
+def create_date_input(initial: str = "", parent: Any = None) -> Any:
+    """Create a locked-structure 3-slot segmented date input (`YYYY - MM - DD`, digits only, max 8 digits).
+
+    Single-digit month/day are allowed (auto-padded on commit). Never shows errors mid-typing:
+    callers validate on `editingFinished` (focus leaving all 3 slots or Enter) or Save/Next.
+    """
+    from aqt.qt import (
+        QApplication,
+        QEvent,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QLineEdit,
+        QRegularExpression,
+        QRegularExpressionValidator,
+        Qt,
+        QTimer,
+        QToolButton,
+        pyqtSignal,
+        qconnect,
+    )
+
+    class _SqDateInput(QFrame):
+        textChanged = pyqtSignal(str)
+        editingFinished = pyqtSignal()
+
+        def __init__(self, init_val: str = "", par: Any = None) -> None:
+            super().__init__(par)
+            self.setObjectName("sqDateBox")
+            # Keep YYYY - MM - DD order left-to-right even in RTL locales
+            self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+            self.setMinimumWidth(168)
+            self._updating = False
+            self._raw_fallback = ""
+
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(10, 2, 6, 2)
+            lay.setSpacing(4)
+
+            def _make_sep() -> Any:
+                bar = QFrame(self)
+                bar.setObjectName("sqDateSep")
+                bar.setFixedSize(12, 2)
+                return bar
+
+            self._y = self._make_seg(4, "YYYY", 52)
+            self._s1 = _make_sep()
+            self._m = self._make_seg(2, "MM", 36)
+            self._s2 = _make_sep()
+            self._d = self._make_seg(2, "DD", 36)
+            self._segs = (self._y, self._m, self._d)
+
+            self._clear_btn = QToolButton(self)
+            self._clear_btn.setObjectName("sqDateClearBtn")
+            self._clear_btn.setText("×")
+            self._clear_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self._clear_btn.setVisible(False)
+
+            lay.addWidget(self._y)
+            lay.addWidget(self._s1)
+            lay.addWidget(self._m)
+            lay.addWidget(self._s2)
+            lay.addWidget(self._d)
+            lay.addStretch(1)
+            lay.addWidget(self._clear_btn)
+
+            for seg in self._segs:
+                seg.installEventFilter(self)
+                qconnect(seg.textEdited, self._on_seg_edited)
+                qconnect(seg.textChanged, self._on_any_changed)
+            qconnect(self._clear_btn.clicked, self._on_clear_clicked)
+
+            if init_val:
+                self.setText(init_val)
+
+        def _make_seg(self, max_len: int, ph: str, width: int) -> Any:
+            le = QLineEdit(self)
+            le.setObjectName("sqDateSeg")
+            le.setMaxLength(max_len)
+            le.setPlaceholderText(ph)
+            le.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            le.setFixedWidth(width)
+            le.setFrame(False)
+            le.setValidator(QRegularExpressionValidator(QRegularExpression(rf"^[0-9]{{0,{max_len}}}$"), le))
+            return le
+
+        def _repolish(self) -> None:
+            st = self.style()
+            if st is not None:
+                st.unpolish(self)
+                st.polish(self)
+
+        def _set_focused_style(self, focused: bool) -> None:
+            if bool(self.property("sqFocused")) != bool(focused):
+                self.setProperty("sqFocused", bool(focused))
+                self._repolish()
+
+        def setInvalid(self, invalid: bool) -> None:
+            if bool(self.property("sqInvalid")) != bool(invalid):
+                self.setProperty("sqInvalid", bool(invalid))
+                self._repolish()
+
+        def is_empty(self) -> bool:
+            return not (self._y.text() or self._m.text() or self._d.text() or self._raw_fallback)
+
+        def is_complete_input(self) -> bool:
+            return len(self._y.text()) == 4 and len(self._m.text()) >= 1 and len(self._d.text()) >= 1
+
+        def has_inner_focus(self) -> bool:
+            fw = QApplication.focusWidget()
+            return fw in self._segs
+
+        def text(self) -> str:
+            y, m, d = self._y.text().strip(), self._m.text().strip(), self._d.text().strip()
+            if not (y or m or d):
+                return self._raw_fallback
+            if y and m and d:
+                return f"{y}-{m}-{d}"
+            parts = [p for p in (y, m, d) if p]
+            return "-".join(parts)
+
+        def setText(self, val: str) -> None:
+            raw = str(val or "").strip()
+            self._updating = True
+            try:
+                if not raw:
+                    self._raw_fallback = ""
+                    for seg in self._segs:
+                        seg.setText("")
+                else:
+                    y, m, d = _split_date_tokens(raw)
+                    if not (y or m or d):
+                        self._raw_fallback = raw
+                        for seg in self._segs:
+                            seg.setText("")
+                    else:
+                        self._raw_fallback = ""
+                        self._y.setText(y)
+                        self._m.setText(m)
+                        self._d.setText(d)
+                self._clear_btn.setVisible(not self.is_empty())
+            finally:
+                self._updating = False
+            if not self.signalsBlocked():
+                self.textChanged.emit(self.text())
+
+        def normalize_digits(self) -> str:
+            """Zero-pad single-digit month/day cleanly without re-triggering signals."""
+            y, m, d = self._y.text().strip(), self._m.text().strip(), self._d.text().strip()
+            if len(y) == 4 and len(m) >= 1 and len(d) >= 1:
+                m2 = m.zfill(2)
+                d2 = d.zfill(2)
+                self._updating = True
+                try:
+                    if m != m2:
+                        self._m.setText(m2)
+                    if d != d2:
+                        self._d.setText(d2)
+                finally:
+                    self._updating = False
+            return self.text()
+
+        def setPlaceholderText(self, tip: str) -> None:
+            if tip:
+                self.setToolTip(str(tip))
+
+        def setFocus(self, *args: Any) -> None:  # type: ignore[override]
+            for seg in self._segs:
+                if not seg.text():
+                    seg.setFocus(*args)
+                    return
+            self._y.setFocus(*args)
+            self._y.selectAll()
+
+        def mousePressEvent(self, ev: Any) -> None:
+            super().mousePressEvent(ev)
+            for seg in self._segs:
+                if not seg.text():
+                    seg.setFocus()
+                    return
+            self._d.setFocus()
+            self._d.setCursorPosition(len(self._d.text()))
+
+        def _on_clear_clicked(self) -> None:
+            self.setText("")
+            self.editingFinished.emit()
+            self._y.setFocus()
+
+        def _on_any_changed(self, _t: str = "") -> None:
+            if self._updating:
+                return
+            self._raw_fallback = ""
+            self._clear_btn.setVisible(not self.is_empty())
+            self.textChanged.emit(self.text())
+
+        def _on_seg_edited(self, txt: str) -> None:
+            if self._updating:
+                return
+            sender = self.sender()
+            if sender is self._y and len(txt) == 4 and self._y.cursorPosition() == 4:
+                self._m.setFocus()
+                self._m.selectAll()
+            elif sender is self._m and self._m.cursorPosition() == len(txt):
+                # Auto-advance from Month to Day if 2 digits typed OR single digit 2..9 (no valid 2-digit month starts with 2..9)
+                if len(txt) == 2 or (len(txt) == 1 and txt in "23456789"):
+                    self._d.setFocus()
+                    self._d.selectAll()
+
+        def _check_focus_left(self) -> None:
+            if self.has_inner_focus():
+                return
+            self._set_focused_style(False)
+            self.editingFinished.emit()
+
+        def eventFilter(self, obj: Any, ev: Any) -> bool:
+            if obj in self._segs:
+                et = ev.type()
+                if et == QEvent.Type.FocusIn:
+                    self._set_focused_style(True)
+                elif et == QEvent.Type.FocusOut:
+                    QTimer.singleShot(0, self._check_focus_left)
+                elif et == QEvent.Type.KeyPress:
+                    key = ev.key()
+                    idx = self._segs.index(obj)
+                    # Smart paste across all 3 slots
+                    if ev.modifiers() & Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_V:
+                        cb = QApplication.clipboard()
+                        clip_txt = cb.text() if cb is not None else ""
+                        if clip_txt and (len(re.sub(r"\D", "", clip_txt)) >= 5 or re.search(r"[-/.年]", clip_txt)):
+                            self.setText(clip_txt)
+                            self._d.setFocus()
+                            self._d.setCursorPosition(len(self._d.text()))
+                            return True
+                    # Separator keys jump cleanly to next slot (only when current slot is non-empty so auto-advance + '-' never skips a slot!)
+                    if key in (Qt.Key.Key_Minus, Qt.Key.Key_Slash, Qt.Key.Key_Period, Qt.Key.Key_Space):
+                        if idx < 2 and obj.text():
+                            nxt = self._segs[idx + 1]
+                            nxt.setFocus()
+                            nxt.selectAll()
+                        return True
+                    if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                        self.editingFinished.emit()
+                        return True
+                    if key == Qt.Key.Key_Backspace and obj.cursorPosition() == 0 and not obj.hasSelectedText():
+                        if idx > 0:
+                            prev = self._segs[idx - 1]
+                            prev.setFocus()
+                            pt = prev.text()
+                            if pt:
+                                prev.setText(pt[:-1])
+                                prev.setCursorPosition(len(prev.text()))
+                            return True
+                    if key == Qt.Key.Key_Left and obj.cursorPosition() == 0 and not obj.hasSelectedText():
+                        if idx > 0:
+                            prev = self._segs[idx - 1]
+                            prev.setFocus()
+                            prev.setCursorPosition(len(prev.text()))
+                            return True
+                    if key == Qt.Key.Key_Right and obj.cursorPosition() == len(obj.text()) and not obj.hasSelectedText():
+                        if idx < 2:
+                            nxt = self._segs[idx + 1]
+                            nxt.setFocus()
+                            nxt.setCursorPosition(0)
+                            return True
+            return super().eventFilter(obj, ev)
+
+    return _SqDateInput(initial, parent)
+
+
+_CAL_WEEKDAYS: dict[str, tuple[str, ...]] = {
+    "zh_CN": ("一", "二", "三", "四", "五", "六", "日"),
+    "zh_TW": ("一", "二", "三", "四", "五", "六", "日"),
+    "ja": ("月", "火", "水", "木", "金", "土", "日"),
+    "ko": ("월", "화", "수", "목", "금", "토", "일"),
+    "en": ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"),
+    "de": ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"),
+    "fr": ("Lu", "Ma", "Me", "Je", "Ve", "Sa", "Di"),
+    "es": ("Lu", "Ma", "Mi", "Ju", "Vi", "Sá", "Do"),
+    "ru": ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"),
+    "ar": ("ن", "ث", "ر", "خ", "ج", "س", "ح"),
+}
+
+_CAL_MONTHS: dict[str, tuple[str, ...]] = {
+    "zh_CN": ("1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"),
+    "zh_TW": ("1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"),
+    "ja": ("1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"),
+    "ko": ("1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월"),
+    "en": ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"),
+    "de": ("Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"),
+    "fr": ("Jan", "Fév", "Mar", "Avr", "Mai", "Jun", "Jul", "Aoû", "Sep", "Oct", "Nov", "Déc"),
+    "es": ("Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"),
+    "ru": ("Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"),
+    "ar": ("يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"),
+}
+
+
+def pick_future_date(
+    parent: Any,
+    current_date: Any = None,
+    default_date: Any = None,
+    lang: str | None = None,
+) -> tuple[str, str]:
+    """Open a crisp custom Light/Dark calendar picker constrained strictly after safe_today().
+
+    Returns (action, iso_str) where action is 'pick', 'clear', or 'cancel'.
+    """
+    import calendar
+    import datetime
+
+    from aqt.qt import (
+        QComboBox,
+        QDialog,
+        QEvent,
+        QFrame,
+        QGridLayout,
+        QHBoxLayout,
+        QLabel,
+        QObject,
+        QPushButton,
+        Qt,
+        QVBoxLayout,
+        qconnect,
+    )
+
+    eff_lang = str(lang or i18n.get_lang() or "zh_CN")
+    today = safe_today()
+    tomorrow = today + datetime.timedelta(days=1)
+    max_day = datetime.date(today.year + 20, 12, 31)
+
+    init_d = tomorrow
+    for cand in (current_date, default_date):
+        if isinstance(cand, datetime.date) and tomorrow <= cand <= max_day:
+            init_d = cand
+            break
+
+    dlg = QDialog(parent)
+    dlg.setWindowTitle(i18n.tr("plan_pick_date_title", lang=eff_lang))
+    dlg.setModal(True)
+    dlg.setMinimumWidth(364)
+    if i18n.is_rtl(eff_lang):
+        dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+
+    root = QVBoxLayout(dlg)
+    root.setContentsMargins(14, 14, 14, 14)
+    root.setSpacing(10)
+
+    cal_card = QFrame(dlg)
+    cal_card.setObjectName("sqCalCard")
+    cc_lay = QVBoxLayout(cal_card)
+    cc_lay.setContentsMargins(12, 12, 12, 12)
+    cc_lay.setSpacing(8)
+
+    # Header: prev month, year combo, month combo, next month
+    nav_row = QHBoxLayout()
+    nav_row.setSpacing(6)
+    prev_btn = QPushButton("‹", cal_card)
+    prev_btn.setObjectName("sqCalNavBtn")
+    prev_btn.setAutoDefault(False)
+    next_btn = QPushButton("›", cal_card)
+    next_btn.setObjectName("sqCalNavBtn")
+    next_btn.setAutoDefault(False)
+
+    year_combo = QComboBox(cal_card)
+    for yr in range(tomorrow.year, max_day.year + 1):
+        year_combo.addItem(str(yr), yr)
+    year_combo.setMinimumWidth(86)
+
+    month_combo = QComboBox(cal_card)
+    m_names = _CAL_MONTHS.get(eff_lang, _CAL_MONTHS["en"])
+    for mi, mn in enumerate(m_names, start=1):
+        month_combo.addItem(mn, mi)
+    month_combo.setMinimumWidth(82)
+
+    nav_row.addWidget(prev_btn)
+    nav_row.addStretch(1)
+    nav_row.addWidget(year_combo)
+    nav_row.addWidget(month_combo)
+    nav_row.addStretch(1)
+    nav_row.addWidget(next_btn)
+    cc_lay.addLayout(nav_row)
+
+    # 7x7 Grid: 1 weekday header row + 6 day rows
+    grid = QGridLayout()
+    grid.setContentsMargins(0, 2, 0, 0)
+    grid.setHorizontalSpacing(4)
+    grid.setVerticalSpacing(4)
+
+    wk_names = _CAL_WEEKDAYS.get(eff_lang, _CAL_WEEKDAYS["en"])
+    for col, wname in enumerate(wk_names):
+        wlbl = QLabel(wname, cal_card)
+        wlbl.setObjectName("sqCalWkEnd" if col >= 5 else "sqCalWk")
+        wlbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        grid.addWidget(wlbl, 0, col)
+
+    cal_state: dict[str, Any] = {
+        "view_y": init_d.year,
+        "view_m": init_d.month,
+        "selected": init_d,
+        "syncing": False,
+    }
+    result: list[tuple[str, str]] = [("cancel", "")]
+    day_btns: list[Any] = []
+
+    preview_lbl = QLabel(init_d.isoformat(), dlg)
+    preview_lbl.setObjectName("sqCalPreview")
+
+    def _accept_selected() -> None:
+        sel = cal_state["selected"]
+        if isinstance(sel, datetime.date) and tomorrow <= sel <= max_day:
+            result[0] = ("pick", sel.isoformat())
+            dlg.accept()
+
+    def _clear_selected() -> None:
+        result[0] = ("clear", "")
+        dlg.accept()
+
+    class _DblClickFilter(QObject):
+        def eventFilter(self, obj: Any, ev: Any) -> bool:
+            if ev.type() == QEvent.Type.MouseButtonDblClick and obj.isEnabled():
+                d_val = obj.property("sqDateObj")
+                if isinstance(d_val, datetime.date) and tomorrow <= d_val <= max_day:
+                    cal_state["selected"] = d_val
+                    _accept_selected()
+                    return True
+            return False
+
+    dbl_filter = _DblClickFilter(cal_card)
+
+    def _repolish_btn(btn: Any) -> None:
+        st = btn.style()
+        if st is not None:
+            st.unpolish(btn)
+            st.polish(btn)
+
+    def _render_month() -> None:
+        vy = int(cal_state["view_y"])
+        vm = int(cal_state["view_m"])
+        sel = cal_state["selected"]
+
+        cal_state["syncing"] = True
+        try:
+            yi = year_combo.findData(vy)
+            if yi >= 0:
+                year_combo.setCurrentIndex(yi)
+            mi = month_combo.findData(vm)
+            if mi >= 0:
+                month_combo.setCurrentIndex(mi)
+        finally:
+            cal_state["syncing"] = False
+
+        prev_btn.setEnabled((vy, vm) > (tomorrow.year, tomorrow.month))
+        next_btn.setEnabled((vy, vm) < (max_day.year, max_day.month))
+
+        first_day = datetime.date(vy, vm, 1)
+        start_offset = first_day.weekday()  # Monday=0..Sunday=6
+        grid_start = first_day - datetime.timedelta(days=start_offset)
+
+        for idx, btn in enumerate(day_btns):
+            d_obj = grid_start + datetime.timedelta(days=idx)
+            btn.setText(str(d_obj.day))
+            btn.setProperty("sqDateObj", d_obj)
+            is_valid = tomorrow <= d_obj <= max_day
+            is_other = d_obj.month != vm
+            is_sel = is_valid and d_obj == sel
+            is_today = d_obj == today
+            btn.setEnabled(is_valid)
+            btn.setProperty("sqOtherMonth", is_other)
+            btn.setProperty("sqSelected", is_sel)
+            btn.setProperty("sqToday", is_today)
+            _repolish_btn(btn)
+
+        if isinstance(sel, datetime.date):
+            preview_lbl.setText(sel.isoformat())
+
+    def _on_day_clicked(btn: Any) -> None:
+        d_obj = btn.property("sqDateObj")
+        if not isinstance(d_obj, datetime.date) or not (tomorrow <= d_obj <= max_day):
+            return
+        cal_state["selected"] = d_obj
+        cal_state["view_y"] = d_obj.year
+        cal_state["view_m"] = d_obj.month
+        _render_month()
+
+    for idx in range(42):
+        b = QPushButton("", cal_card)
+        b.setObjectName("sqCalDay")
+        b.setAutoDefault(False)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b.installEventFilter(dbl_filter)
+        qconnect(b.clicked, lambda _chk=False, _b=b: _on_day_clicked(_b))
+        day_btns.append(b)
+        grid.addWidget(b, 1 + (idx // 7), idx % 7)
+
+    cc_lay.addLayout(grid)
+    prev_row = QHBoxLayout()
+    prev_row.setContentsMargins(0, 4, 0, 0)
+    prev_row.addStretch(1)
+    prev_row.addWidget(preview_lbl)
+    prev_row.addStretch(1)
+    cc_lay.addLayout(prev_row)
+    root.addWidget(cal_card)
+
+    def _shift_month(delta: int) -> None:
+        vy, vm = int(cal_state["view_y"]), int(cal_state["view_m"]) + delta
+        if vm < 1:
+            vy -= 1
+            vm = 12
+        elif vm > 12:
+            vy += 1
+            vm = 1
+        if (vy, vm) < (tomorrow.year, tomorrow.month):
+            vy, vm = tomorrow.year, tomorrow.month
+        elif (vy, vm) > (max_day.year, max_day.month):
+            vy, vm = max_day.year, max_day.month
+        cal_state["view_y"] = vy
+        cal_state["view_m"] = vm
+        _render_month()
+
+    def _on_ym_combo_changed(_i: int = 0) -> None:
+        if cal_state["syncing"]:
+            return
+        vy = int(year_combo.currentData() or cal_state["view_y"])
+        vm = int(month_combo.currentData() or cal_state["view_m"])
+        if (vy, vm) < (tomorrow.year, tomorrow.month):
+            vy, vm = tomorrow.year, tomorrow.month
+        elif (vy, vm) > (max_day.year, max_day.month):
+            vy, vm = max_day.year, max_day.month
+        cal_state["view_y"] = vy
+        cal_state["view_m"] = vm
+        _render_month()
+
+    qconnect(prev_btn.clicked, lambda: _shift_month(-1))
+    qconnect(next_btn.clicked, lambda: _shift_month(1))
+    qconnect(year_combo.currentIndexChanged, _on_ym_combo_changed)
+    qconnect(month_combo.currentIndexChanged, _on_ym_combo_changed)
+
+    # Footer row: preview pill + Clear + Cancel + OK
+    foot_row = QHBoxLayout()
+    foot_row.setSpacing(6)
+    clear_btn = QPushButton(qt_text(i18n.tr("plan_pick_date_clear", lang=eff_lang)), dlg)
+    clear_btn.setObjectName("sqGhostBtn")
+    clear_btn.setAutoDefault(False)
+    cancel_btn = QPushButton(qt_text(i18n.tr("common_cancel", lang=eff_lang)), dlg)
+    cancel_btn.setObjectName("sqGhostBtn")
+    cancel_btn.setAutoDefault(False)
+    ok_btn = QPushButton(qt_text(i18n.tr("common_ok", lang=eff_lang)), dlg)
+    ok_btn.setObjectName("sqPrimaryBtn")
+    ok_btn.setDefault(True)
+
+    foot_row.addWidget(clear_btn)
+    foot_row.addStretch(1)
+    foot_row.addWidget(cancel_btn)
+    foot_row.addWidget(ok_btn)
+    root.addLayout(foot_row)
+
+    qconnect(ok_btn.clicked, _accept_selected)
+    qconnect(clear_btn.clicked, _clear_selected)
+    qconnect(cancel_btn.clicked, dlg.reject)
+
+    _ = calendar  # reserved for future locale helpers
+    _render_month()
+    apply_dialog_theme(dlg)
+    dlg.exec()
+    return result[0]
+
+
+def tune_combo(combo: Any, min_chars: int = 10) -> Any:
+    """Prevent QComboBox from forcing horizontal overflow and apply crisp HiDPI popup + wheel guard."""
+    if combo is None:
+        return combo
+    try:
+        from aqt.qt import QComboBox, QSizePolicy
+
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(max(4, int(min_chars)))
+        combo.setMinimumWidth(0)
+        combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    except Exception:
+        pass
+    polish_combobox(combo)
+    return combo
+
+
+def make_vscroll_area(parent: Any = None) -> Any:
+    """Create a frameless vertical-only QScrollArea that locks inner content width to viewport (zero horizontal scroll)."""
+    from aqt.qt import QFrame, QScrollArea, Qt
+
+    class _SqVScrollArea(QScrollArea):
+        def _sync_inner_width(self) -> None:
+            w = self.widget()
+            vp = self.viewport()
+            if w is not None and vp is not None:
+                vw = int(vp.width())
+                if vw > 40:
+                    w.setMaximumWidth(vw)
+
+        def setWidget(self, widget: Any) -> None:  # type: ignore[override]
+            super().setWidget(widget)
+            self._sync_inner_width()
+
+        def resizeEvent(self, event: Any) -> None:  # type: ignore[override]
+            super().resizeEvent(event)
+            self._sync_inner_width()
+
+    sa = _SqVScrollArea(parent)
+    sa.setWidgetResizable(True)
+    sa.setFrameShape(QFrame.Shape.NoFrame)
+    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    sa.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    return sa
+
+
+def make_wrap_checkbox(text: str, parent: Any = None, checked: bool = False) -> Any:
+    """Word-wrapping, zero-overflow, literal-'&'-safe drop-in replacement for QCheckBox."""
+    from aqt.qt import QCheckBox, QHBoxLayout, QLabel, QSizePolicy, QWidget, Qt
+
+    class _SqWrapCheckBox(QWidget):
+        def __init__(self, label_text: str, par: Any = None, init_checked: bool = False) -> None:
+            super().__init__(par)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            self.setMinimumWidth(0)
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(0, 2, 0, 2)
+            lay.setSpacing(9)
+
+            self._cb = QCheckBox("", self)
+            self._cb.setObjectName("sqBoxOnly")
+            self._cb.setChecked(bool(init_checked))
+            self._cb.setFixedSize(20, 22)
+            lay.addWidget(self._cb, 0, Qt.AlignmentFlag.AlignTop)
+
+            self._lbl = QLabel(str(label_text or ""), self)
+            self._lbl.setObjectName("sqWrapOptLbl")
+            self._lbl.setTextFormat(Qt.TextFormat.PlainText)
+            self._lbl.setWordWrap(True)
+            self._lbl.setMinimumWidth(0)
+            self._lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            self._lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+            lay.addWidget(self._lbl, 1)
+
+            self.stateChanged = self._cb.stateChanged
+            self.toggled = self._cb.toggled
+            self.clicked = self._cb.clicked
+
+        def mouseReleaseEvent(self, event: Any) -> None:  # type: ignore[override]
+            if event is not None and event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+                if self.rect().contains(event.position().toPoint()):
+                    self._cb.toggle()
+                    event.accept()
+                    return
+            super().mouseReleaseEvent(event)
+
+        def isChecked(self) -> bool:
+            return bool(self._cb.isChecked())
+
+        def setChecked(self, val: bool) -> None:
+            self._cb.setChecked(bool(val))
+
+        def toggle(self) -> None:
+            self._cb.toggle()
+
+        def click(self) -> None:
+            self._cb.click()
+
+        def text(self) -> str:
+            return str(self._lbl.text())
+
+        def setText(self, val: str) -> None:
+            self._lbl.setText(str(val or ""))
+
+        def setEnabled(self, enabled: bool) -> None:  # type: ignore[override]
+            super().setEnabled(bool(enabled))
+            self._cb.setEnabled(bool(enabled))
+            self._lbl.setEnabled(bool(enabled))
+
+    return _SqWrapCheckBox(text, parent, checked)
+
+
+def make_wrap_radio(text: str, parent: Any = None, group: Any = None, checked: bool = False) -> Any:
+    """Word-wrapping, zero-overflow, literal-'&'-safe drop-in replacement for QRadioButton."""
+    from aqt.qt import QHBoxLayout, QLabel, QRadioButton, QSizePolicy, QWidget, Qt
+
+    class _SqWrapRadioButton(QWidget):
+        def __init__(self, label_text: str, par: Any = None, grp: Any = None, init_checked: bool = False) -> None:
+            super().__init__(par)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            self.setMinimumWidth(0)
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(0, 2, 0, 2)
+            lay.setSpacing(9)
+
+            self._rb = QRadioButton("", self)
+            self._rb.setObjectName("sqBoxOnly")
+            self._rb.setFixedSize(20, 22)
+            if grp is not None:
+                grp.addButton(self._rb)
+            self._rb.setChecked(bool(init_checked))
+            lay.addWidget(self._rb, 0, Qt.AlignmentFlag.AlignTop)
+
+            self._lbl = QLabel(str(label_text or ""), self)
+            self._lbl.setObjectName("sqWrapOptLbl")
+            self._lbl.setTextFormat(Qt.TextFormat.PlainText)
+            self._lbl.setWordWrap(True)
+            self._lbl.setMinimumWidth(0)
+            self._lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            self._lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+            lay.addWidget(self._lbl, 1)
+
+            self.toggled = self._rb.toggled
+            self.clicked = self._rb.clicked
+
+        def mouseReleaseEvent(self, event: Any) -> None:  # type: ignore[override]
+            if event is not None and event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+                if self.rect().contains(event.position().toPoint()):
+                    self._rb.setChecked(True)
+                    event.accept()
+                    return
+            super().mouseReleaseEvent(event)
+
+        def isChecked(self) -> bool:
+            return bool(self._rb.isChecked())
+
+        def setChecked(self, val: bool) -> None:
+            self._rb.setChecked(bool(val))
+
+        def click(self) -> None:
+            self._rb.click()
+
+        def text(self) -> str:
+            return str(self._lbl.text())
+
+        def setText(self, val: str) -> None:
+            self._lbl.setText(str(val or ""))
+
+        def setEnabled(self, enabled: bool) -> None:  # type: ignore[override]
+            super().setEnabled(bool(enabled))
+            self._rb.setEnabled(bool(enabled))
+            self._lbl.setEnabled(bool(enabled))
+
+    return _SqWrapRadioButton(text, parent, group, checked)
+
+
+def _escape_widget_ampersands(root_widget: Any) -> None:
+    """Safely escape literal '&' -> '&&' on QTabBar tabs, QPushButtons, QCheckBoxes, and QRadioButtons."""
+    if root_widget is None or not hasattr(root_widget, "findChildren"):
+        return
+    try:
+        from aqt.qt import QCheckBox, QPushButton, QRadioButton, QTabWidget
+
+        for tw in root_widget.findChildren(QTabWidget):
+            for idx in range(tw.count()):
+                t = tw.tabText(idx)
+                if t and "&" in t:
+                    esc = qt_text(t)
+                    if esc != t:
+                        tw.setTabText(idx, esc)
+        for cls in (QPushButton, QCheckBox, QRadioButton):
+            for w in root_widget.findChildren(cls):
+                t = w.text()
+                if t and "&" in t:
+                    esc = qt_text(t)
+                    if esc != t:
+                        w.setText(esc)
+    except Exception:
+        pass
+
+
+def _install_win32_polish_filter(widget: Any) -> None:
+    """Install a lightweight Qt eventFilter to apply Win32 titlebar/icon on WinIdChange/Show without flicker."""
+    if widget is None or not hasattr(widget, "installEventFilter"):
+        return
+    if getattr(widget, "_sq_win32_polish_filter", None) is not None:
+        return
+    try:
+        from aqt.qt import QEvent, QObject
+
+        class _SqWin32PolishFilter(QObject):
+            def eventFilter(self, obj: Any, event: Any) -> bool:
+                if event is not None:
+                    et = event.type()
+                    if et in (QEvent.Type.WinIdChange, QEvent.Type.Show):
+                        night_now = is_night_mode()
+                        _apply_win32_dark_titlebar(obj, night_now)
+                        _apply_win32_hicon(obj)
+                        if hasattr(obj, "findChildren"):
+                            try:
+                                from aqt.qt import QWebEngineView
+
+                                for wv in obj.findChildren(QWebEngineView):
+                                    tint_webview(wv, night_now)
+                            except Exception:
+                                pass
+                        _escape_widget_ampersands(obj)
+                    elif et == QEvent.Type.WindowTitleChange:
+                        _sanitize_window_title(obj)
+                return False
+
+        flt = _SqWin32PolishFilter(widget)
+        widget.installEventFilter(flt)
+        setattr(widget, "_sq_win32_polish_filter", flt)
+    except Exception:
+        pass
 
 
 def get_app_icon() -> Any:
@@ -3639,7 +6255,7 @@ def get_app_icon() -> Any:
 
 
 def apply_window_icon(win: Any) -> None:
-    """Apply Antiempty Desk icon to any Qt top-level window (Qt icon + Win32 WM_SETICON)."""
+    """Apply Antiempty Desk icon to any Qt top-level window without forcing premature winId() creation."""
     if win is None:
         return
     if hasattr(win, "isWindow") and not win.isWindow():
@@ -3650,47 +6266,279 @@ def apply_window_icon(win: Any) -> None:
             win.setWindowIcon(ico)
     except Exception:
         pass
-    if os.name == "nt":
-        try:
-            ico_path = os.path.join(os.path.dirname(__file__), "app_icon.ico")
-            win_id_fn = getattr(win, "winId", None)
-            if os.path.isfile(ico_path) and callable(win_id_fn):
-                import ctypes
-
-                hwnd = int(win_id_fn())
-                if hwnd:
-                    user32 = ctypes.windll.user32
-                    user32.LoadImageW.restype = ctypes.c_void_p
-                    h_big = user32.LoadImageW(None, ico_path, 1, 48, 48, 0x00000010)
-                    h_small = user32.LoadImageW(None, ico_path, 1, 16, 16, 0x00000010)
-                    if h_big:
-                        user32.SendMessageW(ctypes.c_void_p(hwnd), 0x0080, 1, ctypes.c_void_p(h_big))
-                    if h_small:
-                        user32.SendMessageW(ctypes.c_void_p(hwnd), 0x0080, 0, ctypes.c_void_p(h_small))
-        except Exception:
-            pass
+    if _has_native_win_id(win):
+        _apply_win32_hicon(win)
 
 
 def apply_dialog_theme(dlg: Any) -> None:
-    """Apply unified Light/Dark QSS theme, app icon, and Win32 titlebar to a PyQt6 QDialog."""
+    """Apply unified Light/Dark QSS theme, palette, app icon, and zero-flicker Win32 titlebar to a PyQt6 dialog."""
+    if dlg is None:
+        return
+    sync_anki_canvas_colors()
     night = is_night_mode()
+    sync_app_palette(night)
+    _sanitize_window_title(dlg)
+
+    bg_hex = "#1c1d1f" if night else "#f3f5f9"
+    fg_hex = "#eceef1" if night else "#0f172a"
+    theme_changed = getattr(dlg, "_sq_dlg_theme_night", None) is not bool(night)
+    try:
+        from aqt.qt import QColor, QPalette
+
+        if theme_changed:
+            if hasattr(dlg, "palette") and hasattr(dlg, "setPalette"):
+                pal = dlg.palette()
+                qbg = QColor(bg_hex)
+                qfg = QColor(fg_hex)
+                pal.setColor(QPalette.ColorRole.Window, qbg)
+                pal.setColor(QPalette.ColorRole.Base, qbg)
+                pal.setColor(QPalette.ColorRole.WindowText, qfg)
+                pal.setColor(QPalette.ColorRole.Text, qfg)
+                dlg.setPalette(pal)
+            if hasattr(dlg, "setAutoFillBackground"):
+                dlg.setAutoFillBackground(True)
+        # Also tint any embedded QWebEngineView pages without setStyleSheet (prevents D3D black/white flash)
+        if hasattr(dlg, "findChildren"):
+            try:
+                from aqt.qt import QWebEngineView
+
+                for wv in dlg.findChildren(QWebEngineView):
+                    tint_webview(wv, night)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
     apply_window_icon(dlg)
-    _apply_win32_dark_titlebar(dlg, night)
-    _schedule_titlebar_reapply(dlg)
-    if dlg is not None and hasattr(dlg, "setStyleSheet"):
+    if theme_changed and hasattr(dlg, "setStyleSheet"):
         dlg.setStyleSheet(get_qt_dialog_qss(night))
+        try:
+            setattr(dlg, "_sq_dlg_theme_night", bool(night))
+        except Exception:
+            pass
+    _polish_input_controls(dlg, night)
+    try:
+        from aqt.qt import QEvent, QObject
+
+        if getattr(dlg, "_sq_show_polish_filter", None) is None and hasattr(dlg, "installEventFilter"):
+            class _SqDialogShowPolishFilter(QObject):
+                def eventFilter(self, obj: Any, ev: Any) -> bool:
+                    try:
+                        if ev is not None and ev.type() == QEvent.Type.Show:
+                            _polish_input_controls(obj, is_night_mode())
+                    except Exception:
+                        pass
+                    return False
+
+            flt = _SqDialogShowPolishFilter(dlg)
+            dlg.installEventFilter(flt)
+            setattr(dlg, "_sq_show_polish_filter", flt)
+    except Exception:
+        pass
+    _schedule_titlebar_reapply(dlg)
+
+
+def show_message_dialog(
+    parent: Any,
+    title: str,
+    message: str,
+    kind: str = "warn",
+    ok_text: str | None = None,
+) -> Any:
+    """Show a themed Antiempty Desk alert/notice dialog instead of raw unstyled QMessageBox."""
+    from aqt.qt import QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, Qt
+
+    eff_parent = parent if hasattr(parent, "winId") else None
+    dlg = QDialog(eff_parent)
+    dlg.setWindowTitle(str(title or ""))
+    dlg.setMinimumWidth(380)
+    dlg.setMaximumWidth(520)
+    dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft if i18n.is_rtl() else Qt.LayoutDirection.LeftToRight)
+    apply_dialog_theme(dlg)
+
+    root = QVBoxLayout(dlg)
+    root.setContentsMargins(18, 16, 18, 16)
+    root.setSpacing(12)
+
+    card = QFrame(dlg)
+    card.setObjectName("sqCard")
+    cl = QVBoxLayout(card)
+    cl.setContentsMargins(16, 14, 16, 14)
+    cl.setSpacing(8)
+
+    t_lbl = QLabel(str(title or ""), card)
+    t_lbl.setObjectName("sqDlgTitle")
+    t_lbl.setTextFormat(Qt.TextFormat.PlainText)
+    t_lbl.setWordWrap(True)
+    if kind in ("warn", "err", "ok"):
+        t_lbl.setStyleSheet(f"color: {status_color(kind)};")
+    cl.addWidget(t_lbl)
+
+    m_lbl = QLabel(str(message or ""), card)
+    m_lbl.setTextFormat(Qt.TextFormat.PlainText)
+    m_lbl.setWordWrap(True)
+    cl.addWidget(m_lbl)
+    root.addWidget(card)
+
+    foot = QHBoxLayout()
+    foot.addStretch(1)
+    ok_btn = QPushButton(qt_text(ok_text or i18n.tr("common_close")), dlg)
+    ok_btn.setObjectName("sqPrimaryBtn")
+    ok_btn.setDefault(True)
+    ok_btn.clicked.connect(dlg.accept)
+    foot.addWidget(ok_btn)
+    root.addLayout(foot)
+
+    dlg.adjustSize()
+    dlg.exec()
+    return dlg
+
+
+def show_confirm_dialog(
+    parent: Any,
+    title: str,
+    message: str,
+    confirm_text: str = "",
+    cancel_text: str = "",
+    danger: bool = False,
+) -> bool:
+    """Show a themed Antiempty Desk confirmation dialog instead of raw QMessageBox."""
+    from aqt.qt import QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, Qt
+
+    eff_parent = parent if hasattr(parent, "winId") else None
+    dlg = QDialog(eff_parent)
+    dlg.setWindowTitle(str(title or ""))
+    dlg.setMinimumWidth(390)
+    dlg.setMaximumWidth(520)
+    dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft if i18n.is_rtl() else Qt.LayoutDirection.LeftToRight)
+    apply_dialog_theme(dlg)
+
+    root = QVBoxLayout(dlg)
+    root.setContentsMargins(18, 16, 18, 16)
+    root.setSpacing(12)
+
+    card = QFrame(dlg)
+    card.setObjectName("sqCard")
+    cl = QVBoxLayout(card)
+    cl.setContentsMargins(16, 14, 16, 14)
+    cl.setSpacing(8)
+
+    t_lbl = QLabel(str(title or ""), card)
+    t_lbl.setObjectName("sqDlgTitle")
+    t_lbl.setTextFormat(Qt.TextFormat.PlainText)
+    t_lbl.setWordWrap(True)
+    if danger:
+        t_lbl.setStyleSheet(f"color: {status_color('err')};")
+    cl.addWidget(t_lbl)
+
+    m_lbl = QLabel(str(message or ""), card)
+    m_lbl.setTextFormat(Qt.TextFormat.PlainText)
+    m_lbl.setWordWrap(True)
+    cl.addWidget(m_lbl)
+    root.addWidget(card)
+
+    foot = QHBoxLayout()
+    foot.setSpacing(8)
+    foot.addStretch(1)
+    cancel_btn = QPushButton(qt_text(cancel_text or i18n.tr("common_cancel")), dlg)
+    cancel_btn.setObjectName("sqGhostBtn")
+    cancel_btn.setAutoDefault(False)
+    cancel_btn.clicked.connect(dlg.reject)
+    ok_btn = QPushButton(qt_text(confirm_text or i18n.tr("common_ok")), dlg)
+    ok_btn.setObjectName("sqWarnBtn" if danger else "sqPrimaryBtn")
+    ok_btn.setDefault(not danger)
+    ok_btn.clicked.connect(dlg.accept)
+    foot.addWidget(cancel_btn)
+    foot.addWidget(ok_btn)
+    root.addLayout(foot)
+
+    dlg.adjustSize()
+    return bool(dlg.exec())
+
+
+def show_text_input_dialog(
+    parent: Any,
+    title: str,
+    prompt: str,
+    initial_text: str = "",
+    placeholder: str = "",
+    ok_text: str = "",
+) -> tuple[bool, str]:
+    """Show a themed Antiempty Desk single-line text input dialog instead of raw QInputDialog."""
+    from aqt.qt import QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, Qt
+
+    eff_parent = parent if hasattr(parent, "winId") else None
+    dlg = QDialog(eff_parent)
+    dlg.setWindowTitle(str(title or ""))
+    dlg.setMinimumWidth(400)
+    dlg.setMaximumWidth(520)
+    dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft if i18n.is_rtl() else Qt.LayoutDirection.LeftToRight)
+    apply_dialog_theme(dlg)
+
+    root = QVBoxLayout(dlg)
+    root.setContentsMargins(18, 16, 18, 16)
+    root.setSpacing(12)
+
+    card = QFrame(dlg)
+    card.setObjectName("sqCard")
+    cl = QVBoxLayout(card)
+    cl.setContentsMargins(16, 14, 16, 14)
+    cl.setSpacing(10)
+
+    t_lbl = QLabel(str(title or ""), card)
+    t_lbl.setObjectName("sqDlgTitle")
+    t_lbl.setTextFormat(Qt.TextFormat.PlainText)
+    t_lbl.setWordWrap(True)
+    cl.addWidget(t_lbl)
+
+    p_lbl = QLabel(str(prompt or ""), card)
+    p_lbl.setObjectName("sqDlgSub")
+    p_lbl.setTextFormat(Qt.TextFormat.PlainText)
+    p_lbl.setWordWrap(True)
+    cl.addWidget(p_lbl)
+
+    edit = QLineEdit(str(initial_text or ""), card)
+    if placeholder:
+        edit.setPlaceholderText(str(placeholder))
+    edit.selectAll()
+    cl.addWidget(edit)
+    root.addWidget(card)
+
+    foot = QHBoxLayout()
+    foot.setSpacing(8)
+    foot.addStretch(1)
+    cancel_btn = QPushButton(qt_text(i18n.tr("common_cancel")), dlg)
+    cancel_btn.setObjectName("sqGhostBtn")
+    cancel_btn.setAutoDefault(False)
+    cancel_btn.clicked.connect(dlg.reject)
+    ok_btn = QPushButton(qt_text(ok_text or i18n.tr("common_ok")), dlg)
+    ok_btn.setObjectName("sqPrimaryBtn")
+    ok_btn.setDefault(True)
+    ok_btn.clicked.connect(dlg.accept)
+    edit.returnPressed.connect(dlg.accept)
+    foot.addWidget(cancel_btn)
+    foot.addWidget(ok_btn)
+    root.addLayout(foot)
+
+    dlg.adjustSize()
+    edit.setFocus()
+    accepted = bool(dlg.exec())
+    return accepted, edit.text().strip()
 
 
 EDITOR_CSS = """
 <style id="sequoia-editor-css">
 :root {
+  --canvas: #f8fafc !important;
+  --canvas-elevated: #ffffff !important;
   --sq-ed-bg: #f8fafc;
   --sq-ed-card: #ffffff;
   --sq-ed-border: #e2e8f0;
 }
 :root.night-mode,
 .nightMode {
-  --canvas: #1c1d1f;
+  --canvas: #1c1d1f !important;
+  --canvas-elevated: #25272a !important;
   --sq-ed-bg: #1c1d1f;
   --sq-ed-card: #25272a;
   --sq-ed-border: #3a3d44;
@@ -4067,6 +6915,15 @@ def get_browser_window_qss(night_mode: bool = False) -> str:
         if os.path.isfile(chk_png)
         else ""
     )
+    chev_png = os.path.join(
+        os.path.dirname(__file__),
+        "chevron_down_dark.png" if night_mode else "chevron_down_light.png",
+    )
+    chev_img_rule = (
+        f'  image: url("{chev_png.replace(os.sep, "/")}");\n'
+        if os.path.isfile(chev_png)
+        else ""
+    )
 
     return f"""
 QMainWindow, QDialog {{
@@ -4136,6 +6993,27 @@ QLineEdit, QComboBox {{
   padding: 5px 10px;
   min-height: 20px;
 }}
+QComboBox {{
+  combobox-popup: 0;
+  padding: 5px 10px;
+}}
+QComboBox:hover {{
+  border-color: {p['muted']};
+}}
+QComboBox:on {{
+  border-color: {p['accent']};
+}}
+QComboBox::drop-down {{
+  subcontrol-origin: padding;
+  subcontrol-position: top right;
+  width: 26px;
+  border: none;
+  background: transparent;
+}}
+QComboBox::down-arrow {{
+{chev_img_rule}  width: 13px;
+  height: 13px;
+}}
 QDockWidget QLineEdit {{
   padding: 4px 6px;
   font-size: 12px;
@@ -4159,6 +7037,8 @@ QComboBox QAbstractItemView {{
   background-color: {p['card']};
   color: {p['text']};
   border: 1px solid {p['border']};
+  border-radius: 10px;
+  padding: 4px;
   selection-background-color: {p['accent_soft']};
   selection-color: {p['accent']};
   outline: 0;
@@ -4254,21 +7134,52 @@ QScrollBar::add-page, QScrollBar::sub-page {{
 
 
 def apply_browser_theme(browser: Any) -> None:
-    """Apply unified Light/Dark QSS, app icon, and clean table presentation to Anki Browser window."""
+    """Apply unified Light/Dark QSS, palette, WebEngine tinting, app icon, and clean table styling to Browser."""
     if browser is None:
         return
+    sync_anki_canvas_colors()
     night = is_night_mode()
+    sync_app_palette(night)
     apply_window_icon(browser)
     _apply_win32_dark_titlebar(browser, night)
     _schedule_titlebar_reapply(browser)
-    try:
-        from aqt.qt import QTimer
 
-        QTimer.singleShot(0, lambda b=browser: apply_window_icon(b))
+    bg_hex = "#1c1d1f" if night else "#f3f5f9"
+    fg_hex = "#eceef1" if night else "#0f172a"
+    theme_changed = getattr(browser, "_sq_browser_theme_night", None) is not bool(night)
+    try:
+        from aqt.qt import QColor, QPalette
+
+        if theme_changed:
+            if hasattr(browser, "palette") and hasattr(browser, "setPalette"):
+                pal = browser.palette()
+                qbg = QColor(bg_hex)
+                qfg = QColor(fg_hex)
+                pal.setColor(QPalette.ColorRole.Window, qbg)
+                pal.setColor(QPalette.ColorRole.Base, qbg)
+                pal.setColor(QPalette.ColorRole.WindowText, qfg)
+                pal.setColor(QPalette.ColorRole.Text, qfg)
+                browser.setPalette(pal)
+            if hasattr(browser, "setAutoFillBackground"):
+                browser.setAutoFillBackground(True)
+        if hasattr(browser, "findChildren"):
+            try:
+                from aqt.qt import QWebEngineView
+
+                for wv in browser.findChildren(QWebEngineView):
+                    tint_webview(wv, night)
+            except Exception:
+                pass
     except Exception:
         pass
-    if hasattr(browser, "setStyleSheet"):
+
+    if theme_changed and hasattr(browser, "setStyleSheet"):
         browser.setStyleSheet(get_browser_window_qss(night))
+        try:
+            setattr(browser, "_sq_browser_theme_night", bool(night))
+        except Exception:
+            pass
+    _polish_input_controls(browser, night)
     form = getattr(browser, "form", None)
     tv = getattr(form, "tableView", None) if form is not None else None
     if tv is not None:
@@ -4287,7 +7198,7 @@ def apply_browser_theme(browser: Any) -> None:
             pass
 
 
-def wrap_bottom_bar_html(body_html: str, label: str | None = None) -> str:
+def wrap_bottom_bar_html(body_html: str, label: str | None = None, extra_btn_html: str = "") -> str:
     """Fold Anki's low-frequency BottomBar buttons horizontally behind a quiet toggle pill."""
     if not body_html or 'class="sq-bot-wrap"' in body_html:
         return body_html
@@ -4308,7 +7219,7 @@ def wrap_bottom_bar_html(body_html: str, label: str | None = None) -> str:
             f'this.textContent=o?this.dataset.hide:this.dataset.show;">'
             f'{attr_show}</button>'
         )
-        return f'{prefix}<div class="sq-bot-wrap">{toggle}<span class="sq-bot-group">{inner}</span></div>{suffix}'
+        return f'{prefix}<div class="sq-bot-wrap">{toggle}<span class="sq-bot-group">{inner}{extra_btn_html}</span></div>{suffix}'
 
     return re.sub(r"(<td[^>]*>)(.*?)(</td>)", _repl, body_html, count=1, flags=re.I | re.S)
 
@@ -4417,6 +7328,7 @@ def render_hero_home_panel(
     tomorrow_due: int = 0,
     is_empty_col: bool = False,
     available_update: dict[str, Any] | None = None,
+    user_name: str = "",
 ) -> str:
     """Render unified modern Hero Action Card, welcome onboarding (empty col), and update pill."""
     update_ver = str((available_update or {}).get("version") or "").strip()
@@ -4427,19 +7339,37 @@ def render_hero_home_panel(
         else ""
     )
     rtl_attr = ' dir="rtl"' if i18n.is_rtl() else ""
+    clean_uname = str(user_name or "").strip()
+    greet_html = ""
+    if clean_uname:
+        import datetime as _dt
+
+        try:
+            _hr = _dt.datetime.now().hour
+        except Exception:
+            _hr = 10
+        _gkey = "greet_morning" if 5 <= _hr < 12 else ("greet_afternoon" if 12 <= _hr < 18 else "greet_evening")
+        greet_html = f'<div class="sq-hero-greet">{html.escape(i18n.tr(_gkey, name=clean_uname))}</div>'
 
     if is_empty_col:
+        wel_title = (
+            i18n.tr("hero_welcome_named", name=clean_uname)
+            if clean_uname
+            else i18n.tr("hero_welcome_title")
+        )
         return (
             f'<div class="sq-hero-card"{rtl_attr}>'
             '  <div class="sq-hero-head">'
             '    <div class="sq-hero-status">'
-            f'      <div class="sq-hero-title"><span class="sq-hero-dot"></span>{html.escape(i18n.tr("hero_welcome_title"))}</div>'
+            f'      {greet_html}'
+            f'      <div class="sq-hero-title"><span class="sq-hero-dot"></span>{html.escape(wel_title)}</div>'
             f'      <div class="sq-hero-sub">{html.escape(i18n.tr("hero_welcome_sub"))}</div>'
             '    </div>'
             '  </div>'
             '  <div class="sq-hero-actions">'
             '    <div class="sq-hero-left-btns">'
             f'      <button type="button" class="sq-free-btn primary" onclick="pycmd(\'sequoia:import_apkg\')">{svg_icon("download", 14)} {html.escape(i18n.tr("btn_import_apkg"))}</button>'
+            f'      <button type="button" class="sq-free-btn" onclick="pycmd(\'sequoia:open_converter\')">{svg_icon("sliders", 13)} {html.escape(i18n.tr("btn_deck_converter"))}</button>'
             f'      <button type="button" class="sq-free-btn" onclick="pycmd(\'sequoia:quick_add\')">{svg_icon("plus", 13)} {html.escape(i18n.tr("btn_manual_quick_add"))}</button>'
             f'      {update_pill}'
             '    </div>'
@@ -4593,6 +7523,7 @@ def render_hero_home_panel(
         f'<div class="sq-hero-card"{rtl_attr}>'
         '  <div class="sq-hero-head">'
         '    <div class="sq-hero-status">'
+        f'      {greet_html}'
         f'      <div class="sq-hero-title">{hero_title}</div>'
         f'      <div class="sq-hero-sub">{hero_sub}</div>'
         '    </div>'
@@ -4631,6 +7562,209 @@ def render_hero_home_panel(
     )
 
 
+_DECK_ROW_RE = re.compile(
+    r"(<tr\b[^>]*class=['\"][^'\"]*\bdeck\b[^'\"]*['\"][^>]*>)(.*?)(</tr>)",
+    re.I | re.S,
+)
+_DECK_ID_RE = re.compile(r"\bid=['\"]?(\d+)['\"]?", re.I)
+_DECK_LINK_RE = re.compile(
+    r"(<a\b[^>]*class=['\"][^'\"]*\bdeck\b[^'\"]*['\"][^>]*>)(.*?)(</a>)",
+    re.I | re.S,
+)
+_DECK_GEARS_RE = re.compile(
+    r"<a\b([^>]*onclick=['\"][^'\"]*pycmd\(['\"]opts:\d+['\"]\)[^'\"]*['\"][^>]*)>\s*<img\b[^>]*gears\.svg[^>]*>\s*</a>",
+    re.I | re.S,
+)
+_DECK_COLLAPSE_PLUS_RE = re.compile(r"(<a\b[^>]*class=['\"]?collapse['\"]?[^>]*>)\s*\+\s*(</a>)", re.I)
+_DECK_COLLAPSE_MINUS_RE = re.compile(r"(<a\b[^>]*class=['\"]?collapse['\"]?[^>]*>)\s*[−-]\s*(</a>)", re.I)
+_DECK_TH_OPT_RE = re.compile(r"(<th\b[^>]*class=['\"]?optscol['\"]?[^>]*>)(.*?)(</th>)", re.I | re.S)
+_TR_ANY_RE = re.compile(r"<tr\b[^>]*>.*?</tr>", re.I | re.S)
+_DRAG_ROW_RE = re.compile(r"\btop-level-drag-row\b", re.I)
+
+
+def _reorder_deck_browser_rows(body_html: str, deck_order: list[int]) -> str:
+    """Reorder top-level deck row blocks in Anki's DeckBrowser HTML while preserving subdecks & drag rows."""
+    if not body_html or len(deck_order) < 2:
+        return body_html
+    rank_map = {int(did): idx for idx, did in enumerate(deck_order)}
+    rows = list(_TR_ANY_RE.finditer(body_html))
+    if len(rows) < 2:
+        return body_html
+
+    row_info: list[tuple[int, int, str, int | None]] = []
+    for m in rows:
+        txt = m.group(0)
+        tag_end = txt.find(">")
+        open_tag = txt[: tag_end + 1] if tag_end >= 0 else txt
+        if _DRAG_ROW_RE.search(open_tag):
+            row_info.append((m.start(), m.end(), "drag", None))
+            continue
+        is_deck = bool(re.search(r"class=['\"][^'\"]*\bdeck\b", open_tag, re.I))
+        idm = _DECK_ID_RE.search(open_tag) if is_deck else None
+        if idm:
+            did_i = int(idm.group(1))
+            if did_i in rank_map:
+                row_info.append((m.start(), m.end(), "top", did_i))
+            else:
+                row_info.append((m.start(), m.end(), "sub", did_i))
+            continue
+        row_info.append((m.start(), m.end(), "other", None))
+
+    top_indices = [i for i, item in enumerate(row_info) if item[2] == "top"]
+    if len(top_indices) < 2:
+        return body_html
+
+    first_top = top_indices[0]
+    drag_precedes = first_top > 0 and row_info[first_top - 1][2] == "drag"
+
+    blocks: list[tuple[int, int, int]] = []
+    if drag_precedes:
+        for pos, ti in enumerate(top_indices):
+            b_start = ti - 1 if (ti > 0 and row_info[ti - 1][2] == "drag") else ti
+            nxt_limit = top_indices[pos + 1] if pos + 1 < len(top_indices) else len(row_info)
+            b_end = ti + 1
+            while b_end < nxt_limit and row_info[b_end][2] == "sub":
+                b_end += 1
+            blocks.append((b_start, b_end, int(row_info[ti][3] or 0)))
+    else:
+        for pos, ti in enumerate(top_indices):
+            nxt_limit = top_indices[pos + 1] if pos + 1 < len(top_indices) else len(row_info)
+            b_end = ti + 1
+            while b_end < nxt_limit and row_info[b_end][2] == "sub":
+                b_end += 1
+            if b_end < nxt_limit and row_info[b_end][2] == "drag":
+                b_end += 1
+            blocks.append((ti, b_end, int(row_info[ti][3] or 0)))
+
+    for a, b in zip(blocks, blocks[1:]):
+        if a[1] != b[0]:
+            return body_html
+
+    region_start = row_info[blocks[0][0]][0]
+    region_end = row_info[blocks[-1][1] - 1][1]
+    block_slices: list[tuple[int, int, str]] = []
+    for idx, (bs, be, did_i) in enumerate(blocks):
+        char_s = row_info[bs][0]
+        char_e = row_info[be - 1][1]
+        block_slices.append((rank_map.get(did_i, len(rank_map)), idx, body_html[char_s:char_e]))
+
+    ordered = sorted(block_slices, key=lambda x: (x[0], x[1]))
+    if [x[1] for x in ordered] == list(range(len(block_slices))):
+        return body_html
+    return body_html[:region_start] + "\n".join(x[2] for x in ordered) + body_html[region_end:]
+
+
+def enhance_deck_browser_html(
+    body_html: str,
+    temp_names: tuple[str, ...],
+    deck_meta: dict[int, dict[str, Any]] | None = None,
+    is_empty_col: bool = False,
+    deck_order: list[int] | None = None,
+) -> str:
+    """Pre-transform Anki's DeckBrowser HTML server-side before Chromium renders it (zero FOUC / zero reflow)."""
+    if not body_html:
+        return body_html
+    temp_set = {str(n).strip() for n in temp_names if str(n).strip()}
+    meta_map = deck_meta or {}
+    import_tip_attr = html.escape(i18n.tr("deck_import_tip"), quote=True)
+    ops_tip_attr = html.escape(i18n.tr("deck_ops_tip"), quote=True)
+    paused_esc = html.escape(i18n.tr("deck_paused"))
+
+    # 0. Rewrite Anki's native DeckBrowser table header "牌组"/"牌組" -> "词库"/"詞庫"
+    vocab_hdr_esc = html.escape(i18n.tr("deck_hdr_vocab_lib"))
+    body_html = re.sub(
+        r"(<th\b[^>]*>\s*)(?:牌组|牌組)(\s*</th>)",
+        rf"\g<1>{vocab_hdr_esc}\g<2>",
+        body_html,
+        count=1,
+        flags=re.I | re.S,
+    )
+
+    # 1. Inject header '+' import button directly into <th class=optscol>
+    if "sq-deck-import-btn" not in body_html:
+        plus_btn = (
+            f'<button type="button" class="sq-deck-import-btn" title="{import_tip_attr}" '
+            'onclick="event.preventDefault();event.stopPropagation();pycmd(\'sequoia:import_apkg\');">'
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            'stroke-width="2.2" stroke-linecap="round" aria-hidden="true">'
+            '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>'
+        )
+        body_html = _DECK_TH_OPT_RE.sub(
+            lambda m: f"{m.group(1)}{m.group(2)}{plus_btn}{m.group(3)}",
+            body_html,
+            count=1,
+        )
+
+    # 2. Replace raw collapse '+' / '−' with '▸' / '▾'
+    body_html = _DECK_COLLAPSE_PLUS_RE.sub(r"\1▸\2", body_html)
+    body_html = _DECK_COLLAPSE_MINUS_RE.sub(r"\1▾\2", body_html)
+
+    # 3. Replace Anki's external gears.svg with crisp inline 3-dot SVG (eliminates network fetch & icon flash)
+    dots_svg = (
+        '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">'
+        '<circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>'
+    )
+    body_html = _DECK_GEARS_RE.sub(
+        lambda m: f'<a class="sq-deck-opts-btn" title="{ops_tip_attr}"{m.group(1)}>{dots_svg}</a>',
+        body_html,
+    )
+
+    # 4. Hide temp decks and inject lang pills + progress bars directly into each deck row
+    def _transform_row(m: re.Match[str]) -> str:
+        tr_open, tr_inner, tr_close = m.group(1), m.group(2), m.group(3)
+        lm = _DECK_LINK_RE.search(tr_inner)
+        if lm:
+            plain_name = html.unescape(re.sub(r"<[^>]+>", "", lm.group(2))).strip()
+            if plain_name in temp_set:
+                if "style=" in tr_open.lower():
+                    tr_open_hidden = re.sub(r"style=['\"]([^'\"]*)['\"]", r'style="\1;display:none"', tr_open, count=1, flags=re.I)
+                else:
+                    tr_open_hidden = tr_open[:-1] + ' style="display:none">'
+                return f"{tr_open_hidden}{tr_inner}{tr_close}"
+
+        idm = _DECK_ID_RE.search(tr_open)
+        if idm and lm and "sq-deck-meta" not in tr_inner:
+            info = meta_map.get(int(idm.group(1)))
+            if info:
+                extras: list[str] = []
+                if info.get("show_lang") and info.get("lang_short"):
+                    lc_cls = html.escape(str(info.get("lang") or "en"), quote=True)
+                    ls_txt = html.escape(str(info.get("lang_short") or ""))
+                    extras.append(f'<span class="sq-lang-pill sq-lang-{lc_cls}">{ls_txt}</span>')
+                if info.get("paused"):
+                    extras.append(f'<span class="sq-deck-meta sq-deck-paused">{paused_esc}</span>')
+                else:
+                    total_n = int(info.get("total") or 0)
+                    studied_n = int(info.get("studied") or 0)
+                    if total_n > 0:
+                        pct = max(0, min(100, round(100 * studied_n / total_n)))
+                        extras.append(
+                            f'<span class="sq-deck-meta"><span class="sq-deck-mini-bar">'
+                            f'<span class="sq-deck-mini-fill" style="width:{pct}%;"></span></span>'
+                            f'{studied_n}/{total_n}</span>'
+                        )
+                if extras:
+                    extra_html = "".join(extras)
+                    tr_inner = tr_inner[: lm.end()] + extra_html + tr_inner[lm.end() :]
+        return f"{tr_open}{tr_inner}{tr_close}"
+
+    body_html = _DECK_ROW_RE.sub(_transform_row, body_html)
+
+    # Also hide top-level-drag-row immediately preceding a hidden temp deck row
+    if temp_set and "display:none" in body_html:
+        body_html = re.sub(
+            r"(<tr\b[^>]*class=['\"]?[^'\">\s]*top-level-drag-row[^'\">\s]*['\"]?[^>]*)(>.*?</tr>\s*<tr\b[^>]*style=\"[^\"]*display:none[^\"]*\")",
+            r'\1 style="display:none"\2',
+            body_html,
+            flags=re.I | re.S,
+        )
+
+    # 5. Reorder top-level deck blocks according to canonical target-language / user-selected order
+    if deck_order and len(deck_order) >= 2:
+        body_html = _reorder_deck_browser_rows(body_html, deck_order)
+    return body_html
+
+
 def render_deck_enhancements_script(
     temp_names: tuple[str, ...],
     deck_meta: dict[int, dict[str, Any]] | None = None,
@@ -4647,6 +7781,7 @@ def render_deck_enhancements_script(
     import_tip_js = json.dumps(i18n.tr("deck_import_tip"), ensure_ascii=False).replace("</", "<\\/")
     ops_tip_js = json.dumps(i18n.tr("deck_ops_tip"), ensure_ascii=False).replace("</", "<\\/")
     paused_js = json.dumps(i18n.tr("deck_paused"), ensure_ascii=False).replace("</", "<\\/")
+    vocab_hdr_js = json.dumps(i18n.tr("deck_hdr_vocab_lib"), ensure_ascii=False).replace("</", "<\\/")
     rtl_js = 'document.documentElement.setAttribute("dir","rtl");' if i18n.is_rtl() else 'document.documentElement.removeAttribute("dir");'
     return (
         '<script>(function(){'
@@ -4654,6 +7789,8 @@ def render_deck_enhancements_script(
         f'var t=new Set({names_json});'
         f'var m={meta_json};'
         f'{hide_studied_js}'
+        'var fTh=document.querySelector("table tr:first-child th:first-child");'
+        f'if(fTh){{var fTx=(fTh.textContent||"").trim();if(fTx==="牌组"||fTx==="牌組")fTh.textContent={vocab_hdr_js};}}'
         'var hOpt=document.querySelector("th.optscol")||document.querySelector("table tr:first-child th:last-child");'
         'if(hOpt&&!hOpt.querySelector(".sq-deck-import-btn")){'
         'var ib=document.createElement("button");'
@@ -4663,15 +7800,18 @@ def render_deck_enhancements_script(
         'hOpt.appendChild(ib);'
         '}'
         'document.querySelectorAll("tr.deck").forEach(function(tr){'
+        'if(tr.style.display==="none")return;'
         'var a=tr.querySelector("a.deck");'
         'if(a&&t.has(a.textContent.trim())){'
         'var prev=tr.previousElementSibling;'
         'if(prev&&prev.classList.contains("top-level-drag-row"))prev.style.display="none";'
         'tr.style.display="none";return;'
         '}'
-        'var col=tr.querySelector("a.collapse");'
-        'if(col){var ct=col.textContent.trim();if(ct==="+")col.textContent="▸";else if(ct==="−"||ct==="-")col.textContent="▾";}'
         'var oa=tr.querySelector("td.opts a, td.optscol a");'
+        'var hasMeta=!!tr.querySelector(".sq-deck-meta");'
+        'if(oa&&oa.classList.contains("sq-deck-opts-btn")&&hasMeta)return;'
+        'var col=tr.querySelector("a.collapse");'
+        'if(col){var ct=col.textContent.trim();if(ct==="+")col.textContent="▸";else if(ct==="-"||ct==="−")col.textContent="▾";}'
         'if(oa&&!oa.classList.contains("sq-deck-opts-btn")){'
         'oa.classList.add("sq-deck-opts-btn");'
         f'oa.title={ops_tip_js};'
@@ -4740,8 +7880,9 @@ def render_finished_overview(
     streak: int = 0,
     spell_total: int = 0,
     spell_acc: int | None = None,
+    quick_words: dict[str, Any] | None = None,
 ) -> str:
-    """Replace Anki 26.11's bare SvelteKit congrats page with a calm progress & next-step card."""
+    """Replace Anki 26.11's bare SvelteKit congrats page with a calm progress & quick-browse word card."""
     rtl_attr = ' dir="rtl"' if i18n.is_rtl() else ""
     safe_name = html.escape(deck_name or "")
 
@@ -4789,6 +7930,13 @@ def render_finished_overview(
             '</div>'
         )
 
+    rebrush_tip = html.escape(i18n.tr("fin_rebrush_tip"), quote=True)
+    rebrush_btn = (
+        f'<button type="button" class="sq-fin-btn accent" title="{rebrush_tip}" '
+        f'onclick="pycmd(\'sequoia:rebrush_current\')">{svg_icon("rotate_ccw", 13)} {html.escape(i18n.tr("fin_rebrush"))}</button>'
+        if total > 0
+        else ""
+    )
     extra_new_btn = (
         f'<button type="button" class="sq-fin-btn" onclick="pycmd(\'sequoia:extend_current:10\')">{svg_icon("plus", 13)} {html.escape(i18n.tr("fin_plus10"))}</button>'
         if unstudied > 0
@@ -4805,6 +7953,109 @@ def render_finished_overview(
         else ""
     )
 
+    words_panel_html = ""
+    if isinstance(quick_words, dict):
+        w_today = list(quick_words.get("today") or [])
+        w_tom = list(quick_words.get("tomorrow") or [])
+        w_all = list(quick_words.get("all") or [])
+        c_today = int(quick_words.get("today_count", len(w_today)))
+        c_tom = int(quick_words.get("tomorrow_count", len(w_tom)))
+        c_all = int(quick_words.get("all_count", len(w_all)))
+        default_tab = "today" if w_today else ("tomorrow" if w_tom else "all")
+        payload_json = json.dumps(
+            {
+                "today": w_today,
+                "tomorrow": w_tom,
+                "all": w_all,
+                "defaultTab": default_tab,
+                "empty": {
+                    "today": i18n.tr("fin_words_empty_today"),
+                    "tomorrow": i18n.tr("fin_words_empty_tomorrow"),
+                    "all": i18n.tr("fin_words_empty_all"),
+                },
+                "states": {
+                    "new": i18n.tr("fin_state_new"),
+                    "learn": i18n.tr("fin_state_learn"),
+                    "mature": i18n.tr("fin_state_mature"),
+                    "lapse": i18n.tr("fin_state_lapse"),
+                },
+                "moreFmt": i18n.tr("fin_words_more", n="{n}"),
+            },
+            ensure_ascii=False,
+        ).replace("</", "<\\/")
+        spk_svg = svg_icon("volume", 13).replace("'", "\\'")
+        search_ph = html.escape(i18n.tr("fin_words_search_ph"), quote=True)
+        words_panel_html = (
+            f'<div class="sq-fin-words-card" id="sq-fin-words-card"{rtl_attr}>'
+            '  <div class="sq-fw-head">'
+            '    <div class="sq-fw-tabs" role="tablist">'
+            f'      <button type="button" class="sq-fw-tab{" active" if default_tab == "today" else ""}" data-fw-tab="today">{html.escape(i18n.tr("fin_tab_today"))} <span class="sq-fw-tab-cnt">{c_today}</span></button>'
+            f'      <button type="button" class="sq-fw-tab{" active" if default_tab == "tomorrow" else ""}" data-fw-tab="tomorrow">{html.escape(i18n.tr("fin_tab_tomorrow"))} <span class="sq-fw-tab-cnt">{c_tom}</span></button>'
+            f'      <button type="button" class="sq-fw-tab{" active" if default_tab == "all" else ""}" data-fw-tab="all">{html.escape(i18n.tr("fin_tab_all"))} <span class="sq-fw-tab-cnt">{c_all}</span></button>'
+            '    </div>'
+            f'    <input type="search" id="sq-fw-search" class="sq-fw-search" placeholder="{search_ph}" autocomplete="off">'
+            '  </div>'
+            '  <div id="sq-fw-list" class="sq-fw-list"></div>'
+            '  <div class="sq-fw-foot">'
+            f'    <span>{html.escape(i18n.tr("fin_words_tip"))}</span>'
+            '    <button type="button" id="sq-fw-more" class="sq-fw-more" style="display:none;"></button>'
+            '  </div>'
+            '</div>'
+            '<script>(function(){'
+            f'var D={payload_json};'
+            f'var SPK=\'{spk_svg}\';'
+            'var tab=D.defaultTab||"all";var limit=40;var q="";'
+            'var listEl=document.getElementById("sq-fw-list");'
+            'var moreBtn=document.getElementById("sq-fw-more");'
+            'var searchEl=document.getElementById("sq-fw-search");'
+            'if(!listEl)return;'
+            'function esc(s){return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}'
+            'function render(){'
+            '  var arr=D[tab]||[];'
+            '  if(q){var ql=q.toLowerCase();arr=arr.filter(function(x){return (x.word||"").toLowerCase().indexOf(ql)>=0||(x.gloss||"").toLowerCase().indexOf(ql)>=0||(x.phon||"").toLowerCase().indexOf(ql)>=0;});}'
+            '  if(!arr.length){'
+            '    listEl.innerHTML=\'<div class="sq-fw-empty">\'+esc(D.empty[tab]||"")+\'</div>\';'
+            '    if(moreBtn)moreBtn.style.display="none";return;'
+            '  }'
+            '  var slice=arr.slice(0,limit);'
+            '  var out=[];'
+            '  for(var i=0;i<slice.length;i++){'
+            '    var it=slice[i];var st=it.state||"new";var stTxt=(D.states&&D.states[st])||st;'
+            '    var phonHtml=it.phon?\'<span class="sq-fw-phon">\'+esc(it.phon)+\'</span>\':"";'
+            '    var glossHtml=it.gloss?\'<span class="sq-fw-gloss">\'+esc(it.gloss)+\'</span>\':"";'
+            '    out.push(\'<div class="sq-fw-row" data-cid="\'+it.cid+\'">\''
+            '      +\'<div class="sq-fw-main"><span class="sq-fw-word">\'+esc(it.word)+\'</span>\'+phonHtml+glossHtml+\'</div>\''
+            '      +\'<span class="sq-fw-badge st-\'+esc(st)+\'">\'+esc(stTxt)+\'</span>\''
+            '      +\'<button type="button" class="sq-fw-spk" data-lang="\'+esc(it.lang||"en")+\'" data-word="\'+esc(it.word)+\'">\'+SPK+\'</button>\''
+            '      +\'</div>\');'
+            '  }'
+            '  listEl.innerHTML=out.join("");'
+            '  if(moreBtn){'
+            '    var rem=arr.length-slice.length;'
+            '    if(rem>0){moreBtn.textContent=(D.moreFmt||"+{n}").replace("{n}",String(rem));moreBtn.style.display="";}'
+            '    else{moreBtn.style.display="none";}'
+            '  }'
+            '}'
+            'listEl.addEventListener("click",function(ev){'
+            '  var spk=ev.target.closest(".sq-fw-spk");'
+            '  if(spk){ev.stopPropagation();var lg=spk.getAttribute("data-lang")||"en";var wd=spk.getAttribute("data-word")||"";'
+            '    if(wd&&typeof pycmd==="function")pycmd("sequoia:speak_word:"+lg+":"+encodeURIComponent(wd));return;}'
+            '  var row=ev.target.closest(".sq-fw-row");'
+            '  if(row){var cid=row.getAttribute("data-cid");if(cid&&typeof pycmd==="function")pycmd("sequoia:word_detail:"+cid);}'
+            '});'
+            'document.querySelectorAll("[data-fw-tab]").forEach(function(btn){'
+            '  btn.addEventListener("click",function(){'
+            '    tab=btn.getAttribute("data-fw-tab")||"all";limit=40;'
+            '    document.querySelectorAll("[data-fw-tab]").forEach(function(b){b.classList.toggle("active",b===btn);});'
+            '    render();'
+            '  });'
+            '});'
+            'if(searchEl){searchEl.addEventListener("input",function(){q=searchEl.value.trim();limit=40;render();});}'
+            'if(moreBtn){moreBtn.addEventListener("click",function(){limit+=50;render();});}'
+            'render();'
+            '})();</script>'
+        )
+
     return (
         f'<div class="sq-fin-card" id="sq-finished-card"{rtl_attr}>'
         f'  <div class="sq-fin-badge">{svg_icon("sparkles", 13)} {html.escape(i18n.tr("fin_badge"))}</div>'
@@ -4813,6 +8064,7 @@ def render_finished_overview(
         f'  {prog_html}'
         '  <div class="sq-fin-cta">'
         f'    <button type="button" class="sq-fin-btn primary" onclick="pycmd(\'sequoia:go_home\')">{svg_icon("home", 13)} {html.escape(i18n.tr("fin_home"))}</button>'
+        f'    {rebrush_btn}'
         f'    {extra_new_btn}'
         f'    {ahead_btn}'
         f'    <button type="button" class="sq-fin-btn" onclick="pycmd(\'sequoia:open_free_picker\')">{svg_icon("layers", 13)} {html.escape(i18n.tr("ov_act_groups"))}</button>'
@@ -4823,8 +8075,8 @@ def render_finished_overview(
         f'      <button type="button" class="sq-ov-btn" onclick="pycmd(\'sequoia:free_current:20\')">{svg_icon("shuffle", 13)} {html.escape(i18n.tr("fin_rand20_deck"))}</button>'
         f'      {extra_20_btn}'
         f'      <button type="button" class="sq-ov-btn" onclick="pycmd(\'sequoia:deck_plan\')">{svg_icon("calendar", 13)} {html.escape(i18n.tr("fin_plan"))}</button>'
-        f'      <button type="button" class="sq-ov-btn" onclick="pycmd(\'studymore\')">{svg_icon("sliders", 13)} {html.escape(i18n.tr("fin_custom"))}</button>'
         '    </div>'
         '  </details>'
         '</div>'
+        f'{words_panel_html}'
     )

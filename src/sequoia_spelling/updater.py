@@ -34,7 +34,7 @@ else:
 ADDON_DIR = os.path.dirname(__file__)
 
 _ALLOWED_SUFFIXES = (".py", ".dic", ".png", ".ico")
-_ALLOWED_EXACT = frozenset({"manifest.json", "config.json"})
+_ALLOWED_EXACT = frozenset({"manifest.json", "config.json", "CHANGELOG.txt"})
 _PROTECTED_NAMES = frozenset(
     {
         "meta.json",
@@ -42,6 +42,9 @@ _PROTECTED_NAMES = frozenset(
         "proficiency.json",
         "quiz_history.json",
         "study_history.json",
+        "gloss_cache.json",
+        "ui_i18n_cache.json",
+        "custom_copy.json",
     }
 )
 
@@ -50,6 +53,29 @@ def parse_version(version_str: str) -> tuple[int, ...]:
     """Parse semantic version string like 'v1.2.3' into an integer tuple."""
     nums = [int(x) for x in re.findall(r"\d+", str(version_str or ""))]
     return tuple(nums) if nums else (0,)
+
+
+def get_local_changelog(addon_dir: str | None = None) -> str:
+    """Read editable release notes from CHANGELOG.txt (or optional manifest.json['changelog'])."""
+    base = addon_dir or ADDON_DIR
+    cl_path = os.path.join(base, "CHANGELOG.txt")
+    try:
+        if os.path.isfile(cl_path):
+            with open(cl_path, "r", encoding="utf-8") as fh:
+                txt = fh.read().strip()
+            if txt:
+                return txt
+    except Exception:
+        pass
+    m_path = os.path.join(base, "manifest.json")
+    try:
+        with open(m_path, "r", encoding="utf-8") as fh:
+            txt = str(json.load(fh).get("changelog") or "").strip()
+        if txt:
+            return txt
+    except Exception:
+        pass
+    return ""
 
 
 def get_local_version(addon_dir: str | None = None) -> str:
@@ -434,14 +460,14 @@ def build_update_dialog(
     """Build native Light/Dark OTA + local .zip updater dialog with clear status and Toast feedback."""
     dlg = QDialog(parent)
     dlg.setWindowTitle(i18n.tr("upd_win_title"))
-    dlg.setMinimumWidth(540)
+    dlg.setMinimumWidth(560)
     if i18n.is_rtl():
         dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
     app_theme.apply_dialog_theme(dlg)
 
     root = QVBoxLayout(dlg)
-    root.setContentsMargins(16, 16, 16, 14)
-    root.setSpacing(10)
+    root.setContentsMargins(20, 18, 20, 16)
+    root.setSpacing(12)
 
     local_ver = get_local_version()
     title_lbl = QLabel(i18n.tr("upd_title"), dlg)
@@ -451,8 +477,8 @@ def build_update_dialog(
     card = QFrame(dlg)
     card.setObjectName("sqCard")
     c_lay = QVBoxLayout(card)
-    c_lay.setContentsMargins(14, 12, 14, 12)
-    c_lay.setSpacing(8)
+    c_lay.setContentsMargins(16, 14, 16, 14)
+    c_lay.setSpacing(10)
 
     ver_lbl = QLabel(i18n.tr("upd_local_ver", v=local_ver), card)
     ver_lbl.setObjectName("sqSecTitle")
@@ -472,13 +498,13 @@ def build_update_dialog(
 
     btn_row = QHBoxLayout()
     btn_row.setSpacing(8)
-    check_btn = QPushButton(i18n.tr("upd_btn_check"), dlg)
+    check_btn = QPushButton(app_theme.qt_text(i18n.tr("upd_btn_check")), dlg)
     check_btn.setObjectName("sqPrimaryBtn")
-    apply_btn = QPushButton(i18n.tr("upd_btn_apply"), dlg)
+    apply_btn = QPushButton(app_theme.qt_text(i18n.tr("upd_btn_apply")), dlg)
     apply_btn.setObjectName("sqPrimaryBtn")
-    local_zip_btn = QPushButton(i18n.tr("upd_btn_local"), dlg)
+    local_zip_btn = QPushButton(app_theme.qt_text(i18n.tr("upd_btn_local")), dlg)
     local_zip_btn.setObjectName("sqSoftBtn")
-    close_btn = QPushButton(i18n.tr("common_close"), dlg)
+    close_btn = QPushButton(app_theme.qt_text(i18n.tr("common_close")), dlg)
     close_btn.setObjectName("sqGhostBtn")
     for b in (check_btn, apply_btn, local_zip_btn, close_btn):
         b.setAutoDefault(False)
@@ -508,7 +534,12 @@ def build_update_dialog(
             r_ver = str(m.get("version") or "").strip()
             has_dl = bool(str(m.get("download_url") or m.get("url") or "").strip())
             _set_status(custom_msg or i18n.tr("upd_found", r=r_ver), custom_kind if custom_msg else "ok")
-            notes = str(m.get("changelog") or m.get("notes") or i18n.get_software_intro_text()).strip()
+            notes = str(
+                m.get("changelog")
+                or m.get("notes")
+                or get_local_changelog()
+                or i18n.get_software_intro_text()
+            ).strip()
             notes_edit.setPlainText(notes)
             apply_btn.setVisible(has_dl)
             apply_btn.setEnabled(has_dl)
@@ -520,7 +551,7 @@ def build_update_dialog(
                 _set_status(i18n.tr("upd_no_url"), "muted")
             else:
                 _set_status(i18n.tr("upd_is_latest", v=local_ver), "ok")
-            notes_edit.setPlainText(i18n.get_software_intro_text())
+            notes_edit.setPlainText(get_local_changelog() or i18n.get_software_intro_text())
             apply_btn.setVisible(False)
             apply_btn.setEnabled(False)
             check_btn.setObjectName("sqPrimaryBtn")
@@ -592,6 +623,7 @@ def build_update_dialog(
                     local_zip_btn.setEnabled(True)
                     if ok:
                         ver_lbl.setText(i18n.tr("upd_local_ver", v=get_local_version()))
+                        notes_edit.setPlainText(get_local_changelog() or i18n.get_software_intro_text())
                         _set_status(msg, "ok")
                         app_theme.show_toast(msg, period=3000, kind="success", parent=dlg)
                     else:
@@ -619,6 +651,7 @@ def build_update_dialog(
         ok, msg = apply_update_zip(raw_bytes)
         if ok:
             ver_lbl.setText(i18n.tr("upd_local_ver", v=get_local_version()))
+            notes_edit.setPlainText(get_local_changelog() or i18n.get_software_intro_text())
             _set_status(msg, "ok")
             app_theme.show_toast(msg, period=3000, kind="success", parent=dlg)
         else:

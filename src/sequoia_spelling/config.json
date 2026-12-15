@@ -28,8 +28,17 @@
     "sync_server_url": "",
     "ui_theme": "follow",
     "ui_lang": "zh_CN",
+    "study_lang": "",
+    "user_display_name": "",
+    "plan_target_lang": "en",
+    "plan_scenario": "exam",
+    "plan_subfocus": "cet",
+    "plan_daily_mins": 20,
+    "plan_target_level": "fluent",
     "onboarding_done": false,
     "browser_mix_word_phrase_sentence": false,
     "deck_lang_overrides": {},
+    "deck_sort_mode": "lang",
+    "deck_custom_order": [],
     "auto_enrich_cards": true
 }

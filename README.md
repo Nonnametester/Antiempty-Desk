@@ -2,7 +2,7 @@
 
 Antiempty Desk（以下简称“本软件”）基于开源项目 Anki（GNU AGPLv3）与 FSRS 算法构建，遵循 **AGPL-3.0** 协议。
 
-本软件是一款面向 Windows 桌面端的外语单词与短语学习软件（当前版本 `v1.0.03`），重构了 Anki 原版交互逻辑与界面设计，并在优化全局算法的同时增加了一些新的功能，以实现更精准的科学记忆调度和更现代化的使用体验。
+本软件是一款面向 Windows 桌面端的外语单词与短语学习软件（当前版本 `v1.1.0`），重构了 Anki 原版交互逻辑与界面设计，并在优化全局算法的同时增加了一些新的功能，以实现更精准的科学记忆调度和更现代化的使用体验。
 
 本软件完全开源免费，如有学习需求可前往：[https://github.com/Nonnametester/Antiempty-Desk](https://github.com/Nonnametester/Antiempty-Desk)，以便调用代码、查看往期版本，或者提交 Issue。
 
@@ -10,11 +10,11 @@ Antiempty Desk（以下简称“本软件”）基于开源项目 Anki（GNU AGP
 
 ## 产品特性
 
-- **现代化界面与交互重构**：优化了Anki官方版本界面布局与操作逻辑，提供多种学习模式、浏览界面与错题本等实用功能，以提升学习体验。
-- **原生支持五种语言学习**：目前本软件原生支持英语（en）、德语（de）、法语（fr）、俄语（ru）与西班牙语（es）的学习与导入。
-- **记忆调度优化**：结合 FSRS 算法与全局增强三维算法调优，提升画像分析精准度，以提供更好的学习效果。
+- **现代化界面与交互重构**：全面统一浅色 / 深色双主题，重构首页学习清单、已完成词库页（「重刷一遍」+ 今日已学/明日计划/全部单词速览）、学习节奏与高级 FSRS 参数、生词本与三维掌握度统计、词库浏览器与错词回炉等实用功能。
+- **原生支持九种目标语言学习**：目前本软件原生支持英文（en）、德文（de）、法文（fr）、俄文（ru）、中文（zh）、日文（ja）、韩文（ko）、西班牙文（es）与阿拉伯文（ar）的学习、导入与按语言自动排序。
+- **记忆调度与学习计划优化**：结合 FSRS 稳态复习负荷模型与全局三维熟练度算法调优，提升画像分析与每日配额建议精准度，以提供更好的学习效果。
 - **独立桌面发行**：面向 Windows 桌面端构建，默认关闭自动更新与数据同步机制以增强稳定性，如有需要，可自行配置。
-- **界面语言支持**：简体中文（zh_CN）、繁体中文（zh_HK）、英文·English（en_US）、德文·Deutsch（de_DE）、法文·Français（fr_FR）、俄文·Русский（ru_RU）、日文·日本語（ja_JP）、韩文·한국어（ko_KR）、西班牙文·Español（es_ES）、阿拉伯文·العربية（ar_SA）
+- **界面语言支持**：简体中文（zh_CN）、繁体中文（zh_TW）、英文·English（en_US）、德文·Deutsch（de_DE）、法文·Français（fr_FR）、俄文·Русский（ru_RU）、日文·日本語（ja_JP）、韩文·한국어（ko_KR）、西班牙文·Español（es_ES）、阿拉伯文·العربية（ar_SA）
 
 ---
 
@@ -73,7 +73,7 @@ Antiempty-Desk/
    powershell -ExecutionPolicy Bypass -File tools\run_release.ps1
    ```
    构建完成后，`release/` 目录将生成：
-   - `AntiemptyDesk_v1.0.03.zip`：面向普通用户的 Windows 绿色免安装发行版
-   - `AntiemptyDesk_v1.0.03_source.zip`：纯净源码压缩包（可直接附于 GitHub Releases）
-   - `update_v1.0.03.zip` 与 `version.json`：插件 OTA 增量热更新包与清单
+   - `AntiemptyDesk_v1.1.0.zip`：面向普通用户的 Windows 绿色免安装发行版
+   - `AntiemptyDesk_v1.1.0_source.zip`：纯净源码压缩包（可直接附于 GitHub Releases）
+   - `update_v1.1.0.zip` 与 `version.json`：插件 OTA 增量热更新包与清单
    - `SHA256SUMS.txt`：发行文件 SHA-256 校验值

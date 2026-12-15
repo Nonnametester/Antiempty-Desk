@@ -29,9 +29,10 @@ from aqt.qt import (
 )
 
 if __package__:
-    from . import app_theme, deck_registry, free_practice, i18n, languages, proficiency, tts_player
+    from . import app_theme, data_store, deck_registry, free_practice, i18n, languages, proficiency, tts_player
 else:
     import app_theme
+    import data_store
     import deck_registry
     import free_practice
     import i18n
@@ -236,7 +237,7 @@ def attach_browser_view_menu(browser: Any) -> None:
     existing = getattr(browser, "_sq_mix_action", None)
     if existing is not None:
         try:
-            existing.setText(i18n.tr("br_view_mix_display"))
+            existing.setText(app_theme.qt_text(i18n.tr("br_view_mix_display")))
             existing.blockSignals(True)
             existing.setChecked(get_mix_display())
             existing.blockSignals(False)
@@ -259,7 +260,7 @@ def attach_browser_view_menu(browser: Any) -> None:
         return
 
     view_menu.addSeparator()
-    mix_act = QAction(i18n.tr("br_view_mix_display"), view_menu)
+    mix_act = QAction(app_theme.qt_text(i18n.tr("br_view_mix_display")), view_menu)
     mix_act.setCheckable(True)
     mix_act.setChecked(get_mix_display())
 
@@ -326,7 +327,7 @@ def on_browser_did_change_row(browser: Any) -> None:
             sbar.setPlaceholderText(i18n.tr("br_sidebar_filter"))
         mix_act = getattr(browser, "_sq_mix_action", None)
         if mix_act is not None:
-            mix_act.setText(i18n.tr("br_view_mix_display"))
+            mix_act.setText(app_theme.qt_text(i18n.tr("br_view_mix_display")))
     except Exception:
         pass
     spl = getattr(form, "splitter", None)
@@ -485,6 +486,16 @@ def build_word_detail_dialog(
     on_changed_cb: Callable[[], None] | None = None,
 ) -> QDialog:
     """Build clean popup showing Word 3D mastery (Reading/Spelling/Listening/Composite), FSRS stats, and meaning."""
+    if isinstance(card, int) and card > 0 and col is not None:
+        try:
+            card = col.get_card(card)
+        except Exception:
+            card = None
+    if isinstance(note, int) and note > 0 and col is not None:
+        try:
+            note = col.get_note(note)
+        except Exception:
+            note = None
     if note is None and card is not None:
         try:
             note = card.note()
@@ -575,7 +586,7 @@ def build_word_detail_dialog(
     phon_lbl.setObjectName("sqDlgSub")
     if phon_parts:
         phon_row.addWidget(phon_lbl)
-    play_btn = QPushButton(i18n.tr("br_det_speak"), dlg)
+    play_btn = QPushButton(app_theme.qt_text(i18n.tr("br_det_speak")), dlg)
     play_btn.setObjectName("sqSoftBtn")
     play_btn.setAutoDefault(False)
     qconnect(play_btn.clicked, lambda: _play_note_audio(col, note, fallback_text=str(info["word"]), lang=det_lang))
@@ -679,25 +690,55 @@ def build_word_detail_dialog(
 
     body_lines: list[str] = []
     if note is not None:
+        sl = i18n.get_study_lang()
+        base_sl = i18n.ui_lang_to_base_lang(sl)
+        raw_m_plain = _strip_html(str(flds_ext.get("meaning_cn") or ""))
+        raw_ex_plain = _strip_html(str(flds_ext.get("example_cn") or ""))
+        word_k = str(flds_ext.get("word") or flds_ext.get("english") or "").strip()
+        ex_en_k = str(flds_ext.get("example_en") or "")
+        sh_det = data_store.compute_gloss_hash(word_k, raw_m_plain, ex_en_k)
+        cached_g = data_store.get_cached_gloss(int(getattr(note, "id", 0) or 0), sl, src_hash=sh_det, mw_ref=mw)
+        loc_m = str((cached_g or {}).get("meaning") or "").strip()
+        loc_ex = str((cached_g or {}).get("example_tr") or "").strip()
         if is_phrase:
-            if "Meaning" in note and _strip_html(note["Meaning"]):
-                body_lines.append(_strip_html(note["Meaning"]))
+            orig_m = _strip_html(note["Meaning"]) if "Meaning" in note else raw_m_plain
+            if loc_m:
+                body_lines.append(loc_m)
+                if orig_m and orig_m != loc_m:
+                    body_lines.append(orig_m)
+            elif orig_m:
+                body_lines.append(orig_m)
             if "Line" in note and _strip_html(note["Line"]):
                 body_lines.append(i18n.tr("br_det_orig", text=_strip_html(note["Line"])))
             if "Tip" in note and _strip_html(note["Tip"]):
                 body_lines.append(i18n.tr("br_det_note", text=_strip_html(note["Tip"])))
         else:
-            mcn = _strip_html(note["MeaningCN"]) if "MeaningCN" in note else _strip_html(str(flds_ext.get("meaning_cn") or ""))
+            mcn = _strip_html(note["MeaningCN"]) if "MeaningCN" in note else raw_m_plain
             men = _strip_html(note["MeaningEN"]) if "MeaningEN" in note else _strip_html(str(flds_ext.get("meaning_en") or ""))
-            if mcn:
-                body_lines.append(mcn)
-            if men:
+            if loc_m:
+                body_lines.append(loc_m)
+                if mcn and mcn != loc_m:
+                    body_lines.append(mcn)
+                if men and men != loc_m and men != mcn:
+                    body_lines.append(men)
+            elif base_sl == "en" and men and (not mcn or not languages.text_matches_study_lang(mcn, "en_US")):
                 body_lines.append(men)
+                if mcn and mcn != men:
+                    body_lines.append(mcn)
+            else:
+                if mcn:
+                    body_lines.append(mcn)
+                if men and men != mcn:
+                    body_lines.append(men)
             ex_en = _strip_html(note["ExampleEn"]) if "ExampleEn" in note else str(flds_ext.get("example_en") or "")
-            ex_cn = _strip_html(note["ExampleCN"]) if "ExampleCN" in note else str(flds_ext.get("example_cn") or "")
+            ex_cn = _strip_html(note["ExampleCN"]) if "ExampleCN" in note else raw_ex_plain
             if ex_en:
                 body_lines.append("\n" + i18n.tr("br_det_ex", text=ex_en))
-            if ex_cn:
+            if loc_ex:
+                body_lines.append(loc_ex)
+                if ex_cn and ex_cn != loc_ex:
+                    body_lines.append(ex_cn)
+            elif ex_cn:
                 body_lines.append(ex_cn)
     if not body_lines:
         body_lines.append(i18n.tr("br_det_no_extra"))
@@ -709,7 +750,7 @@ def build_word_detail_dialog(
     # Footer buttons
     foot = QHBoxLayout()
     foot.setSpacing(8)
-    mistake_btn = QPushButton(i18n.tr("br_det_rem_err") if has_mistake else i18n.tr("br_det_add_err"), dlg)
+    mistake_btn = QPushButton(app_theme.qt_text(i18n.tr("br_det_rem_err") if has_mistake else i18n.tr("br_det_add_err")), dlg)
     mistake_btn.setObjectName("sqSoftBtn")
     mistake_btn.setVisible(note is not None and bool(clean_tag))
 
@@ -721,12 +762,12 @@ def build_word_detail_dialog(
             if note.has_tag(clean_tag):
                 note.remove_tag(clean_tag)
                 has_mistake = False
-                mistake_btn.setText(i18n.tr("br_det_add_err"))
+                mistake_btn.setText(app_theme.qt_text(i18n.tr("br_det_add_err")))
                 app_theme.show_toast(i18n.tr("br_det_toast_rem"), period=1600, kind="info", parent=dlg)
             else:
                 note.add_tag(clean_tag)
                 has_mistake = True
-                mistake_btn.setText(i18n.tr("br_det_rem_err"))
+                mistake_btn.setText(app_theme.qt_text(i18n.tr("br_det_rem_err")))
                 app_theme.show_toast(i18n.tr("br_det_toast_add", tag=clean_tag), period=1600, kind="success", parent=dlg)
             col.update_note(note)
             if on_changed_cb is not None:
@@ -737,7 +778,7 @@ def build_word_detail_dialog(
     qconnect(mistake_btn.clicked, _toggle_mistake)
     foot.addWidget(mistake_btn)
 
-    edit_btn = QPushButton(i18n.tr("br_det_open_ed"), dlg)
+    edit_btn = QPushButton(app_theme.qt_text(i18n.tr("br_det_open_ed")), dlg)
     edit_btn.setObjectName("sqGhostBtn")
     edit_btn.setVisible(on_open_editor is not None)
     if on_open_editor is not None:
@@ -745,7 +786,7 @@ def build_word_detail_dialog(
         foot.addWidget(edit_btn)
 
     foot.addStretch(1)
-    close_btn = QPushButton(i18n.tr("common_close"), dlg)
+    close_btn = QPushButton(app_theme.qt_text(i18n.tr("common_close")), dlg)
     close_btn.setObjectName("sqPrimaryBtn")
     qconnect(close_btn.clicked, dlg.accept)
     foot.addWidget(close_btn)
@@ -786,7 +827,7 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
             sbar.setPlaceholderText(i18n.tr("br_sidebar_filter"))
         mix_act = getattr(browser, "_sq_mix_action", None)
         if mix_act is not None:
-            mix_act.setText(i18n.tr("br_view_mix_display"))
+            mix_act.setText(app_theme.qt_text(i18n.tr("br_view_mix_display")))
     except Exception:
         pass
 
@@ -883,9 +924,9 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
         if not hasattr(browser, "_sq_mistakes_btn") or col is None or not clean_tag:
             return
         try:
-            c = len(col.find_cards(f"tag:{clean_tag}"))
+            c = len(col.find_cards(languages.format_tag_search(clean_tag)))
             mb = i18n.tr("set_mistake_book")
-            browser._sq_mistakes_btn.setText(f"{mb} ({c})" if c else mb)
+            browser._sq_mistakes_btn.setText(app_theme.qt_text(f"{mb} ({c})" if c else mb))
         except Exception:
             pass
 
@@ -955,26 +996,28 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
     _install_padded_table_delegate(table_view, table)
     attach_browser_view_menu(browser)
 
-    deck_combo = QComboBox(bar_widget)
+    deck_combo = app_theme.tune_combo(QComboBox(bar_widget), min_chars=10)
     deck_combo.setMinimumWidth(145)
+    deck_combo.setMaximumWidth(240)
     deck_combo.addItem(i18n.tr("br_all_decks"), 0)
     decks = free_practice.list_practice_decks(col) if col is not None else []
     for d in decks:
         deck_combo.addItem(free_practice.short_deck_label(d["name"]), int(d["id"]))
 
-    group_combo = QComboBox(bar_widget)
+    group_combo = app_theme.tune_combo(QComboBox(bar_widget), min_chars=10)
     group_combo.setMinimumWidth(145)
+    group_combo.setMaximumWidth(240)
     group_combo.addItem(i18n.tr("br_pick_deck_first"), None)
     group_combo.setEnabled(False)
 
     mistake_cnt = 0
     if col is not None and clean_tag:
         try:
-            mistake_cnt = len(col.find_cards(f"tag:{clean_tag}"))
+            mistake_cnt = len(col.find_cards(languages.format_tag_search(clean_tag)))
         except Exception:
             mistake_cnt = 0
     mistakes_btn = QPushButton(
-        i18n.tr("set_mistake_book_n", n=mistake_cnt) if mistake_cnt else i18n.tr("set_mistake_book"),
+        app_theme.qt_text(i18n.tr("set_mistake_book_n", n=mistake_cnt) if mistake_cnt else i18n.tr("set_mistake_book")),
         bar_widget,
     )
     mistakes_btn.setObjectName("sqChipBtn")
@@ -983,17 +1026,17 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
     mistakes_btn.setAutoDefault(False)
     browser._sq_mistakes_btn = mistakes_btn
 
-    studied_btn = QPushButton(i18n.tr("br_studied"), bar_widget)
+    studied_btn = QPushButton(app_theme.qt_text(i18n.tr("br_studied")), bar_widget)
     studied_btn.setObjectName("sqChipBtn")
     studied_btn.setCheckable(True)
     studied_btn.setChecked(False)
     studied_btn.setAutoDefault(False)
 
-    detail_btn = QPushButton(i18n.tr("br_detail"), bar_widget)
+    detail_btn = QPushButton(app_theme.qt_text(i18n.tr("br_detail")), bar_widget)
     detail_btn.setObjectName("sqGhostBtn")
     detail_btn.setAutoDefault(False)
 
-    editor_toggle_btn = QPushButton(i18n.tr("br_editor"), bar_widget)
+    editor_toggle_btn = QPushButton(app_theme.qt_text(i18n.tr("br_editor")), bar_widget)
     editor_toggle_btn.setObjectName("sqChipBtn")
     editor_toggle_btn.setCheckable(True)
     editor_toggle_btn.setChecked(False)
@@ -1084,7 +1127,7 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
         group_combo.blockSignals(False)
         dobj = col.decks.get(did)
         if dobj:
-            esc = str(dobj["name"]).replace('"', '\\"')
+            esc = languages.escape_anki_search_val(str(dobj["name"]))
             _run_search(f'deck:"{esc}"')
 
     def _on_group_changed(_idx: int) -> None:
@@ -1095,13 +1138,13 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
         elif isinstance(payload, dict) and payload.get("all_did") and col is not None:
             dobj = col.decks.get(int(payload["all_did"]))
             if dobj:
-                esc = str(dobj["name"]).replace('"', '\\"')
+                esc = languages.escape_anki_search_val(str(dobj["name"]))
                 _run_search(f'deck:"{esc}"')
 
     def _on_mistakes_clicked(checked: bool = False) -> None:
         if checked:
             _sync_filter_ui("mistakes", reset_combos=True)
-            _run_search(f"tag:{clean_tag}")
+            _run_search(languages.format_tag_search(clean_tag))
         else:
             _sync_filter_ui("", reset_combos=True)
             _run_search("")
@@ -1140,7 +1183,7 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
                 row_cnt == 0 and (not cur_search or cur_search.startswith("deck:"))
             ):
                 _run_search("")
-            elif clean_tag and cur_search == f"tag:{clean_tag}":
+            elif clean_tag and cur_search in (f"tag:{clean_tag}", languages.format_tag_search(clean_tag)):
                 _sync_filter_ui("mistakes", reset_combos=True)
             elif cur_search == "-is:new":
                 _sync_filter_ui("studied", reset_combos=True)
@@ -1184,7 +1227,7 @@ def on_browser_context_menu(browser: Any, menu: Any) -> None:
     try:
         from aqt.qt import QAction
 
-        act = QAction(i18n.tr("br_ctx_detail"), menu)
+        act = QAction(app_theme.qt_text(i18n.tr("br_ctx_detail")), menu)
         qconnect(act.triggered, lambda: handler())
         menu.addAction(act)
     except Exception:
