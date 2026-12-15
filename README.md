@@ -2,7 +2,7 @@
 
 Antiempty Desk（以下简称“本软件”）基于开源项目 Anki（GNU AGPLv3）与 FSRS 算法构建，遵循 **AGPL-3.0** 协议。
 
-本软件是一款面向 Windows 桌面端的外语单词与短语学习软件（当前版本 `v1.0.1`），重构了 Anki 原版交互逻辑与界面设计，并在优化全局算法的同时增加了一些新的功能，以实现更精准的科学记忆调度和更现代化的使用体验。
+本软件是一款面向 Windows 桌面端的外语单词与短语学习软件（当前版本 `v1.0.03`），重构了 Anki 原版交互逻辑与界面设计，并在优化全局算法的同时增加了一些新的功能，以实现更精准的科学记忆调度和更现代化的使用体验。
 
 本软件完全开源免费，如有学习需求可前往：[https://github.com/Nonnametester/Antiempty-Desk](https://github.com/Nonnametester/Antiempty-Desk)，以便调用代码、查看往期版本，或者提交 Issue。
 
