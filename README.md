@@ -77,3 +77,9 @@ Antiempty-Desk/
    - `AntiemptyDesk_v1.1.0_source.zip`：纯净源码压缩包（可直接附于 GitHub Releases）
    - `update_v1.1.0.zip` 与 `version.json`：插件 OTA 增量热更新包与清单
    - `SHA256SUMS.txt`：发行文件 SHA-256 校验值
+  
+   - ## 支持作者 / 请作者喝杯咖啡
+
+Antiempty Desk 遵循 GNU AGPL-3.0 协议完全开源免费，所有功能均无任何限制。如果本软件对你的外语学习有所帮助，欢迎通过微信赞赏自愿支持作者持续维护与迭代（赞赏纯属自愿，不影响任何软件功能）：
+
+<img src="assets/sponsor_wechat.png" alt="微信赞赏码" width="240" />
