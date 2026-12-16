@@ -88,11 +88,11 @@ Antiempty Desk 遵循 GNU AGPL-3.0 协议完全开源免费，所有功能均免
 <table>
   <tr>
     <td align="center">
-      <img src="assets/sponsor_wechat.png" alt="微信赞赏码" width="210" /><br />
+      <img src="assets/docs/sponsor_wechat.png" alt="微信赞赏码" width="210" /><br />
       <sub>微信赞赏</sub>
     </td>
     <td align="center">
-      <img src="assets/sponsor_alipay.png" alt="支付宝收款码" width="210" /><br />
+      <img src="assets/docs/sponsor_alipay.png" alt="支付宝收款码" width="210" /><br />
       <sub>支付宝赞赏</sub>
     </td>
   </tr>
