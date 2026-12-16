@@ -92,7 +92,7 @@ Antiempty Desk 遵循 GNU AGPL-3.0 协议完全开源免费，所有功能均免
       <sub>微信赞赏</sub>
     </td>
     <td align="center">
-      <img src="assets/docs/sponsor_alipay.png" alt="支付宝收款码" width="210" /><br />
+      <img src="assets/docs/sponsor_alipay.jpg" alt="支付宝收款码" width="210" /><br />
       <sub>支付宝赞赏</sub>
     </td>
   </tr>
