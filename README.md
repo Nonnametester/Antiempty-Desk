@@ -78,8 +78,22 @@ Antiempty-Desk/
    - `update_v1.1.0.zip` 与 `version.json`：插件 OTA 增量热更新包与清单
    - `SHA256SUMS.txt`：发行文件 SHA-256 校验值
 
-## 支持作者 / 请作者喝杯咖啡
+## 支持作者 请作者喝杯咖啡/ Support the Author
 
-Antiempty Desk 遵循 GNU AGPL-3.0 协议完全开源免费，所有功能均免费提供且无任何限制。如果本软件对你的外语学习有所帮助，欢迎自愿支持作者持续维护与迭代：
+Antiempty Desk 遵循 GNU AGPL-3.0 协议完全开源免费，所有功能均免费提供无任何限制。如果本软件对你的生活学习有所帮助，欢迎支持作者持续维护与迭代：
 
-<img src="assets/sponsor_wechat.png" alt="微信赞赏码" width="240" />
+- **爱发电（国内网页赞助）：** https://afdian.com/a/TeCyad
+- **Ko-fi (International / Buy Me a Coffee)：** https://ko-fi.com/TeCyad
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="assets/sponsor_wechat.png" alt="微信赞赏码" width="210" /><br />
+      <sub>微信赞赏</sub>
+    </td>
+    <td align="center">
+      <img src="assets/sponsor_alipay.png" alt="支付宝收款码" width="210" /><br />
+      <sub>支付宝赞赏</sub>
+    </td>
+  </tr>
+</table>
