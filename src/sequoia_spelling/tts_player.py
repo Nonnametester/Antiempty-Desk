@@ -46,7 +46,7 @@ def _mark_host_failed(url: str) -> None:
 
 
 def _clean_sentence(text: str) -> str:
-    txt = re.sub(r"\[anki:[^\]]+\]", "", text or "")
+    txt = re.sub(r"\[(?:anki|sound):[^\]]+\]", "", text or "", flags=re.I)
     txt = re.sub(r"<[^>]+>", " ", txt)
     txt = html.unescape(txt)
     txt = re.sub(r"\s+", " ", txt).strip()
@@ -72,9 +72,9 @@ def build_tts_urls(clean_text: str, lang: str = "en") -> list[str]:
         else f"https://dict.youdao.com/dictvoice?audio={q}&le={urllib.parse.quote(le)}"
     )
     baidu_cn = f"https://fanyi.baidu.com/gettts?lan={urllib.parse.quote(bd_lan)}&text={q}&spd=3&source=web"
-    # Youdao returns HTTP 500 for Spanish (le=es); skip it for es so playback never stalls
+    # Prefer domestic routes for Spanish. Keep alternate providers for regional failures.
     if eff_lang == "es":
-        return [google_primary, google_alt, baidu_cn]
+        return [youdao_cn, baidu_cn, google_primary, google_alt]
     # For single/two-word English headwords, Youdao dictvoice type=2 serves real studio dictionary audio
     if eff_lang == "en" and 1 <= len(clean_text.split()) <= 2 and len(clean_text) <= 32:
         return [youdao_cn, google_primary, google_alt, baidu_cn]
@@ -142,7 +142,9 @@ def fetch_sentence_mp3(
                 ct = str(resp.headers.get("Content-Type") or "").lower()
                 if ct and ("text/" in ct or "html" in ct or "json" in ct):
                     continue
-                data = resp.read()
+                data = resp.read(8 * 1024 * 1024 + 1)
+                if len(data) > 8 * 1024 * 1024:
+                    continue
             if _is_valid_mp3_bytes(data):
                 tmp_path = f"{out_path}.tmp"
                 with open(tmp_path, "wb") as fh:
@@ -279,10 +281,19 @@ def speak_sentence_async(mw_ref: Any, text: str, lang: str = "en") -> None:
         play_file_safe(legacy_cached)
         return
 
+    origin = getattr(mw_ref, "col", None)
+    reviewer = getattr(mw_ref, "reviewer", None)
+    question = getattr(reviewer, "card", None) if getattr(mw_ref, "state", "") == "review" else None
+
     def _worker() -> None:
         mp3 = fetch_sentence_mp3(clean, cache_dir=target_dir, lang=eff_lang)
 
         def _on_main() -> None:
+            if getattr(mw_ref, "col", None) is not origin:
+                return
+            if question is not None and (getattr(mw_ref, "state", "") != "review"
+                    or getattr(getattr(mw_ref, "reviewer", None), "card", None) is not question):
+                return
             if mp3:
                 play_file_safe(mp3)
             else:

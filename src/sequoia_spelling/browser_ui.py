@@ -787,7 +787,7 @@ def build_word_detail_dialog(
 
     foot.addStretch(1)
     close_btn = QPushButton(app_theme.qt_text(i18n.tr("common_close")), dlg)
-    close_btn.setObjectName("sqPrimaryBtn")
+    close_btn.setObjectName("sqGhostBtn")
     qconnect(close_btn.clicked, dlg.accept)
     foot.addWidget(close_btn)
     root.addLayout(foot)
@@ -805,6 +805,43 @@ def build_word_detail_dialog(
         "toggle_mistake": _toggle_mistake,
     }
     return dlg
+
+
+def _duplicate_batches(col, decks, batch_size=300):
+    """Yield between reads. Return one representative card per distinct note, by deck language."""
+    import unicodedata
+    roots = {d["name"]: d["lang"] for d in decks if d.get("lang")}
+    langs = {int(d["id"]): roots.get(d["name"].split("::", 1)[0]) for d in col.decks.all()}
+    words, _, basic = proficiency._get_model_field_maps(col)
+    fields = {**basic, **words}
+    seen = {}
+    cursor = 0
+    while True:
+        rows = col.db.all(
+            "select c.id,c.nid,case when c.odid>0 then c.odid else c.did end,n.mid,n.flds "
+            "from cards c join notes n on n.id=c.nid where c.id>? order by c.id limit ?",
+            cursor, batch_size)
+        if not rows:
+            break
+        cursor = rows[-1][0]
+        for cid, nid, did, mid, raw in rows:
+            lang = langs.get(did)
+            if not lang or mid not in fields:
+                continue
+            idx = fields[mid]
+            parts = raw.split("\x1f", idx+1)
+            if idx >= len(parts) or len(parts[idx]) > 4096:
+                continue
+            term, _ipa = deck_registry._extract_primary_and_inline_ipa(parts[idx])
+            if not term or len(term) > 100 or not any(c.isalpha() for c in term):
+                continue
+            if mid in basic and len(term.split()) > 5:
+                continue
+            key = (lang, unicodedata.normalize("NFC", term).lower())
+            seen.setdefault(key, {}).setdefault(nid, cid)
+        yield
+    return [(f"{lang.upper()} · {term} × {len(notes)}", list(notes.values()))
+            for (lang, term), notes in sorted((k,v) for k,v in seen.items() if len(v)>1)]
 
 
 def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错") -> None:
@@ -955,7 +992,7 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
             on_open_editor=lambda: _set_editor_visible(True),
             on_changed_cb=_on_detail_changed,
         )
-        dlg.exec()
+        app_theme.exec_once(dlg)
 
     browser._sq_open_detail = _open_selected_detail
 
@@ -1004,6 +1041,9 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
     for d in decks:
         deck_combo.addItem(free_practice.short_deck_label(d["name"]), int(d["id"]))
 
+    duplicate_id = -1
+    if decks:
+        deck_combo.addItem(i18n.tr("br_duplicates"), duplicate_id)
     group_combo = app_theme.tune_combo(QComboBox(bar_widget), min_chars=10)
     group_combo.setMinimumWidth(145)
     group_combo.setMaximumWidth(240)
@@ -1052,6 +1092,39 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
     bar_lay.addWidget(detail_btn)
     bar_lay.addWidget(editor_toggle_btn)
 
+    scan_timer = QTimer(bar_widget)
+    scan_timer.setInterval(5)
+    scan = None
+
+    def _stop_scan():
+        nonlocal scan
+        scan_timer.stop()
+        scan = None
+
+    def _scan_batch():
+        if scan is None or deck_combo.currentData() != duplicate_id:
+            _stop_scan()
+            return
+        try:
+            next(scan)
+            return
+        except StopIteration as done:
+            pairs = done.value
+        except Exception:
+            pairs = None
+        _stop_scan()
+        group_combo.clear()
+        if pairs:
+            for label, cards in pairs:
+                group_combo.addItem(label, cards)
+            group_combo.setEnabled(True)
+            _on_group_changed(0)
+        else:
+            group_combo.addItem(i18n.tr("br_no_duplicates" if pairs == [] else "br_retry"))
+            _run_search("cid:0")
+
+    scan_timer.timeout.connect(_scan_batch)
+
     def _sync_filter_ui(active_chip: str = "", reset_combos: bool = False) -> None:
         mistakes_btn.blockSignals(True)
         mistakes_btn.setChecked(active_chip == "mistakes")
@@ -1060,6 +1133,7 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
         studied_btn.setChecked(active_chip == "studied")
         studied_btn.blockSignals(False)
         if reset_combos:
+            _stop_scan()
             deck_combo.blockSignals(True)
             deck_combo.setCurrentIndex(0)
             deck_combo.blockSignals(False)
@@ -1104,10 +1178,19 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
             pass
 
     def _on_deck_changed(_idx: int) -> None:
+        nonlocal scan
+        _stop_scan()
         _sync_filter_ui("")
         did = int(deck_combo.currentData() or 0)
         group_combo.blockSignals(True)
         group_combo.clear()
+        if did == duplicate_id and col is not None:
+            group_combo.addItem(i18n.tr("br_checking"))
+            group_combo.setEnabled(False)
+            group_combo.blockSignals(False)
+            scan = _duplicate_batches(col, decks)
+            scan_timer.start()
+            return
         if did <= 0 or col is None:
             group_combo.addItem(i18n.tr("br_pick_deck_first"), None)
             group_combo.setEnabled(False)
@@ -1173,6 +1256,27 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
 
     if table_view is not None and hasattr(table_view, "doubleClicked"):
         table_view.doubleClicked.connect(_open_selected_detail)
+
+    # A typed query replaces any deck/group chip. Programmatic searches keep their filters.
+    search_box = getattr(form, "searchEdit", None)
+    if search_box is not None and hasattr(search_box, "lineEdit"):
+        line = search_box.lineEdit()
+        if line is not None:
+            def _cancel_duplicate_search(*_args):
+                if deck_combo.currentData() == duplicate_id:
+                    _sync_filter_ui(reset_combos=True)
+
+            qconnect(line.textEdited, _cancel_duplicate_search)
+            def _sync_typed_search() -> None:
+                query = line.text().strip()
+                if query.startswith(("deck:", "cid:")):
+                    return
+                chip = "studied" if query == "-is:new" else ""
+                if query == languages.format_tag_search(clean_tag):
+                    chip = "mistakes"
+                _sync_filter_ui(chip, reset_combos=True)
+
+            qconnect(line.returnPressed, _sync_typed_search)
 
     def _ensure_initial_listing() -> None:
         try:

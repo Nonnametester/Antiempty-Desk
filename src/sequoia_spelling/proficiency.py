@@ -66,6 +66,23 @@ def load_proficiency() -> dict[str, Any]:
             return base
         if isinstance(raw.get("words"), dict):
             base["words"] = raw["words"]
+        # Optional evidence is validated separately so an old or malformed window
+        # cannot invalidate the user's existing mastery records.
+        for field in ("attempts", "language_cal", "task_history", "delayed"):
+            values = raw.get(field)
+            if not isinstance(values, dict):
+                continue
+            for lang, groups in values.items():
+                if lang not in languages.SUPPORTED_LANGS or not isinstance(groups, dict):
+                    continue
+                if field == "language_cal":
+                    clean = {key:val for key,val in groups.items() if key in base["cal"]
+                             and isinstance(val,(float,int)) and .65 <= val <= 1.35}
+                else:
+                    valid = ("short","medium","long") if field in ("attempts","delayed") else ("blind","context","syllable")
+                    clean = {key:dict([(w,b) for w,b in items.items() if isinstance(b,bool)][-64:])
+                             for key,items in groups.items() if key in valid and isinstance(items,dict)}
+                base.setdefault(field, {})[lang] = clean
         if isinstance(raw.get("phrases"), dict):
             base["phrases"].update(raw["phrases"])
         if isinstance(raw.get("cal"), dict):
@@ -90,7 +107,7 @@ def save_proficiency(data: dict[str, Any]) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp_path = f"{path}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2)
+            fh.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
         os.replace(tmp_path, path)
         _cache_path = path
         _cache_mtime = float(os.path.getmtime(path))
@@ -122,7 +139,7 @@ def fsrs_maturity(
         s = float(ivl)
     if s <= 0.0:
         return 0.0
-    base = 100.0 * (1.0 - math.exp(-s / 12.0))
+    base = 100.0 * (1.0 - math.exp(-s / 14.0))
     d_val = float(difficulty or 5.0)
     d_factor = max(0.70, min(1.06, 1.0 - 0.03 * max(0.0, d_val - 5.0)))
     l_factor = max(0.72, 1.0 - 0.04 * max(0, int(lapses or 0)))
@@ -170,8 +187,106 @@ def _extract_card_fsrs(card: Any) -> tuple[float, float, float, int, int, int]:
     return s, d, dec, lrt, ivl, lapses
 
 
-def _word_key(word: str) -> str:
-    return str(word or "").strip().lower()
+def _word_key(word: str, lang: str = "en") -> str:
+    text = str(word or "").strip().lower()
+    # Original unqualified records remain readable via the English compatibility path.
+    return f"{lang}\x1f{text}" if text and lang in languages.SUPPORTED_LANGS and lang != "en" else text
+
+
+def _deck_word_lang(col, did, word, cache):
+    from types import SimpleNamespace
+    script = languages.detect_script_or_lang(word)
+    if script in ("ru", "ar", "ja", "ko"):
+        return script
+    if did not in cache:
+        cache[did] = languages.resolve_card_language(col, card=SimpleNamespace(did=did), primary_text="")
+    if script == "zh":
+        return "ja" if cache[did] == "ja" else "zh"
+    return cache[did] if cache[did] != "en" else (languages.detect_text_language(word) or "en")
+
+
+def _calibration(data, lang):
+    if lang == "en":
+        return data.setdefault("cal", {})
+    return data.setdefault("language_cal", {}).setdefault(lang, {})
+
+
+def _band(word):
+    n = sum(c.isalpha() for c in word)
+    return "short" if n <= 5 else "medium" if n <= 8 else "long"
+
+
+def _observe_attempt(data, lang, word, success, mode=None):
+    # Bound each window and replace repeats so a drill cannot dominate the sample.
+    key = word.strip().lower()
+    def remember(field, group):
+        window = data.setdefault(field, {}).setdefault(lang, {}).setdefault(group, {})
+        window.pop(key, None)
+        window[key] = bool(success)
+        while len(window) > 64:
+            window.pop(next(iter(window)))
+    remember("attempts", _band(word))
+    if mode in ("blind", "syllable", "context"):
+        remember("task_history", mode)
+
+
+def _deck_id(card):
+    return str(getattr(card, "odid", 0) or getattr(card, "did", 0) or "")
+
+
+def _local_record(rec, did):
+    # Keep legacy evidence until the first explicitly scoped observation.
+    scopes = (rec or {}).get("decks")
+    if not did or not isinstance(scopes, dict) or not scopes:
+        return rec
+    item = scopes.get(str(did))
+    return item if isinstance(item, dict) else {}
+
+
+def _delayed_attempt(data, rec, lang, word, passed, now):
+    # Only the first independent answer after a 20–48 h gap counts.
+    prev = rec.get("independent_at")
+    rec["independent_at"] = now
+    if not isinstance(prev, (float,int)) or not 20*3600 <= now-prev <= 48*3600:
+        return
+    window = data.setdefault("delayed",{}).setdefault(lang,{}).setdefault(_band(word),{})
+    key = word.strip().lower()
+    window.pop(key,None)
+    window[key] = bool(passed)
+    while len(window)>64:
+        window.pop(next(iter(window)))
+
+
+def _retention_adjustment(data, lang, word):
+    sample = data.get("delayed",{}).get(lang,{}).get(_band(word),{})
+    if len(sample)<8:
+        return 0.
+    rate = (sum(sample.values())+2)/(len(sample)+4)
+    return max(-.18,min(.04,(rate-.75)*.35))
+
+
+def _task_ready(data, lang, mode):
+    """Do not escalate on a handful of answers or punish one failed drill."""
+    history = data.get("task_history", {}).get(lang, {}).get(mode, {})
+    return len(history) < 8 or (sum(history.values())+2)/(len(history)+4) >= .55
+
+
+def _first_task(data, lang, word, audio, cfg):
+    """Estimate readiness for a test, never credit a word before an answer."""
+    if cfg.get("_lighter") or cfg.get("smart_guided"):
+        return "shadow"
+    window = data.get("attempts", {}).get(lang, {}).get(_band(word), {})
+    if len(window) < 12:
+        return "shadow"
+    regularity, length = analyze_word_traits(word, lang)
+    confidence = (sum(window.values()) + 2) / (len(window) + 4)
+    confidence += _retention_adjustment(data,lang,word)
+    confidence -= max(0, .8 - regularity) * .35 + length * .08
+    if confidence >= .82 and audio and not cfg.get("smart_focus") and _task_ready(data, lang, "blind"):
+        return "blind"
+    if confidence >= .67:
+        return "syllable" if audio else "off"
+    return "shadow"
 
 
 def _ensure_word_rec(data: dict[str, Any], wkey: str) -> dict[str, Any]:
@@ -235,14 +350,20 @@ def _apply_axis_delta(
         elif eff_delta > 0:
             rec[err_key] = max(0, streak - 1)
     if obs <= 0:
-        new_val = 48.0 + eff_delta
+        # Anchor initial observation realistically to FSRS stability instead of a flat 48% midpoint
+        # so brand-new words (~20-35%) clearly separate from consolidating (~55-75%) and mature (~80-96%) words.
+        init_anchor = min(55.0, 18.0 + 0.45 * fsrs_maturity(stability))
+        new_val = init_anchor + eff_delta
     else:
         cur = _decayed_axis(rec, axis, now, stability, decay)
         if eff_delta >= 0:
-            new_val = cur + eff_delta * (1.0 - 0.35 * (cur / 100.0))
+            new_val = cur + eff_delta * (1.0 - 0.25 * (cur / 100.0))
         else:
             new_val = cur + eff_delta
-    rec[axis] = round(max(0.0, min(float(soft_cap), new_val)), 2)
+    # Copying can reinforce a weak skill, but should never clamp a stronger
+    # independent spelling score down to the copy ceiling.
+    ceiling = max(float(soft_cap), cur) if obs > 0 and eff_delta >= 0 else float(soft_cap)
+    rec[axis] = round(max(0.0, min(ceiling, new_val)), 2)
     rec[obs_key] = obs + 1
     rec[ts_key] = round(now, 2)
 
@@ -271,15 +392,16 @@ def _apply_study_to_record(
     ease: int | None = None,
     card: Any = None,
     weight: float = 1.0,
+    lang: str = "en",
 ) -> None:
-    wkey = _word_key(word)
+    wkey = _word_key(word, lang)
     if not wkey:
         return
     w = max(0.1, float(weight))
     s, dec_d, dec, _lrt, ivl, _lps = _extract_card_fsrs(card)
     stab = max(s, float(ivl) if ivl > 0 else 4.0)
     rec = _ensure_word_rec(data, wkey)
-    cal = data.setdefault("cal", {"r_to_l": 1.0, "r_to_s": 1.0, "s_to_l": 1.0})
+    cal = _calibration(data, lang)
     now = time.time()
 
     ease_map_off = {4: 16.0, 3: 12.0, 2: 3.0, 1: -16.0}
@@ -298,6 +420,10 @@ def _apply_study_to_record(
         _apply_axis_delta(rec, "s", sd, stab, dec, now_ts=now)
         _apply_axis_delta(rec, "l", sd * 0.35, stab, dec, now_ts=now, is_primary=False)
         _calibrate_transfer(cal, rec, "s", str(outcome) == "pass")
+    elif mode == "context":
+        sd = {"pass":20.0, "corrected":6.0, "fail":-15.0}.get(str(outcome),0.0)*w
+        _apply_axis_delta(rec, "s", sd, stab, dec, now_ts=now)
+        _apply_axis_delta(rec, "r", sd*0.3, stab, dec, now_ts=now, is_primary=False)
     elif mode == "blind":
         sp_map = {"pass": 24.0, "corrected": 7.0, "fail": -16.0}
         sd = sp_map.get(str(outcome or "pass"), 7.0) * w
@@ -318,10 +444,31 @@ def record_study_event(
     ease: int | None = None,
     card: Any = None,
     weight: float = 1.0,
+    error_kind: str = "",
+    lang: str = "en",
 ) -> dict[str, Any]:
     """Update exact reading/spelling/listening axis scores in real time from a review/practice event."""
     data = load_proficiency()
-    _apply_study_to_record(data, word, mode=mode, outcome=outcome, ease=ease, card=card, weight=weight)
+    _apply_study_to_record(data, word, mode=mode, outcome=outcome, ease=ease, card=card, weight=weight, lang=lang)
+    rec = _ensure_word_rec(data, _word_key(word, lang))
+    did = _deck_id(card)
+    if did:
+        if not isinstance(rec.get("decks"),dict):
+            rec["decks"] = {}
+        local = _local_record(rec,did) if rec["decks"] else {}
+        scoped = {"words":{_word_key(word,lang):local}} if local else {}
+        _apply_study_to_record(scoped,word,mode=mode,outcome=outcome,ease=ease,card=card,weight=weight,lang=lang)
+        rec["decks"][did] = scoped["words"][_word_key(word,lang)]
+        rec = rec["decks"][did]
+    rec["lang"] = lang
+    if mode in ("blind", "context", "syllable") and outcome in ("pass", "corrected", "fail"):
+        _observe_attempt(data, lang, word, outcome == "pass", mode)
+        _delayed_attempt(data, rec, lang, word, outcome=="pass", time.time())
+    if error_kind in ("drop","add","swap","sub","listen","confuse"):
+        rec["last_error"] = error_kind
+    elif ((mode != "shadow" and outcome == "pass" and rec.get("last_error") != "listen")
+          or (mode == "listen" and ease in (3,4) and rec.get("last_error") == "listen")):
+        rec.pop("last_error",None)
     save_proficiency(data)
     return data
 
@@ -349,7 +496,6 @@ def record_quiz_batch(
     """Update Reading, Spelling, or Listening strictly per question type after quiz/exam submission."""
     data = load_proficiency()
     w = 1.25 if is_exam else 1.0
-    cal = data.setdefault("cal", {"r_to_l": 1.0, "r_to_s": 1.0, "s_to_l": 1.0})
     now = time.time()
 
     r_deltas = {"correct": 18.0, "wrong": -16.0, "skipped": -8.0, "trap_caught": 22.0, "trap_failed": -28.0}
@@ -361,12 +507,17 @@ def record_quiz_batch(
     for r in results:
         it = r.get("item") or {}
         word = str(it.get("word") or r.get("word") or "").strip()
-        wkey = _word_key(word)
+        lang = it.get("lang") or r.get("lang") or "en"
+        cal = _calibration(data, lang)
+        wkey = _word_key(word, lang)
         if not wkey:
             continue
         rec = _ensure_word_rec(data, wkey)
         qtype = str(r.get("qtype") or it.get("qtype") or "en_to_cn")
         out = str(r.get("outcome", "skipped"))
+        rec["lang"] = lang
+        if qtype in ("dictation", "cn_to_en", "blind_dict") and out in ("correct", "wrong"):
+            _observe_attempt(data, lang, word, out == "correct")
         stab = max(4.0, float(it.get("ivl", 0) or 4.0))
         dec = 0.154
 
@@ -472,10 +623,10 @@ def evaluate_word_mastery(
     if err_l >= 2:
         l_inf *= max(0.45, 1.0 - 0.15 * (err_l - 1))
 
-    # Smooth empirical vs prior blend
-    a_r = obs_r / (obs_r + 1.5)
-    a_s = obs_s / (obs_s + 1.5)
-    a_l = obs_l / (obs_l + 1.5)
+    # Smooth empirical vs prior blend (stronger FSRS anchor on first 1-2 reviews, empirical dominates at 4+)
+    a_r = obs_r / (obs_r + 2.0)
+    a_s = obs_s / (obs_s + 2.0)
+    a_l = obs_l / (obs_l + 2.0)
 
     r_eff = max(0.0, min(100.0, a_r * r_dir + (1.0 - a_r) * r_inf))
     s_eff = max(0.0, min(100.0, a_s * s_dir + (1.0 - a_s) * s_inf))
@@ -489,7 +640,7 @@ def evaluate_word_mastery(
     if err_l >= 2 or (obs_l >= 1 and round(l_eff) < 45):
         weak_axes.append("listening")
 
-    composite = round(0.85 * (0.35 * r_eff + 0.35 * s_eff + 0.30 * l_eff) + 0.15 * fsrs_mat)
+    composite = round(0.75 * (0.35 * r_eff + 0.35 * s_eff + 0.30 * l_eff) + 0.25 * fsrs_mat)
     return {
         "word": word,
         "reading": round(r_eff),
@@ -516,20 +667,21 @@ def _collect_studied_words_fsrs(col: Any) -> tuple[dict[str, tuple[str, tuple[fl
         return words_fsrs, phrase_studied
     try:
         word_ords, eng_ords, basic_ords = _get_model_field_maps(col)
+        deck_langs = {}
         target_mids = set(word_ords.keys()) | set(basic_ords.keys())
         for ntid in target_mids:
             ord_i = word_ords[ntid] if ntid in word_ords else basic_ords[ntid]
             is_basic = ntid in basic_ords
             rows = col.db.all(
                 """
-                SELECT n.flds, c.ivl, c.lapses, c.data
+                SELECT n.flds, c.ivl, c.lapses, c.data, case when c.odid>0 then c.odid else c.did end
                 FROM cards c
                 JOIN notes n ON n.id = c.nid
                 WHERE n.mid = ? AND c.reps > 0
                 """,
                 int(ntid),
             )
-            for flds_raw, ivl_raw, lapses_raw, data_raw in rows:
+            for flds_raw, ivl_raw, lapses_raw, data_raw, did in rows:
                 parts = str(flds_raw or "").split("\x1f")
                 if int(ord_i) >= len(parts):
                     continue
@@ -554,8 +706,8 @@ def _collect_studied_words_fsrs(col: Any) -> tuple[dict[str, tuple[str, tuple[fl
                         alt_w2 = deck_registry._strip_plain(parts[alt_ord])
                         if deck_registry.is_pure_cjk_meaning(word) and deck_registry.is_pure_cjk_meaning(alt_w2):
                             continue
-                wkey = _word_key(word)
-                if not wkey or len(wkey) > 40:
+                wkey = _word_key(word, _deck_word_lang(col, did, word, deck_langs))
+                if not wkey or len(word) > 40:
                     continue
                 s, d, dec, lrt = 0.0, 5.0, 0.154, 0
                 if data_raw:
@@ -704,6 +856,7 @@ _MODE_STEADY_MINS: dict[str, float] = {
     "shadow": 1.25,
     "syllable": 1.45,
     "blind": 1.70,
+    "context": 1.65,
 }
 
 _SCRIPT_EFFORT_MULT: dict[str, float] = {
@@ -1002,11 +1155,15 @@ def compute_learner_profile(
     for wkey in all_keys:
         rec = stored_words.get(wkey)
         fsrs_info = words_fsrs.get(wkey)
-        word_disp = fsrs_info[0] if fsrs_info is not None else wkey
+        word_disp = fsrs_info[0] if fsrs_info is not None else wkey.split("\x1f", 1)[-1]
         fsrs_tuple = fsrs_info[1] if fsrs_info is not None else (0.0, 5.0, 0.154, 0, 0, 0)
         det_wlang = languages.detect_script_or_lang(word_disp)
         eff_wlang = det_wlang if det_wlang in ("ja", "ko", "ru", "zh", "ar") else plan_tlang
-        ev = evaluate_word_mastery(word_disp, rec=rec, fsrs_state=fsrs_tuple, cal=cal, now_ts=now, lang=eff_wlang)
+        if "\x1f" in wkey:
+            eff_wlang = wkey.split("\x1f", 1)[0]
+        elif rec and rec.get("lang"):
+            eff_wlang = rec["lang"]
+        ev = evaluate_word_mastery(word_disp, rec=rec, fsrs_state=fsrs_tuple, cal=_calibration(data, eff_wlang), now_ts=now, lang=eff_wlang)
         word_evals.append(ev)
 
     if not word_evals:
@@ -1066,6 +1223,8 @@ def compute_learner_profile(
         )
     )
     profile = {
+        "delayed_recall": {lang:{band:{"correct":sum(win.values()),"total":len(win)}
+                           for band,win in bands.items()} for lang,bands in data.get("delayed",{}).items()},
         "studied_words": n,
         "reading_pct": reading_pct,
         "spelling_pct": spelling_pct,
@@ -1116,6 +1275,140 @@ def _get_model_field_maps(col: Any) -> tuple[dict[int, int], dict[int, int], dic
     except Exception:
         pass
     return word_ords, eng_ords, basic_ords
+
+
+def choose_practice_mode(scores: dict[str, Any], audio: bool) -> str:
+    """Select an existing renderer. No change to the user's mode or scheduling."""
+    axes = ["spelling", "reading"] + (["listening"] if audio else [])
+    if not any(scores.get("obs_" + k[0], 0) for k in axes):
+        return "syllable" if audio else "shadow"
+    weak = [k for k in axes if k in scores.get("weak_axes", ())]
+    target = min(weak or axes, key=lambda k: scores[k])
+    if target == "reading":
+        return "off"
+    if target == "listening":
+        return "listen"
+    if not audio and scores["spelling"] >= 65:
+        return "off"  # Copy practice has a 65-point ceiling.
+    if not audio or scores["spelling"] < 25:
+        return "shadow"
+    return "blind" if min(scores["listening"], scores["spelling"]) >= 60 else "syllable"
+
+
+def practice_mode(word: str, card: Any, lang: str, audio: bool, *, mixed: bool = False, cfg: dict[str, Any] | None = None) -> str:
+    # A new card must not inherit a homograph's difficulty on its first exposure.
+    if (cfg and cfg.get("_introduce") and getattr(card, "type", None) == 0
+            and getattr(card, "reps", None) == 0):
+        return _first_task(load_proficiency(), lang, word, audio, cfg)
+    data = load_proficiency()
+    try:
+        focus = bool(cfg and cfg.get("smart_focus"))
+        mixed = mixed and not focus
+        rec = _local_record(data["words"].get(_word_key(word, lang)),_deck_id(card)) or {}
+        stability, difficulty, decay, _, interval, lapses = _extract_card_fsrs(card)
+        last = max(float(rec.get("ts_"+a,0) or 0) for a in "rsl")
+        scores = evaluate_word_mastery(word, rec, (stability,difficulty,decay,last,interval,lapses),
+                                       _calibration(data, lang), lang=lang)
+        if cfg:
+            context = cfg.get("_context_available",False)
+            problem = rec.get("last_error")
+            if cfg.get("_lighter"):
+                return "shadow" if problem or scores["spelling"]<55 else "off"
+            if problem=="listen" and audio:
+                return "listen"
+            if context and problem=="confuse":
+                return "context"
+            if problem in ("drop","add","swap","sub"):
+                return "syllable"
+            if last and fsrs_retrievability(max(0,time.time()-last)/86400,stability,decay)<0.75:
+                return "syllable" if audio or context else "shadow"
+            if not focus and context and _task_ready(data, lang, "context") and (scores["obs_s"] and scores["spelling"]>=55 and
+                             "listening" not in scores["weak_axes"] and
+                             (int(getattr(card,"id",0))+int(getattr(card,"reps",0)))%3==0):
+                return "context"
+        if cfg:
+            profile = get_plan_profile(cfg)
+            weights = profile["weights"]
+            pref = {"blind":"spelling","syllable":"spelling","shadow":"spelling",
+                    "listen":"listening","off":"reading"}.get(profile.get("rec_mode"))
+            possible = ["spelling", "reading"] + (["listening"] if audio else [])
+            weak = [k for k in possible if k in scores["weak_axes"]]
+            if any(scores["obs_"+k[0]] for k in possible):
+                def priority(k: str) -> float:
+                    return (100 - scores[k]) * (0.75 + weights[k]) + 3 * (k == pref)
+                best = max(weak or possible, key=priority)
+                if mixed and not weak:
+                    seed = int(getattr(card, "id", 0)) + int(getattr(card, "reps", 0))
+                    close = [k for k in possible if priority(best) - priority(k) <= 8]
+                    best = close[seed % len(close)]
+                scores["weak_axes"] = [best]
+            elif not mixed:
+                if pref == "reading":
+                    return "off"
+                if pref == "listening" and audio:
+                    return "listen"
+                if profile.get("rec_mode") == "shadow":
+                    return "shadow"
+        if mixed and not scores["weak_axes"]:
+            # Vary fresh items and close scores only. Keep the same task on a redraw.
+            seed = int(getattr(card, "id", 0)) + int(getattr(card, "reps", 0))
+            if not any(scores.get(k) for k in ("obs_s", "obs_l", "obs_r")):
+                choices = ("syllable", "shadow", "off") if audio else ("shadow", "off")
+                return choices[seed % len(choices)]
+            axes = ["reading", "spelling"] + (["listening"] if audio else [])
+            low = min(scores[k] for k in axes)
+            close = [k for k in axes if scores[k] <= low + 8]
+            scores["weak_axes"] = [close[seed % len(close)]]
+        selected = choose_practice_mode(scores, audio)
+        if selected == "blind" and not _task_ready(data, lang, "blind"):
+            return "syllable"
+        return selected
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        return "syllable" if audio else "shadow"
+
+
+def weak_practice_cards(col: Any, cids: list[int], limit: int) -> list[int]:
+    """Rank observed weaknesses in the requested scope without loading individual cards."""
+    import heapq
+    words = load_proficiency()["words"]
+    if not words or not cids or limit <= 0:
+        return []
+    strict, _, basic = _get_model_field_maps(col)
+    ords = {**basic, **strict}
+    ranked = {}
+    deck_langs = {}
+    for start in range(0, len(cids), 500):
+        ids = ",".join(str(int(cid)) for cid in cids[start:start + 500])
+        rows = col.db.all(
+            "select c.id,n.mid,n.flds,case when c.odid>0 then c.odid else c.did end from cards c join notes n on c.nid=n.id "
+            f"where c.id in ({ids}) order by c.id")
+        for cid, mid, fields, did in rows:
+            idx = ords.get(mid)
+            if idx is None:
+                continue
+            parts = fields.split("\x1f", idx + 1)
+            if idx >= len(parts):
+                continue
+            raw = parts[idx]
+            key = _word_key(raw)
+            if key not in words and any(ch in raw for ch in "<&[/\\\n"):
+                key = _word_key(deck_registry._extract_primary_and_inline_ipa(raw)[0])
+            text = key
+            key = _word_key(text, _deck_word_lang(col, did, text, deck_langs))
+            rec = _local_record(words.get(key),did)
+            if not isinstance(rec, dict) or key in ranked or not 0 < len(text) <= 40:
+                continue
+            if mid in basic and deck_registry.classify_text_as_english_kind(text) != "word":
+                continue
+            try:
+                observed = [k for k in "rsl" if int(rec.get("obs_" + k, 0)) > 0 and k in rec]
+                weak = [(int(rec.get("err_" + k, 0)), float(rec[k])) for k in observed]
+            except (ValueError, TypeError, OverflowError):
+                continue
+            eligible = [(-errors, score, cid) for errors, score in weak if errors >= 2 or score < 45]
+            if eligible:
+                ranked[key] = min(eligible)
+    return [row[2] for row in heapq.nsmallest(limit, ranked.values())]
 
 
 def evaluate_card_or_note(col: Any, item_id: int, is_note: bool = False) -> dict[str, Any] | None:
@@ -1243,7 +1536,7 @@ def evaluate_card_or_note(col: Any, item_id: int, is_note: bool = False) -> dict
 
         lang = languages.resolve_card_language(col, card=card_obj, primary_text=text_val)
         data = load_proficiency()
-        rec = (data.get("words") or {}).get(_word_key(text_val))
+        rec = _local_record((data.get("words") or {}).get(_word_key(text_val, lang)),_deck_id(card_obj))
         has_obs = bool(rec and (int(rec.get("obs_r", 0)) + int(rec.get("obs_s", 0)) + int(rec.get("obs_l", 0))) > 0)
         if reps_i <= 0 and not has_obs:
             reg, _ = analyze_word_traits(text_val, lang=lang)
@@ -1267,7 +1560,7 @@ def evaluate_card_or_note(col: Any, item_id: int, is_note: bool = False) -> dict
                 "ortho_regularity": reg,
             }
 
-        cal = data.get("cal") or {"r_to_l": 1.0, "r_to_s": 1.0, "s_to_l": 1.0}
+        cal = _calibration(data, lang)
         ev = evaluate_word_mastery(text_val, rec=rec, fsrs_state=(s, d, dec, lrt, ivl_i, lps_i), cal=cal, lang=lang)
         ev["lang"] = lang
         ev["is_studied"] = True
@@ -1279,3 +1572,4 @@ def evaluate_card_or_note(col: Any, item_id: int, is_note: bool = False) -> dict
         return ev
     except Exception:
         return None
+

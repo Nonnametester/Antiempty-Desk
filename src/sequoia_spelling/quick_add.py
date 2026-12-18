@@ -463,7 +463,8 @@ def _backfill_audio_async(mw_ref: Any, note_info: dict[str, Any]) -> None:
     if taskman is None or not hasattr(taskman, "run_on_main"):
         return
     try:
-        media_dir = mw_ref.col.media.dir()
+        source_col = mw_ref.col
+        media_dir = source_col.media.dir()
     except Exception:
         return
     nid = int(note_info.get("nid") or 0)
@@ -479,10 +480,12 @@ def _backfill_audio_async(mw_ref: Any, note_info: dict[str, Any]) -> None:
         if not audio_tag:
             return
         cur_col = getattr(mw_ref, "col", None)
-        if cur_col is None:
+        if cur_col is not source_col:
             return
         try:
             note = cur_col.get_note(nid)
+            if not w_field or w_field not in note or str(note[w_field]).strip() != clean_word:
+                return
             changed = False
             if au_field and au_field in note and not str(note[au_field] or "").strip():
                 note[au_field] = audio_tag
@@ -592,10 +595,13 @@ def build_quick_add_dialog(
     lang_combo.setCurrentIndex(l_idx)
 
     word_row = QHBoxLayout()
+    word_row.setSpacing(8)
     word_edit = QLineEdit(form_card)
+    word_edit.setClearButtonEnabled(True)
     word_edit.setPlaceholderText(i18n.tr("qa_ph_word"))
     lookup_btn = QPushButton(app_theme.qt_text(i18n.tr("qa_lookup")), form_card)
     lookup_btn.setObjectName("sqSoftBtn")
+    lookup_btn.setMinimumHeight(34)
     lookup_btn.setAutoDefault(False)
     lookup_btn.setDefault(False)
     word_row.addWidget(word_edit, 1)
@@ -641,17 +647,21 @@ def build_quick_add_dialog(
     btn_row.addWidget(save_btn)
     root.addLayout(btn_row)
 
+    source_collection = getattr(mw, "col", None)
     dup_confirmed = {"word": ""}
     dialog_state = {"closed": False, "looking_up": False}
     qconnect(dlg.finished, lambda _r: dialog_state.__setitem__("closed", True))
 
-    def _apply_lookup_result(info: dict[str, str], on_done: Callable[[], None] | None = None) -> None:
+    def _apply_lookup_result(info: dict[str, str], request: tuple[str, str], on_done: Callable[[], None] | None = None) -> None:
         dialog_state["looking_up"] = False
         if dialog_state["closed"]:
             return
         lookup_btn.setEnabled(True)
         lookup_btn.setText(app_theme.qt_text(i18n.tr("qa_lookup")))
 
+        if (word_edit.text().strip(), str(lang_combo.currentData() or "en")) != request:
+            status_lbl.clear()
+            return
         filled = False
         if info.get("meaning_cn") and not meaning_edit.text().strip():
             meaning_edit.setText(info["meaning_cn"])
@@ -714,12 +724,12 @@ def build_quick_add_dialog(
                         info = lookup_word_online(w, lang=chosen_lang)
                     except Exception:
                         info = {}
-                taskman.run_on_main(lambda: _apply_lookup_result(info, on_done))
+                taskman.run_on_main(lambda: _apply_lookup_result(info, (w, chosen_lang), on_done))
 
             threading.Thread(target=_worker, daemon=True).start()
         else:
             info = lookup_word_online(w, lang=chosen_lang)
-            _apply_lookup_result(info, on_done)
+            _apply_lookup_result(info, (w, chosen_lang), on_done)
 
     def _do_save_word() -> None:
         w = word_edit.text().strip()
@@ -730,7 +740,7 @@ def build_quick_add_dialog(
             status_lbl.setText(i18n.tr("qa_err_req"))
             (word_edit if not w else meaning_edit).setFocus()
             return
-        if mw is None or getattr(mw, "col", None) is None:
+        if source_collection is None or getattr(mw, "col", None) is not source_collection:
             status_lbl.setStyleSheet(f"color: {app_theme.status_color('err')}; font-size: 12px;")
             status_lbl.setText(i18n.tr("qa_err_no_col"))
             return
@@ -798,6 +808,7 @@ def build_quick_add_dialog(
             return
         _do_save_word()
 
+    qconnect(word_edit.textEdited, lambda _text: dup_confirmed.update(word=""))
     qconnect(lookup_btn.clicked, lambda: _on_lookup())
     qconnect(word_edit.returnPressed, lambda: _on_lookup())
     qconnect(meaning_edit.returnPressed, _on_save)
@@ -818,4 +829,4 @@ def open_quick_add_dialog(
     cfg: dict[str, Any] | None = None,
 ) -> None:
     dlg = build_quick_add_dialog(on_saved_cb=on_saved_cb, cfg=cfg)
-    dlg.exec()
+    app_theme.exec_once(dlg)

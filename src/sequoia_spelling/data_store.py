@@ -313,7 +313,7 @@ def _load_gloss_store_locked(mw_ref: Any = None) -> tuple[str, dict[str, dict[st
     return path, _GLOSS_MEM_DATA
 
 
-def _save_gloss_store_locked(path: str, data: dict[str, dict[str, dict[str, str]]]) -> None:
+def _save_gloss_store_locked(path: str, data: dict[str, dict[str, dict[str, str]]]) -> bool:
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
     except Exception:
@@ -330,6 +330,8 @@ def _save_gloss_store_locked(path: str, data: dict[str, dict[str, dict[str, str]
                 os.remove(tmp)
         except Exception:
             pass
+        return False
+    return True
 
 
 def get_cached_gloss(
@@ -376,6 +378,7 @@ def set_cached_gloss_batch(
     with _GLOSS_LOCK:
         path, store = _load_gloss_store_locked(mw_ref)
         bucket = store.setdefault(l_code, {})
+        previous = dict(bucket)
         wrote = 0
         for raw_k, rec in mapping.items():
             key = str(raw_k or "").strip()
@@ -393,8 +396,10 @@ def set_cached_gloss_batch(
                 "src_hash": sh or str(prev.get("src_hash") or ""),
             }
             wrote += 1
-        if wrote > 0:
-            _save_gloss_store_locked(path, store)
+        if wrote > 0 and not _save_gloss_store_locked(path, store):
+            bucket.clear()
+            bucket.update(previous)
+            return 0
         return wrote
 
 

@@ -8,8 +8,9 @@ import re
 import urllib.parse
 
 if __package__:
-    from . import i18n, languages
+    from . import app_theme, i18n, languages
 else:
+    import app_theme
     import i18n
     import languages
 
@@ -26,6 +27,18 @@ def _build_word_regex(word: str) -> re.Pattern[str] | None:
         pattern_str += r"(?:s|es|ed|ing|d|er|est)?"
     pattern_str += r"\b"
     return re.compile(pattern_str, re.I)
+
+
+def context_prompt(example: str, word: str) -> str:
+    """Accept an exact surface form only. Never ask for an inflection we cannot grade."""
+    clean = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>|\[sound:[^\]]+\]", " ", example or ""))).strip()
+    if not word or len(clean)>340 or len(word)<2:
+        return ""
+    pattern = re.compile(r"(?<!\w)" + re.escape(word) + r"(?!\w)", re.I)
+    rest = pattern.sub("", clean)
+    if rest == clean or len(rest.strip()) < 5 or word.lower() in rest.lower():
+        return ""
+    return '<span class="sq-blank">______</span>'.join(html.escape(t) for t in pattern.split(clean))
 
 
 def mask_sentence_text(sentence: str, word: str) -> str:
@@ -156,6 +169,32 @@ body {
   max-width: 680px !important;
   margin: 0 auto !important;
   padding: 0 !important;
+}
+/* Only the reviewer owns #qa. Long content starts at the top and scrolls normally. */
+#qa:has(.sq-stage, .sq-back-sheet, .sq-phrase-sheet, .sq-off-bar) {
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
+  min-height: calc(100vh - 12px);
+  padding-bottom: clamp(18px, 7vh, 74px);
+  padding-top: 12px;
+  box-sizing: border-box;
+}
+#qa > :is(.sq-stage,.sq-back-sheet,.sq-phrase-sheet,.sq-off-bar) {
+  flex: none;
+  width: 100%;
+  text-align: start;
+}
+#qa .sq-stage, #qa .sq-back-sheet {overflow-wrap:anywhere}
+#qa .sq-stage .sq-seg {min-width:0}
+#qa .sq-off-bar {justify-content:center;align-items:center;flex-wrap:wrap;gap:8px;margin:0 auto 10px}
+#qa .sq-off-bar .sq-seg {margin:0}
+#qa:has(.sq-off-bar) {padding-bottom:clamp(22px,9vh,92px)}
+#qa .sq-off-bar .sq-audio-chip {margin:0}
+#qa .sq-back-sheet .back-header {flex-wrap:wrap}
+#qa .sq-stage .sq-tools {flex-wrap:wrap}
+@media (max-height:520px) {
+  #qa:has(.sq-stage, .sq-back-sheet, .sq-phrase-sheet, .sq-off-bar) {padding-block:4px}
 }
 /* Modernize Anki's built-in .replay-button globally */
 .replay-button {
@@ -370,6 +409,7 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
 .sq-meaning-card .pos-row {
   margin: 3px 0;
 }
+.sq-info-slot[data-context="1"]:not(.peeking) {height:0;margin:0;}
 .sq-info-slot {
   position: relative;
   height: 32px;
@@ -529,6 +569,8 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   color: var(--sq-ok);
   transform: scale(1.05);
 }
+.sq-recalling .sq-ghost { display: none; }
+.sq-recalling .sq-tile.sq-cur.has-ghost::after { display: block; }
 .sq-ghost {
   color: var(--sq-faint);
   opacity: 0.55;
@@ -573,6 +615,7 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   box-shadow: 0 0 0 3px var(--sq-accent-soft);
 }
 .sq-diff-box {
+  overflow-wrap: anywhere;
   font-size: 18px;
   font-weight: 700;
   letter-spacing: 1px;
@@ -582,6 +625,7 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   border: 1px solid var(--sq-border);
 }
 .sq-diff-ok { color: var(--sq-ok); }
+.sq-diff-fix { color: var(--sq-ok); border-bottom: 2px solid currentColor; }
 .sq-diff-bad { color: var(--sq-err); text-decoration: line-through; margin-right: 2px; }
 
 .sq-actions-row {
@@ -606,6 +650,11 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease;
 }
+#sq-pending[hidden] { display:none !important; }
+#sq-pending { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:4px 8px; font-size:13px; color:var(--sq-muted); margin:6px auto; }
+#sq-pending #sq-confirm-reveal { color:var(--sq-accent) !important; background:var(--sq-accent-soft) !important; }
+#sq-panel #sq-retry[hidden] { display:none !important; }
+#sq-panel #sq-retry { background:var(--sq-accent-soft) !important; color:var(--sq-accent) !important; }
 .sq-ghost-btn:hover,
 .fancy button.sq-ghost-btn:hover {
   border-color: transparent !important;
@@ -685,6 +734,14 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   line-height: 1.8;
 }
 
+@media(max-width:460px) {
+  #qa .sq-topbar .sq-seg, #qa .sq-off-bar .sq-seg {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); width:100%;
+  }
+  #qa .sq-seg button.sq-seg-btn {
+    font-size:12px!important; padding:5px!important; white-space:normal;
+  }
+}
 /* Polished off-mode card upgrade */
 .sq-off-bar {
   display: flex;
@@ -738,17 +795,6 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   border-top: 1px solid var(--sq-border);
   padding-top: 10px;
   margin-top: 18px !important;
-}
-.sq-ahead-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 700;
-  background: var(--sq-warn-bg);
-  color: var(--sq-warn);
-  border: 1px solid var(--sq-warn-border);
 }
 .sq-listen-hero {
   display: flex;
@@ -845,9 +891,22 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   direction: ltr;
   unicode-bidi: isolate;
 }
+.sq-stage button:focus-visible, .sq-back-sheet button:focus-visible {
+  outline: 2px solid currentColor !important;
+  outline-offset: 3px;
+}
+.sq-stage .word-title, .sq-back-sheet .back-word, .sq-sentence-quote, .sq-meaning-card {
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sq-stage *, .sq-back-sheet * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
 @media (max-width: 600px) {
   html, body {
-    padding: 8px 8px 18px !important;
+    padding: 0 !important;
   }
   .card {
     width: min(680px, calc(100vw - 16px)) !important;
@@ -855,6 +914,7 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   .sq-stage {
     padding: 12px 14px 14px;
   }
+  .sq-topbar .sq-tools {margin-inline-start:auto}
   .sq-topbar {
     gap: 6px;
     margin-bottom: 12px;
@@ -1247,14 +1307,16 @@ def inject_front_ui(
     syllables: list[dict],
     cfg: dict,
     stats: dict,
-    ahead_badge: str = "",
     lang: str = "en",
     local_audio_file: str = "",
     has_card_audio_override: bool | None = None,
 ) -> str:
     """Render unified single-stage Front card UI or upgraded off/listen mode card."""
     mode = cfg.get("mode", "syllable")
-    if mode not in ("syllable", "blind", "shadow", "listen", "off"):
+    prompt = context_prompt(example_en,word) if mode=="context" else ""
+    if mode=="context" and not prompt:
+        mode="syllable"
+    if mode not in ("syllable", "blind", "context", "shadow", "listen", "off"):
         mode = "syllable"
     eff_lang = lang if lang in languages.SUPPORTED_LANGS else "en"
     word_dir = "rtl" if eff_lang == "ar" else "ltr"
@@ -1268,26 +1330,29 @@ def inject_front_ui(
     )
     lenient_accents = bool(cfg.get("lenient_accents", True))
 
-    ahead_pill = f'<span class="sq-ahead-pill">{html.escape(ahead_badge)}</span>' if ahead_badge else ""
 
+    event = f"sequoia:question:{int(cfg['_question_epoch'])}:" if "_question_epoch" in cfg else "sequoia:"
+    switcher = app_theme.render_mode_controls(mode, review=True, smart=bool(cfg.get("_smart_active")))
     if mode == "off":
+        sound = ""
+        if not has_card_audio:
+            sound = (f'<button type="button" class="sq-audio-chip" onclick="pycmd(\'{tts_cmd}\')">'
+                     + html.escape(i18n.tr("context_sound")) + '</button>')
         pill = (
             _SHARED_CARD_CSS
             + _FRONT_CSS
             + '<div class="sq-off-bar">'
-            + ahead_pill
-            + '<button class="sq-off-pill" type="button" onclick="pycmd(\'sequoia:set_mode:syllable\')">'
-            + html.escape(i18n.tr("card_back_to_syl"))
-            + "</button></div>"
+            + '<div class="sq-seg">' + switcher + '</div>' + sound + '</div>'
         )
+        if sound and local_af and cfg.get("_auto_local_audio") and cfg.get("_question_epoch"):
+            pill += """<script>(() => {
+              const btn = document.querySelector('.sq-off-bar .sq-audio-chip');
+              setTimeout(() => { if (btn?.isConnected) btn.click(); }, 180);
+            })();</script>"""
         return pill + card_html
 
     # Keep raw card HTML hidden so [anki:play:q:0] audio remains intact without double UI
     hidden_raw = f'<div class="sq-raw-hidden" aria-hidden="true">{card_html}</div>'
-
-    def _seg_btn(key: str, label: str, tip: str) -> str:
-        cls = "sq-seg-btn active" if mode == key else "sq-seg-btn"
-        return f'<button class="{cls}" type="button" title="{html.escape(tip)}" onclick="pycmd(\'sequoia:set_mode:{key}\')">{label}</button>'
 
     if mode == "listen":
         masked_sent = mask_sentence_text(example_en, word) if example_en else ""
@@ -1299,7 +1364,7 @@ def inject_front_ui(
             if masked_sent
             else ""
         )
-        replay_cmd = "pycmd('sequoia:replay')" if has_card_audio else f"pycmd('{tts_cmd}')"
+        replay_cmd = f"pycmd('{event}replay')" if has_card_audio else f"pycmd('{tts_cmd}')"
         listen_tts_js = (
             "<script>(function(){"
             "if(window._sqPhrKey){document.removeEventListener('keydown',window._sqPhrKey);window._sqPhrKey=null;}"
@@ -1313,8 +1378,9 @@ def inject_front_ui(
             "if(e.key==='r'||e.key==='R'){e.preventDefault();if(window.pycmd)pycmd(cmd);}"
             "};"
             "document.addEventListener('keydown',window._sqPhrKey);"
-            "setTimeout(function(){if(window.pycmd)pycmd(cmd);},130);"
-            "})();</script>"
+            + ("const panel=document.getElementById('sq-panel');setTimeout(function(){if(panel?.isConnected&&window.pycmd)pycmd(cmd);},130);"
+               if cfg.get("_auto_local_audio", True) else "")
+            + "})();</script>"
             if not has_card_audio
             else ""
         )
@@ -1324,14 +1390,9 @@ def inject_front_ui(
 <div class="sq-stage" id="sq-panel">
   <div class="sq-topbar">
     <div class="sq-seg">
-      {_seg_btn("syllable", i18n.tr("mode_syllable_short"), i18n.tr("mode_syllable_opt"))}
-      {_seg_btn("blind", i18n.tr("mode_blind_short"), i18n.tr("mode_blind_opt"))}
-      {_seg_btn("shadow", i18n.tr("mode_shadow_short"), i18n.tr("mode_shadow_opt"))}
-      {_seg_btn("listen", i18n.tr("mode_listen_short"), i18n.tr("mode_listen_opt"))}
-      {_seg_btn("off", i18n.tr("mode_off_short"), i18n.tr("mode_off_opt"))}
+      {switcher}
     </div>
     <div class="sq-tools">
-      {ahead_pill}
       <button class="sq-icon-btn" type="button" onclick="pycmd('sequoia:open_settings')">⚙</button>
     </div>
   </div>
@@ -1342,7 +1403,7 @@ def inject_front_ui(
     {sent_toggle}
     <div class="sq-actions-row">
       <button class="sq-ghost-btn" type="button" onclick="{replay_cmd}">{html.escape(i18n.tr("card_listen_replay"))}</button>
-      <button class="sq-ghost-btn" type="button" onclick="pycmd('sequoia:ans')">{html.escape(i18n.tr("card_listen_flip"))}</button>
+      <button class="sq-ghost-btn" type="button" onclick="pycmd('{event}ans')">{html.escape(i18n.tr("card_listen_flip"))}</button>
     </div>
   </div>
   <div class="sq-footer">
@@ -1397,6 +1458,14 @@ def inject_front_ui(
         else f'<div class="sq-meta-caption">{html.escape(i18n.tr("card_meta_blind"))}</div>'
     )
 
+    if mode == "context":
+        sentence_block = ""
+        phon_str = html.escape(i18n.tr("context_sound"))
+        meta_caption = ""
+        meaning_block = (f'<div class="sq-sentence-quote" dir="{word_dir}" style="margin:4px auto;font-size:1.16em;line-height:1.7">{prompt}</div>'
+                         + meaning_block)
+    elif cfg.get("_context_fallback"):
+        meta_caption = '<div class="sq-meta-caption">'+html.escape(i18n.tr("mode_context_desc"))+'</div>'
     spec_chars = list(languages.get_special_chars(eff_lang))
     char_btns_list: list[str] = []
     if eff_lang in ("es", "fr", "de"):
@@ -1439,9 +1508,12 @@ def inject_front_ui(
             "mode": mode,
             "syllables": syllables,
             "hasCardAudio": has_card_audio,
+            "autoAudio": bool(cfg.get("_auto_local_audio", True)),
             "ttsCmd": tts_cmd,
             "lenientAccents": lenient_accents,
+            "errors": {k:i18n.tr(f"err_{k}") for k in ("drop","add","swap","sub")},
             "requireCorrection": bool(cfg.get("require_correction", True)),
+            "priorError": bool(cfg.get("_retry_redraw")),
             "autoFlipOnPass": bool(cfg.get("auto_flip_on_pass", True)),
             "soundEffects": bool(cfg.get("sound_effects", True)),
             "i18n": {
@@ -1459,9 +1531,9 @@ def inject_front_ui(
 
     input_block = (
         f'<input type="text" id="typeans" class="sq-hidden-input" dir="{word_dir}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />'
-        if mode != "blind"
+        if mode not in ("blind","context")
         else '<div class="sq-blind-wrap">'
-        f'<input type="text" id="typeans" class="sq-blind-input" dir="{word_dir}" placeholder="{html.escape(i18n.tr("card_blind_ph"))}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />'
+        f'<input type="text" id="typeans" class="sq-blind-input" dir="{word_dir}" placeholder="{html.escape(i18n.tr("mode_context_name" if mode=="context" else "card_blind_ph"))}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />'
         f'<div id="sq-blind-diff" class="sq-diff-box" dir="{word_dir}" style="display:none;"></div>'
         "</div>"
     )
@@ -1472,6 +1544,13 @@ def inject_front_ui(
         else ""
     )
 
+    if mode == "shadow" and cfg.get("_guided_recall"):
+        peek_btn = (
+            '<button class="sq-ghost-btn" id="sq-recall" type="button" aria-pressed="false" '
+            f'data-hide="{html.escape(i18n.tr("recall_hide"))}" data-show="{html.escape(i18n.tr("recall_show"))}">'
+            f'{html.escape(i18n.tr("recall_hide"))}</button>'
+        )
+
     stage_html = f"""
 {_SHARED_CARD_CSS}
 {_FRONT_CSS}
@@ -1480,14 +1559,9 @@ def inject_front_ui(
 
   <div class="sq-topbar">
     <div class="sq-seg">
-      {_seg_btn("syllable", i18n.tr("mode_syllable_short"), i18n.tr("mode_syllable_opt"))}
-      {_seg_btn("blind", i18n.tr("mode_blind_short"), i18n.tr("mode_blind_opt"))}
-      {_seg_btn("shadow", i18n.tr("mode_shadow_short"), i18n.tr("mode_shadow_opt"))}
-      {_seg_btn("listen", i18n.tr("mode_listen_short"), i18n.tr("mode_listen_opt"))}
-      {_seg_btn("off", i18n.tr("mode_off_short"), i18n.tr("mode_off_opt"))}
+      {switcher}
     </div>
     <div class="sq-tools">
-      {ahead_pill}
       <button class="sq-icon-btn{hint_active}" type="button" onclick="pycmd('sequoia:toggle_hint')">{html.escape(i18n.tr("card_hint_toggle"))}</button>
       <button class="sq-icon-btn" type="button" onclick="pycmd('sequoia:open_settings')">⚙</button>
     </div>
@@ -1500,7 +1574,7 @@ def inject_front_ui(
 
     {meaning_block}
 
-    <div class="sq-info-slot" id="sq-info-slot">
+    <div class="sq-info-slot" id="sq-info-slot" data-context="{int(mode=='context')}">
       {meta_caption}
       <div id="sq-shadow-word" class="sq-shadow-word" dir="{word_dir}"></div>
     </div>
@@ -1512,9 +1586,14 @@ def inject_front_ui(
     <div class="sq-actions-row">
       <button class="sq-ghost-btn" type="button" onclick="window._sqHint && window._sqHint()">{html.escape(i18n.tr("card_btn_hint1"))}</button>
       {peek_btn}
-      <button class="sq-ghost-btn" type="button" onclick="pycmd('sequoia:ans')">{html.escape(i18n.tr("card_btn_skip"))}</button>
+      <button type="button" class="sq-ghost-btn" id="sq-retry" hidden>{html.escape(i18n.tr("retry_here"))}</button>
+      <button class="sq-ghost-btn" id="sq-skip" type="button">{html.escape(i18n.tr("card_btn_skip").replace(" (Space)", ""))}</button>
     </div>
 
+    <div id="sq-pending" hidden>
+      <span role="status">{html.escape(i18n.tr("spell_pending"))}</span>
+      <button class="sq-ghost-btn" id="sq-confirm-reveal" type="button">{html.escape(i18n.tr("spell_reveal"))}{(" · " + html.escape(i18n.tr("spell_again"))) if cfg.get("spelling_grade", True) else ""}</button>
+    </div>
     <div id="sq-banner" class="sq-banner"></div>
     {sentence_block}
   </div>
@@ -1576,16 +1655,16 @@ def inject_front_ui(
       setTimeout(() => audioBtn.classList.remove("sq-pulse"), 260);
     }}
     if (CFG.hasCardAudio) {{
-      pycmd("sequoia:replay");
+      pycmd("{event}replay");
     }} else {{
       pycmd(CFG.ttsCmd || ("sequoia:speak_sentence:" + (CFG.lang || "en") + ":" + encodeURIComponent(CFG.word || "")));
     }}
-    input.focus();
+    if (!panelEl.querySelector("select:focus")) input.focus();
   }};
 
-  if (!CFG.hasCardAudio) {{
+  if (CFG.autoAudio && !CFG.hasCardAudio && CFG.mode !== "context") {{
     setTimeout(() => {{
-      if (!isPassed) pycmd(CFG.ttsCmd || ("sequoia:speak_sentence:" + (CFG.lang || "en") + ":" + encodeURIComponent(CFG.word || "")));
+      if (panelEl.isConnected && !isPassed && !hadMistake) pycmd(CFG.ttsCmd || ("sequoia:speak_sentence:" + (CFG.lang || "en") + ":" + encodeURIComponent(CFG.word || "")));
     }}, 150);
   }}
 
@@ -1627,6 +1706,46 @@ def inject_front_ui(
     return stripToLetters(str);
   }}
 
+  function spellingDiff(got, exp, errors=[]) {{
+    // Align graphemes so an omission does not mark the whole suffix wrong.
+    const seg = typeof Intl !== "undefined" && Intl.Segmenter
+      ? new Intl.Segmenter(undefined, {{granularity:"grapheme"}}) : null;
+    const split = s => seg ? Array.from(seg.segment(s), x => x.segment) : Array.from(s);
+    const span = (cls, value) => value ? '<span class="sq-diff-' + cls + '">' + escHtml(value) + '</span>' : "";
+    if (got.length > 256 || exp.length > 256) return span("fix", exp);
+    const a = split(got), b = split(exp);
+    let i = a.length, j = b.length;
+    const d = Array.from({{length:i+1}}, (_, r) => Array.from({{length:j+1}}, (_, c) => r+c));
+    for (let r=1; r<=i; r++) {{
+      for (let c=1; c<=j; c++) {{
+        d[r][c] = Math.min(d[r-1][c]+1, d[r][c-1]+1, d[r-1][c-1]+Number(a[r-1]!==b[c-1]));
+        if (r>1 && c>1 && a[r-2]===b[c-1] && a[r-1]===b[c-2])
+          d[r][c] = Math.min(d[r][c], d[r-2][c-2]+1);
+      }}
+    }}
+    const out = [];
+    while (i || j) {{
+      if (i && j && a[i-1]===b[j-1]) {{
+        out.push(span("ok", b[--j]));
+        i--;
+      }} else if (i>1 && j>1 && a[i-2]===b[j-1] && a[i-1]===b[j-2] && d[i][j]===d[i-2][j-2]+1) {{
+        errors.push("swap");
+        out.push(span("bad", a.slice(i-2,i).join("")) + span("fix", b.slice(j-2,j).join("")));
+        i-=2; j-=2;
+      }} else if (i && j && d[i][j]===d[i-1][j-1]+1) {{
+        errors.push("sub");
+        out.push(span("bad", a[--i]) + span("fix", b[--j]));
+      }} else if (i && d[i][j]===d[i-1][j]+1) {{
+        errors.push("add");
+        out.push(span("bad", a[--i]));
+      }} else {{
+        errors.push("drop");
+        out.push(span("fix", b[--j]));
+      }}
+    }}
+    return out.reverse().join("");
+  }}
+
   function charMatches(rawCh, expectedCh) {{
     if (!rawCh || !expectedCh) return false;
     if (rawCh.toLowerCase() === expectedCh.toLowerCase()) return true;
@@ -1639,18 +1758,84 @@ def inject_front_ui(
   }}
 
   let round = 1;
-  let hadMistake = false;
+  let hadMistake = CFG.priorError;
   let mistakeMarked = false;
   let usedHint = false;
   let isPassed = false;
   let isResetting = false;
   let peekTimer = null;
+  const retry = panelEl.querySelector("#sq-retry");
+  const pending = panelEl.querySelector("#sq-pending");
+  function dismissPending() {{ pending.hidden = true; }}
+  function askReveal() {{
+    if (isPassed) {{ pycmd("{event}ans"); return; }}
+    pending.hidden = false;
+    input.focus();
+    pending.scrollIntoView({{block:"nearest"}});
+  }}
+  panelEl.querySelector("#sq-skip").onclick = askReveal;
+  panelEl.querySelector("#sq-confirm-reveal").onclick = () => {{
+    if (!pending.hidden && !isPassed) pycmd("{event}reveal");
+  }};
+  // Native answer button and shortcuts may bypass the input's keydown listener.
+  window._sqAskReveal = epoch => {{
+    if (panelEl.isConnected && epoch === {int(cfg.get("_question_epoch",0))} && !isComposing) askReveal();
+  }};
+  input.addEventListener("input", dismissPending);
+  input.addEventListener("keydown", e => {{ if (e.key === "Escape") dismissPending(); }});
+  let resultSent = false;
+  let effort = 0;
+  function noteEffort(cost) {{
+    if (resultSent || effort >= 2 || CFG.mode === "shadow") return;
+    effort += cost;
+    pycmd("{event}effort:" + cost);
+  }}
 
-  function markMistakeOnce() {{
+  // Rehearsals belong to the same question. Only a clean first pass can auto-flip.
+  function finishAttempt(status) {{
+    dismissPending();
+    if (!resultSent) {{
+      resultSent = true;
+      pycmd("{event}result:" + status);
+    }}
+    retry.hidden = status === "pass";
+    window._sqReplay();
+    if (status === "pass" && CFG.autoFlipOnPass) {{
+      setTimeout(() => {{ if (panelEl.isConnected) pycmd("{event}ans"); }}, 550);
+    }}
+  }}
+
+  function startRetry() {{
+    dismissPending();
+    retry.hidden = true;
+    round = 2;
+    isPassed = false;
+    input.readOnly = false;
+    input.value = "";
+    setProgress(0);
+    setBanner("", "");
+    if (blindDiffEl) blindDiffEl.style.display = "none";
+    if (CFG.mode !== "shadow") {{
+      clearTimeout(peekTimer);
+      shadowEl.classList.remove("visible");
+      if (infoSlotEl) infoSlotEl.classList.remove("peeking");
+    }}
+    input.focus();
+  }}
+  // Do not let held keys or a second reviewer shortcut skip the correction.
+  input.addEventListener("keydown", e => {{
+    if (e.key === "Enter" || e.key === " ") {{
+      e.stopPropagation();
+      if (e.repeat && !e.isComposing && (e.key === "Enter" || isPassed || !input.value || isResetting)) {{ e.preventDefault(); e.stopImmediatePropagation(); }}
+    }}
+  }});
+
+  function markMistakeOnce(reason="sub", typed="", cost=1) {{
+    noteEffort(cost);
     hadMistake = true;
     if (!mistakeMarked) {{
       mistakeMarked = true;
-      pycmd("sequoia:mark_mistake");
+      pycmd("{event}mark_mistake:"+reason+":"+encodeURIComponent(typed.length<=40?typed:""));
     }}
   }}
 
@@ -1709,6 +1894,8 @@ def inject_front_ui(
   }}
 
   window._sqPeek = function() {{
+    if (isPassed) return;
+    noteEffort(2);
     usedHint = true;
     showPeek(1500);
     input.focus();
@@ -1716,6 +1903,16 @@ def inject_front_ui(
 
   if (CFG.mode === "shadow") {{
     showPeek(0);
+    const recall = panelEl.querySelector("#sq-recall");
+    if (recall) recall.addEventListener("click", () => {{
+      const hidden = panelEl.classList.toggle("sq-recalling");
+      shadowEl.classList.toggle("visible", !hidden);
+      shadowEl.setAttribute("aria-hidden", String(hidden));
+      infoSlotEl.classList.toggle("peeking", !hidden);
+      recall.textContent = hidden ? recall.dataset.show : recall.dataset.hide;
+      recall.setAttribute("aria-pressed", String(hidden));
+      input.focus();
+    }});
   }}
 
   // Clean up prior document-level listeners across cards (prevents leak)
@@ -1727,15 +1924,16 @@ def inject_front_ui(
   }}
   window._sqAltDown = function(e) {{
     if (!document.body.contains(panelEl)) return;
-    if (e.key === "Alt" && CFG.mode !== "shadow" && !isPassed) {{
+    if (e.target.tagName !== "SELECT" && e.key === "Alt" && CFG.mode !== "shadow" && !isPassed) {{
       e.preventDefault();
+      noteEffort(2);
       usedHint = true;
       showPeek(0);
     }}
   }};
   window._sqAltUp = function(e) {{
     if (!document.body.contains(panelEl)) return;
-    if (e.key === "Alt" && CFG.mode !== "shadow" && !isPassed) {{
+    if (e.target.tagName !== "SELECT" && e.key === "Alt" && CFG.mode !== "shadow" && !isPassed) {{
       e.preventDefault();
       shadowEl.classList.remove("visible");
       if (infoSlotEl) infoSlotEl.classList.remove("peeking");
@@ -1765,7 +1963,7 @@ def inject_front_ui(
       setBanner("sq-warn", CFG.i18n.imeWarn);
     }}
   }});
-  if (CFG.mode === "blind") {{
+  if (CFG.mode === "blind" || CFG.mode === "context") {{
     input.addEventListener("compositionend", () => {{
       isComposing = false;
     }});
@@ -1861,13 +2059,19 @@ def inject_front_ui(
       input.focus();
     }}
 
+    retry.onclick = () => {{
+      startRetry();
+      resetTilesForRound2();
+    }};
+
     function completeAll() {{
       setProgress(1);
       if (round === 1 && (hadMistake || usedHint) && CFG.requireCorrection && CFG.mode !== "shadow") {{
         round = 2;
         setBanner("sq-warn", CFG.i18n.corrRetry);
         window._sqReplay();
-        setTimeout(resetTilesForRound2, 650);
+        isResetting = true;
+        retry.hidden = false;
         return;
       }}
       isPassed = true;
@@ -1879,14 +2083,11 @@ def inject_front_ui(
       playPassChime();
       const status = (round === 1 && !hadMistake && !usedHint) ? "pass" : "corrected";
       setBanner("sq-success", status === "pass" ? CFG.i18n.passOk : CFG.i18n.corrDone);
-      pycmd("sequoia:result:" + status);
-      window._sqReplay();
-      if (CFG.autoFlipOnPass) {{
-        setTimeout(() => pycmd("sequoia:ans"), 550);
-      }}
+      finishAttempt(status);
     }}
 
     function processChar(rawCh) {{
+      dismissPending();
       if (isPassed || isResetting || cursor >= letters.length) return;
       const expected = letters[cursor].ch;
       if (charMatches(rawCh, expected)) {{
@@ -1920,6 +2121,7 @@ def inject_front_ui(
 
     window._sqHint = function() {{
       if (isPassed || isResetting || cursor >= letters.length) return;
+      noteEffort(1);
       usedHint = true;
       processChar(letters[cursor].ch);
       input.value = typedChars.join("");
@@ -1961,7 +2163,7 @@ def inject_front_ui(
     }});
 
     function handleNavOrEditKey(e) {{
-      if (isComposing || e.isComposing || e.keyCode === 229) return false;
+      if (isComposing || e.isComposing || e.keyCode === 229 || (e.repeat && (e.key === " " || e.key === "Enter"))) return false;
       if (e.key === "Tab") {{
         e.preventDefault();
         window._sqReplay();
@@ -1972,7 +2174,8 @@ def inject_front_ui(
         return true;
       }} else if (e.key === "Escape") {{
         e.preventDefault();
-        if (!isPassed) resetTilesForRound2();
+        if (isResetting) retry.click();
+        else if (!isPassed) resetTilesForRound2();
         return true;
       }} else if (e.key === "Backspace") {{
         e.preventDefault();
@@ -1992,15 +2195,10 @@ def inject_front_ui(
           input.value = typedChars.join("");
         }}
         return true;
-      }} else if (e.key === " " && typedChars.length === 0) {{
+      }} else if (e.key === "Enter" || e.key === " ") {{
         e.preventDefault();
-        pycmd("sequoia:ans");
-        return true;
-      }} else if (e.key === "Enter") {{
-        e.preventDefault();
-        if (isPassed || typedChars.length === 0) {{
-          pycmd("sequoia:ans");
-        }}
+        if (isResetting) retry.click();
+        else if (e.key === "Enter" || !typedChars.length || isPassed) askReveal();
         return true;
       }}
       return false;
@@ -2016,7 +2214,8 @@ def inject_front_ui(
       if (isComposing || e.isComposing || e.keyCode === 229) return;
       if (document.activeElement === input || e.ctrlKey || e.metaKey || e.altKey) return;
       const ae = document.activeElement;
-      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
+      if (ae && ae.closest("button,summary") && (e.key === "Enter" || e.key === " ")) return;
+      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT" || ae.isContentEditable)) return;
       if (isSingleLetter(e.key)) {{
         e.preventDefault();
         input.focus();
@@ -2031,22 +2230,27 @@ def inject_front_ui(
     document.addEventListener("keydown", window._sqDocKey);
 
     panelEl.addEventListener("click", (e) => {{
-      if (!e.target.closest("button") && !e.target.closest("summary")) input.focus();
+      if (!e.target.closest("button,summary,select,label")) input.focus();
     }});
     buildTiles();
   }} else {{
-    // Blind dictation mode
+    // Blind dictation and context share the same untimed correction flow.
+    retry.onclick = startRetry;
     window._sqTypeChar = function(ch) {{
       if (isPassed) return;
+      dismissPending();
       input.value = (input.value || "") + ch;
       input.focus();
     }};
 
     window._sqHint = function() {{
+      if (isPassed) return;
       const cur = stripToLetters(input.value);
       const target = stripToLetters(CFG.word);
       if (cur.length < target.length) {{
+        noteEffort(1);
         usedHint = true;
+        dismissPending();
         input.value = target.slice(0, cur.length + 1);
       }}
       input.focus();
@@ -2060,49 +2264,41 @@ def inject_front_ui(
       }} else if (e.key === "F1") {{
         e.preventDefault();
         window._sqHint();
-      }} else if (e.key === " " && input.value.length === 0) {{
+      }} else if (e.key === "Enter" || (e.key === " " && (isPassed || input.value.length === 0))) {{
         e.preventDefault();
-        pycmd("sequoia:ans");
-      }} else if (e.key === "Enter") {{
-        e.preventDefault();
-        if (isPassed || input.value.trim() === "") {{
-          pycmd("sequoia:ans");
+        if (!isPassed && !input.value.trim() && (hadMistake || round > 1)) {{
+          if (!retry.hidden) startRetry();
+          else askReveal();
           return;
         }}
         const got = normMatch(input.value.trim());
+        if (isPassed || !got) {{
+          askReveal();
+          return;
+        }}
+        dismissPending();
         const exp = normMatch(CFG.word.trim());
         if (got === exp) {{
           isPassed = true;
+          input.readOnly = true;
           setProgress(1);
           blindDiffEl.style.display = "block";
           blindDiffEl.innerHTML = `<span class="sq-diff-ok">${{escHtml(CFG.word)}}</span>`;
           playPassChime();
           const status = (round === 1 && !hadMistake && !usedHint) ? "pass" : "corrected";
           setBanner("sq-success", status === "pass" ? CFG.i18n.blindPass : CFG.i18n.blindCorr);
-          pycmd("sequoia:result:" + status);
-          window._sqReplay();
-          if (CFG.autoFlipOnPass) {{
-            setTimeout(() => pycmd("sequoia:ans"), 550);
-          }}
+          finishAttempt(status);
         }} else {{
-          markMistakeOnce();
+          const errors=[];
+          const diffHtml = spellingDiff(got, exp, errors);
+          const reason=errors[0] || "sub";
+          markMistakeOnce(reason,got,errors.length === 1 ? 1 : 2);
           playTone(210, 0.1, "sawtooth");
           round = 2;
-          let diffHtml = "";
-          const n = Math.max(got.length, exp.length);
-          for (let i = 0; i < n; i++) {{
-            const g = got[i] || "";
-            const ex = exp[i] || "";
-            if (g === ex) {{
-              diffHtml += `<span class="sq-diff-ok">${{escHtml(ex)}}</span>`;
-            }} else {{
-              if (g) diffHtml += `<span class="sq-diff-bad">${{escHtml(g)}}</span>`;
-              if (ex) diffHtml += `<span class="sq-diff-ok">${{escHtml(ex)}}</span>`;
-            }}
-          }}
-          blindDiffEl.innerHTML = diffHtml + '<div style="font-size:13px;margin-top:5px;">' + escHtml(CFG.i18n.syl) + renderColoredSyllablesHtml() + '</div>';
+          retry.hidden = false;
+          blindDiffEl.innerHTML = '<div style="margin-bottom:5px;font-size:21px">' + escHtml(CFG.word) + '</div>' + diffHtml + '<div style="font-size:13px;margin-top:5px;">' + escHtml(CFG.i18n.syl) + renderColoredSyllablesHtml() + '</div>';
           blindDiffEl.style.display = "block";
-          setBanner("sq-warn", CFG.i18n.typo);
+          setBanner("sq-warn", CFG.errors[reason]+" · "+CFG.i18n.typo);
           window._sqReplay();
           input.value = "";
         }}
@@ -2114,24 +2310,29 @@ def inject_front_ui(
       if (isComposing || e.isComposing || e.keyCode === 229) return;
       if (document.activeElement === input || e.ctrlKey || e.metaKey || e.altKey) return;
       const ae = document.activeElement;
-      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
+      if (ae && ae.closest("button,summary") && (e.key === "Enter" || e.key === " ")) return;
+      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT" || ae.isContentEditable)) return;
       if (isSingleLetter(e.key)) {{
         e.preventDefault();
         input.focus();
-        input.value = (input.value || "") + e.key;
-      }} else if (e.key === "Enter" || e.key === "Tab" || e.key === "F1") {{
+        dismissPending();
+        if (!isPassed) input.value = (input.value || "") + e.key;
+      }} else if (e.key === "Enter" || e.key === " ") {{
+        e.preventDefault();
+        if (!e.repeat) askReveal();
+      }} else if (e.key === "Tab" || e.key === "F1") {{
         try {{ input.focus(); }} catch (err) {{}}
       }}
     }};
     document.addEventListener("keydown", window._sqDocKey);
 
     panelEl.addEventListener("click", (e) => {{
-      if (!e.target.closest("button") && !e.target.closest("summary")) input.focus();
+      if (!e.target.closest("button,summary,select,label")) input.focus();
     }});
   }}
 
   setTimeout(() => {{
-    try {{ input.focus(); }} catch (e) {{}}
+    if (panelEl.isConnected && !panelEl.querySelector("select:focus")) input.focus();
   }}, 50);
 }})();
 </script>
@@ -2277,7 +2478,6 @@ def inject_back_ui(
     last_result: str | None,
     cfg: dict,
     example_en: str = "",
-    ahead_badge: str = "",
     lang: str = "en",
     local_audio_file: str = "",
     has_card_audio_override: bool | None = None,
@@ -2309,7 +2509,7 @@ def inject_back_ui(
     needs_back_tts = bool((word or local_af_back) and not has_back_card_audio)
 
     bar = ""
-    if show_syl or last_result or ahead_badge or needs_back_tts:
+    if show_syl or last_result or needs_back_tts:
         chips: list[str] = []
         syl_idx = 0
         for tok in syllables:
@@ -2341,17 +2541,14 @@ def inject_back_ui(
                 tts_word_btn = _make_speak_btn(word, "🔊", lang=eff_lang)
             if tts_word_btn:
                 badges.append(tts_word_btn)
-        if ahead_badge:
-            badges.append(f'<span class="sq-ahead-pill">{html.escape(ahead_badge)}</span>')
         if last_result == "mastered":
             badges.append(f'<span class="sq-res-badge sq-res-mastered">{html.escape(i18n.tr("card_res_mastered"))}</span>')
         elif last_result == "pass":
             badges.append(f'<span class="sq-res-badge sq-res-pass">{html.escape(i18n.tr("card_res_pass"))}</span>')
         elif last_result == "corrected":
-            badges.append(
-                f'<span><span class="sq-res-badge sq-res-corr">{html.escape(i18n.tr("card_res_corr"))}</span>'
-                f'<span class="sq-fsrs-tip">{html.escape(i18n.tr("card_fsrs_tip"))}</span></span>'
-            )
+            badges.append(f'<span class="sq-res-badge sq-res-corr">{html.escape(i18n.tr("card_res_corr"))}</span>')
+            if not cfg.get("_proposed_grade"):
+                badges.append(f'<span class="sq-fsrs-tip">{html.escape(i18n.tr("card_fsrs_tip"))}</span>')
 
         right_html = f'<div style="display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;">{"".join(badges)}</div>' if badges else ""
         bar = f'<div class="sq-back-bar">{syl_part}{right_html}</div>'
@@ -2376,13 +2573,13 @@ def inject_phrase_card_ui(
     english: str,
     line_text: str,
     is_answer: bool,
-    ahead_badge: str = "",
     mode: str = "off",
     lang: str = "en",
     local_audio_file: str = "",
     has_card_audio_override: bool | None = None,
     localized_meaning: str = "",
     localized_lang_label: str = "",
+    autoplay: bool = True,
 ) -> str:
     """Unify phrase/sentence cards with Light/Dark theme, native audio/TTS buttons, and blind-listening."""
     out = card_html
@@ -2425,19 +2622,15 @@ def inject_phrase_card_ui(
                 count=1,
                 flags=re.I | re.S,
             )
-    ahead_html = (
-        f'<div style="margin-bottom:10px;"><span class="sq-ahead-pill">{html.escape(ahead_badge)}</span></div>'
-        if ahead_badge
-        else ""
-    )
     if mode == "listen" and not is_answer and (english or local_af):
         replay_js = "pycmd('sequoia:replay')" if has_card_audio else f"pycmd('{play_cmd}')"
-        auto_play_line = f"setTimeout(function(){{ if(window.pycmd) pycmd('{play_cmd}'); }}, 120);" if not has_card_audio else ""
+        auto_play_line = f"setTimeout(function(){{ if(panel?.isConnected && window.pycmd) pycmd('{play_cmd}'); }}, 120);" if autoplay and not has_card_audio else ""
         key_cmd = "sequoia:replay" if has_card_audio else play_cmd
         key_js = (
             "<script>(function(){"
             "if(window._sqPhrKey){document.removeEventListener('keydown',window._sqPhrKey);}"
-            "window._sqPhrKey=function(e){"
+            "const panel=document.currentScript.parentElement;"
+            "window._sqPhrKey=function(e){if(!panel.isConnected)return;"
             "var b=document.getElementById('sq-phr-audio');"
             "if(!b||!document.body.contains(b))return;"
             "var tag=(e.target&&e.target.tagName)?e.target.tagName:'';"
@@ -2454,7 +2647,6 @@ def inject_phrase_card_ui(
         return (
             f"{_SHARED_CARD_CSS}{_FRONT_CSS}{_BACK_CSS}"
             '<div class="sq-stage">'
-            f'  <div class="sq-tools" style="justify-content:flex-start;margin-bottom:8px;">{ahead_html}</div>'
             '  <div class="sq-hero" style="padding:18px 12px;">'
             f'    <button id="sq-phr-audio" type="button" class="sq-audio-chip" onclick="{replay_js}">'
             f'      <span>🔊</span><span>{html.escape(i18n.tr("wa_phrase_blind"))}</span>'
@@ -2483,15 +2675,16 @@ def inject_phrase_card_ui(
             "<script>(function(){"
             "if(window._sqPhrKey){document.removeEventListener('keydown',window._sqPhrKey);}"
             f"var cmd='{play_cmd}';"
-            "window._sqPhrKey=function(e){"
+            "const panel=document.currentScript.parentElement;"
+            "window._sqPhrKey=function(e){if(!panel.isConnected)return;"
             "var tag=(e.target&&e.target.tagName)?e.target.tagName:'';"
             "if(tag==='INPUT'||tag==='TEXTAREA')return;"
             "if(e.ctrlKey||e.altKey||e.metaKey)return;"
             "if(e.key==='r'||e.key==='R'){e.preventDefault();if(window.pycmd)pycmd(cmd);}"
             "};"
             "document.addEventListener('keydown',window._sqPhrKey);"
-            "setTimeout(function(){ if(window.pycmd) pycmd(cmd); }, 130);"
-            "})();</script>"
+            + ("setTimeout(function(){if(panel.isConnected && window.pycmd)pycmd(cmd);},130);" if autoplay else "")
+            + "})();</script>"
         )
     loc_block = (
         _render_localized_gloss_block(
@@ -2501,4 +2694,4 @@ def inject_phrase_card_ui(
         if is_answer and localized_meaning
         else ""
     )
-    return f'{_SHARED_CARD_CSS}{_FRONT_CSS}{_BACK_CSS}<div class="sq-phrase-sheet" data-word-dir="{word_dir}">{ahead_html}{fallback_top_bar}{loc_block}{out}{fallback_auto_js}</div>'
+    return f'{_SHARED_CARD_CSS}{_FRONT_CSS}{_BACK_CSS}<div class="sq-phrase-sheet" data-word-dir="{word_dir}">{fallback_top_bar}{loc_block}{out}{fallback_auto_js}</div>'

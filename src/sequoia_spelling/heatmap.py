@@ -714,7 +714,7 @@ def render_heatmap_card(
                 "tag": i18n.tr("step1_due_tag"),
                 "desc": i18n.tr("step1_due_d"),
                 "btn": i18n.tr("step1_due_btn"),
-                "cmd": "sequoia:guide:main_syllable",
+                "cmd": "sequoia:smart_daily",
             }
         )
     elif adv_needed and adv_key == "pace_behind":

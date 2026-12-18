@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 import os
+from contextlib import contextmanager
 import re
 from typing import Any
 
@@ -98,6 +99,10 @@ MODE_META: dict[str, dict[str, str]] = {
         "desc": "日常刷词 / 口语短语 · 关闭拼写自由速刷",
     },
 }
+
+
+MODE_META["context"] = {"color":"#a33862", "dark":"#ffadc8",
+                        "soft":"rgba(184,55,104,.09)", "dark_soft":"rgba(255,149,187,.12)", "short":"语境", "name":"语境填空", "desc":"根据例句填写原词"}
 
 
 def get_mode_meta(mode: str, lang: str | None = None) -> dict[str, str]:
@@ -737,6 +742,9 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   background: #4b4e57 !important;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.26) !important;
 }
+:root.night-mode .sq-mode-strip[data-mode=context],.nightMode .sq-mode-strip[data-mode=context] {
+  --sq-mode-c:#ffadc8!important;--sq-mode-soft:#502f40!important;
+}
 .sq-mode-strip {
   display: flex;
   flex-wrap: wrap;
@@ -903,14 +911,14 @@ th.decktd, td.decktd {
   padding-inline-end: 10px !important;
   vertical-align: middle !important;
 }
-th.count, td.count, tr.deck td[align="end"] {
-  width: 64px !important;
-  min-width: 60px !important;
-  max-width: 68px !important;
+center > table:first-of-type :is(th.count, td.count, tr.deck td[align="end"]) {
+  box-sizing: border-box !important;
+  width: clamp(60px, 10vw, 80px) !important;
+  min-width: 0 !important;
+  max-width: none !important;
   text-align: end !important;
   white-space: nowrap !important;
-  padding-inline-start: 4px !important;
-  padding-inline-end: 12px !important;
+  padding-inline: 3px 7px !important;
   vertical-align: middle !important;
   font-variant-numeric: tabular-nums !important;
   font-feature-settings: "tnum" 1 !important;
@@ -919,6 +927,7 @@ tr.deck td[align="end"] {
   font-size: 13.5px !important;
 }
 th.optscol, td.opts, td.optscol {
+  box-sizing: border-box !important;
   width: 48px !important;
   min-width: 48px !important;
   max-width: 48px !important;
@@ -2155,6 +2164,18 @@ details.sq-ov-fold[open] .sq-chev {
 .sq-group-drawer.open {
   display: block;
 }
+.sq-series-option[hidden] {display:none}
+.sq-series-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--sq-muted);
+  font-size: 12px;
+  margin: 0 0 10px;
+  cursor: pointer;
+}
+.sq-series-option input {margin:0; accent-color:var(--sq-accent)}
+.sq-series-option:has(:checked) {color:var(--sq-accent)}
 .sq-gd-head {
   display: flex;
   flex-wrap: wrap;
@@ -2197,22 +2218,32 @@ details.sq-ov-fold[open] .sq-chev {
   background: var(--sq-accent-soft) !important;
   color: var(--sq-accent) !important;
 }
+.sq-page-nav {display:flex;align-items:center;justify-content:center;gap:10px;
+  font-size:12px;font-variant-numeric:tabular-nums;color:var(--sq-muted);margin-top:5px}
+.sq-page-nav input.sq-page-number {
+  box-sizing:content-box!important;min-width:2ch!important;height:23px!important;padding:0 5px!important;
+  border:1px solid var(--sq-border)!important;border-radius:7px!important;background:transparent!important;
+  color:inherit!important;font:inherit!important;text-align:center!important;box-shadow:none!important}
+.sq-page-nav input.sq-page-number:focus {outline:2px solid var(--sq-accent);outline-offset:1px}
+.sq-page-nav button:disabled {opacity:.4;cursor:default}
+.sq-gd-deck {max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.sq-gd-decks,.sq-gd-tools {min-width:0;max-width:100%}
 .sq-group-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 7px;
-  max-height: 214px;
-  overflow-y: auto;
   padding: 2px 2px 4px;
 }
+@media(max-width:550px){.sq-group-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .sq-group-tile,
 .fancy button.sq-group-tile {
+  min-width:0;
   appearance: none !important;
   -webkit-appearance: none !important;
   display: flex !important;
   flex-direction: column;
   gap: 4px;
-  text-align: left !important;
+  text-align: start !important;
   padding: 7px 9px !important;
   border-radius: 10px !important;
   border: 1px solid var(--sq-border) !important;
@@ -2310,12 +2341,6 @@ details.sq-ov-fold[open] .sq-chev {
   center > table:first-of-type {
     padding: 10px 10px 12px !important;
   }
-  th.count, td.count {
-    width: 46px !important;
-    min-width: 42px !important;
-    max-width: 48px !important;
-    font-size: 12.5px;
-  }
   tr.deck td {
     padding-top: 8px !important;
     padding-bottom: 8px !important;
@@ -2345,11 +2370,17 @@ details.sq-ov-fold[open] .sq-chev {
     padding: 3px 6px !important;
     font-size: 11.5px !important;
   }
-  th.count, td.count {
-    width: 38px !important;
+  center > table:first-of-type :is(th.count, td.count, tr.deck td[align="end"]) {
+    width: 57px !important;
+    padding-inline: 2px 4px !important;
+  }
+  center > table:first-of-type tr:first-child th.count {
+    font-size: 11.5px !important;
+  }
+  th.optscol, td.opts, td.optscol {
+    width: 36px !important;
     min-width: 36px !important;
-    padding-inline-end: 3px !important;
-    font-size: 11.5px;
+    padding-inline: 4px !important;
   }
   th.decktd, td.decktd {
     padding-inline-start: 6px !important;
@@ -2526,6 +2557,15 @@ h3 {
   background: var(--sq-surface-2);
   color: var(--sq-accent);
 }
+.sq-drill-actions {
+  display:flex;
+  flex:1 0 100%;
+  min-width:0;
+  gap:8px;
+  flex-wrap:wrap;
+  justify-content:center;
+}
+.sq-drill-actions button { max-width:100%; overflow-wrap:anywhere; }
 .sq-ov-fold-body {
   display: flex;
   flex-wrap: wrap;
@@ -2737,6 +2777,9 @@ h3 {
   margin-bottom: 12px;
 }
 .sq-fw-tabs {
+  flex-wrap: wrap;
+  max-width: 100%;
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2823,6 +2866,12 @@ h3 {
   cursor: pointer;
   transition: border-color 0.13s ease, background 0.13s ease;
 }
+.sq-fw-main:focus-visible, .sq-fw-head button:focus-visible, .sq-fw-spk:focus-visible {
+  outline: 2px solid var(--sq-accent);
+  outline-offset: 2px;
+  border-radius: 5px;
+}
+.sq-fw-row:focus-within,
 .sq-fw-row:hover {
   border-color: var(--sq-accent);
   background: var(--sq-accent-soft);
@@ -2967,222 +3016,108 @@ h3 {
 BOTTOM_BAR_CSS = """
 <style id="sequoia-bottombar-css">
 :root {
-  --canvas: #f3f5f9 !important;
-  --canvas-elevated: #ffffff !important;
+  --canvas:#f3f5f9!important; --canvas-elevated:#fff!important;
+  --bar-fg:#334155; --bar-muted:#52637b; --bar-line:#d5deec;
+  --bar-primary:#2563eb; --bar-on:#fff; --bar-again:#bf3737; --bar-tint:#fff4f4;
 }
-:root.night-mode,
-.nightMode {
-  --canvas: #1c1d1f !important;
-  --canvas-elevated: #25272a !important;
+:root.night-mode,.nightMode {
+  --canvas:#1c1d1f!important; --canvas-elevated:#25272a!important;
+  --bar-fg:#eceef1; --bar-muted:#c3c6cb; --bar-line:#42454b;
+  --bar-primary:#e5a14f; --bar-on:#251a0c; --bar-again:#ffaaa2; --bar-tint:#382929;
+  color-scheme:dark;
 }
-html, body {
-  margin: 0 !important;
-  padding: 0 !important;
-  background: #f3f5f9 !important;
+html,body,#outer {margin:0!important;border:0!important;background:var(--canvas)!important}
+html,body {padding:0!important}
+#outer {padding:3px 0 14px!important;font:14px "Segoe UI","Microsoft YaHei UI",sans-serif}
+#innertable>tbody>tr>td.stat {display:none!important}
+#middle {width:100%;padding:0!important;text-align:center}
+#middle table {margin:auto;border-spacing:0}
+#middle td {padding:2px clamp(2px,0.65vw,7px);color:var(--bar-muted)}
+#middle button {
+  font:600 14px/1.45 "Segoe UI","Microsoft YaHei UI",sans-serif!important;
+  box-sizing:border-box;min-width:0!important;margin:0!important;
+  background:var(--canvas-elevated)!important;color:var(--bar-fg)!important;
+  border:1px solid var(--bar-line)!important;border-radius:12px!important;
+  box-shadow:0 2px 5px #0f172a08!important;padding:9px 10px!important;cursor:pointer;
+  transition:filter .12s,border-color .12s;white-space:normal;overflow-wrap:anywhere;
 }
-#outer {
-  background: #f3f5f9 !important;
-  border-top: 1px solid #e2e8f0 !important;
-  padding: 4px 0;
-  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", -apple-system, sans-serif !important;
+#middle button[data-ease]{width:clamp(65px,20vw,130px)!important;height:auto!important}
+#middle button[data-ease="1"] {background:var(--bar-tint)!important;color:var(--bar-again)!important}
+#middle button#ansbut,#middle button#defease {
+  background:var(--bar-primary)!important;border-color:var(--bar-primary)!important;
+  color:var(--bar-on)!important;box-shadow:0 4px 12px #1424451c!important
 }
-:root.night-mode,
-:root.night-mode body,
-:root.night-mode #outer,
-.nightMode,
-.nightMode #outer {
-  background: #1c1d1f !important;
-  border-top-color: #3a3d44 !important;
+#middle button#ansbut {display:inline-flex!important;align-items:center!important;justify-content:center;gap:0;white-space:nowrap!important;min-width:min(200px,75vw)!important;padding:11px 24px!important;font-size:15px!important}
+#middle button:hover {filter:brightness(.96);border-color:var(--bar-primary)!important}
+#middle button:focus-visible {outline:2px solid var(--bar-primary);outline-offset:2px}
+#middle button .nobold,#middle #ansbut .stattxt {
+  display:block!important;position:static!important;float:none!important;
+  margin:0 auto 2px!important;height:auto!important;width:auto!important;
+  font:500 12px/1.35 "Segoe UI","Microsoft YaHei UI",sans-serif!important;
+  color:inherit!important;opacity:.92
 }
-#innertable button {
-  border-radius: 10px !important;
-  padding: 6px 14px !important;
-  font-size: 13px !important;
-  font-weight: 600 !important;
-  border: 1px solid #cbd5e1 !important;
-  background: #ffffff !important;
-  color: #1e293b !important;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
-  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease, opacity 0.14s ease !important;
-  cursor: pointer;
+#middle #ansbut .stattxt:not(:empty) {
+  display:inline-flex!important;align-items:center;gap:4px;white-space:nowrap!important;
+  inset:auto!important;transform:none!important;vertical-align:middle;float:none!important;margin:0!important;margin-inline-start:14px!important;
+  border-inline-start:1px solid currentColor;padding-inline-start:14px
 }
-#innertable button:hover {
-  border-color: #3b82f6 !important;
-}
-:root.night-mode #innertable button,
-.nightMode #innertable button {
-  background: #25272a !important;
-  border-color: #3a3d44 !important;
-  color: #eceef1 !important;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22) !important;
-}
-:root.night-mode #innertable button:hover,
-.nightMode #innertable button:hover {
-  border-color: #f0a33b !important;
-  background: #2e3035 !important;
-}
-#ansbut {
-  background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%) !important;
-  border-color: #2563eb !important;
-  color: #ffffff !important;
-  padding: 8px 30px !important;
-  font-size: 14px !important;
-  font-weight: 700 !important;
-  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.25) !important;
-}
-#ansbut:hover {
-  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.34) !important;
-}
-:root.night-mode #ansbut,
-.nightMode #ansbut {
-  background: linear-gradient(135deg, #c97e2c 0%, #b36b2d 100%) !important;
-  border-color: #b87328 !important;
-  color: #ffffff !important;
-  box-shadow: 0 3px 10px rgba(201, 126, 44, 0.25) !important;
-}
-:root.night-mode #ansbut:hover,
-.nightMode #ansbut:hover {
-  background: linear-gradient(135deg, #d68a38 0%, #c17737 100%) !important;
-  border-color: #d68a38 !important;
-  box-shadow: 0 4px 14px rgba(201, 126, 44, 0.32) !important;
-}
-/* Modern 2-key visual focus: 重来 (1) & 良好 (Space) prominent; 困难 (2) & 简单 (4) quiet pills */
-#innertable button[data-ease="1"],
-#innertable button[onclick*="ease1"] {
-  border-color: #fca5a5 !important;
-  background: #fef2f2 !important;
-  color: #dc2626 !important;
-  padding: 7px 18px !important;
-  font-weight: 700 !important;
-}
-#innertable button[data-ease="1"]:hover,
-#innertable button[onclick*="ease1"]:hover {
-  border-color: #ef4444 !important;
-  background: #fee2e2 !important;
-}
-:root.night-mode #innertable button[data-ease="1"],
-:root.night-mode #innertable button[onclick*="ease1"],
-.nightMode #innertable button[data-ease="1"],
-.nightMode #innertable button[onclick*="ease1"] {
-  border-color: #8b3a3a !important;
-  background: #362023 !important;
-  color: #f29a94 !important;
-}
-:root.night-mode #innertable button[data-ease="1"]:hover,
-:root.night-mode #innertable button[onclick*="ease1"]:hover,
-.nightMode #innertable button[data-ease="1"]:hover,
-.nightMode #innertable button[onclick*="ease1"]:hover {
-  border-color: #c25c56 !important;
-  background: #48272b !important;
-  color: #fecaca !important;
-}
-#defease,
-#innertable button[data-ease="3"],
-#innertable button[onclick*="ease3"] {
-  background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%) !important;
-  border-color: #2563eb !important;
-  color: #ffffff !important;
-  padding: 7px 26px !important;
-  font-weight: 700 !important;
-  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.24) !important;
-}
-#defease:hover,
-#innertable button[data-ease="3"]:hover,
-#innertable button[onclick*="ease3"]:hover {
-  background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 100%) !important;
-  border-color: #1d4ed8 !important;
-  color: #ffffff !important;
-}
-:root.night-mode #defease,
-:root.night-mode #innertable button[data-ease="3"],
-:root.night-mode #innertable button[onclick*="ease3"],
-.nightMode #defease,
-.nightMode #innertable button[data-ease="3"],
-.nightMode #innertable button[onclick*="ease3"] {
-  background: linear-gradient(135deg, #c97e2c 0%, #b36b2d 100%) !important;
-  border-color: #b87328 !important;
-  color: #ffffff !important;
-  box-shadow: 0 3px 10px rgba(201, 126, 44, 0.24) !important;
-}
-:root.night-mode #defease:hover,
-:root.night-mode #innertable button[data-ease="3"]:hover,
-:root.night-mode #innertable button[onclick*="ease3"]:hover,
-.nightMode #defease:hover,
-.nightMode #innertable button[data-ease="3"]:hover,
-.nightMode #innertable button[onclick*="ease3"]:hover {
-  background: linear-gradient(135deg, #d68a38 0%, #c17737 100%) !important;
-  border-color: #d68a38 !important;
-  color: #ffffff !important;
-}
-#innertable button[data-ease="2"],
-#innertable button[onclick*="ease2"],
-#innertable button[data-ease="4"],
-#innertable button[onclick*="ease4"] {
-  padding: 5px 11px !important;
-  font-size: 12px !important;
-  font-weight: 500 !important;
-  opacity: 0.78;
-}
-#innertable button[data-ease="2"]:hover,
-#innertable button[onclick*="ease2"]:hover {
-  opacity: 1;
-  border-color: #f59e0b !important;
-  color: #d97706 !important;
-  background: #fffbeb !important;
-}
-#innertable button[data-ease="4"]:hover,
-#innertable button[onclick*="ease4"]:hover {
-  opacity: 1;
-  border-color: #10b981 !important;
-  color: #059669 !important;
-  background: #ecfdf5 !important;
-}
-:root.night-mode #innertable button[data-ease="2"]:hover,
-:root.night-mode #innertable button[onclick*="ease2"]:hover,
-.nightMode #innertable button[data-ease="2"]:hover,
-.nightMode #innertable button[onclick*="ease2"]:hover {
-  opacity: 1;
-  border-color: #b87328 !important;
-  background: #362819 !important;
-  color: #f4c27f !important;
-}
-:root.night-mode #innertable button[data-ease="4"]:hover,
-:root.night-mode #innertable button[onclick*="ease4"]:hover,
-.nightMode #innertable button[data-ease="4"]:hover,
-.nightMode #innertable button[onclick*="ease4"]:hover {
-  opacity: 1;
-  border-color: #528268 !important;
-  background: #1f3329 !important;
-  color: #8ec2a5 !important;
-}
-@media (max-width: 580px) {
-  #innertable button {
-    padding: 6px 10px !important;
-    font-size: 12px !important;
-  }
-  #innertable button[data-ease="1"],
-  #innertable button[onclick*="ease1"] {
-    padding: 6px 13px !important;
-  }
-  #defease,
-  #innertable button[data-ease="3"],
-  #innertable button[onclick*="ease3"] {
-    padding: 6px 18px !important;
-    font-size: 13px !important;
-  }
-  #innertable button[data-ease="2"],
-  #innertable button[onclick*="ease2"],
-  #innertable button[data-ease="4"],
-  #innertable button[onclick*="ease4"] {
-    padding: 5px 8px !important;
-    font-size: 11.5px !important;
-  }
-  #ansbut {
-    padding: 7px 22px !important;
-  }
-}
+#middle #ansbut .stattxt:empty,#middle button .nobold+br {display:none!important}
+#middle #ansbut .stattxt * {color:inherit!important;position:static!important;transform:none!important;line-height:inherit!important}
+#middle #ansbut .stattxt u {font-weight:800;text-underline-offset:2px}
+#middle .stat2 {font-size:12px;line-height:1.6}
+#middle button[data-ease] {display:inline-flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;gap:2px;vertical-align:middle;min-height:50px!important;padding:4px!important}
+#middle button[data-ease] .nobold {order:2!important;position:static!important;inset:auto!important;transform:none!important;margin:0!important;padding:0!important;line-height:1.4!important;font-weight:400!important;opacity:.86;align-self:center!important}
+#middle button[data-ease] br {display:none!important}
+#middle td:has(> #ansbut .new-count), #middle center:has(button[data-ease] .nobold):not(:has(.sq-counts)) {padding-top:25px!important}
+
+#middle .sq-counts {display:flex;justify-content:center;flex-wrap:wrap;gap:3px 16px;font:13px/1.45 "Segoe UI","Microsoft YaHei UI",sans-serif;color:var(--bar-muted);margin:0 auto 6px;max-width:96vw}
+#middle .sq-counts span {white-space:nowrap}
+#middle .sq-counts b {color:var(--bar-fg);margin-inline-start:4px}
+#middle button#ansbut {padding:9px 26px!important}
+#middle table:has(button[data-ease]) {table-layout:fixed;max-width:100vw}
+
+@media(max-width:480px){#middle button[data-ease]{padding:7px 3px!important;font-size:12px!important}}
 </style>
 """
+
+
+def review_bar_script(shortcut: bool = False) -> str:
+    labels = [i18n.tr(k) for k in ("bar_new","bar_learn","bar_review","bar_confirm" if shortcut else "bar_next")]
+    return """<script>
+    (() => {
+      const labels = LABELS;
+      function setup(){
+        const mid=document.querySelector("#middle");
+        if(!mid) return;
+        function render(){
+          const stats=mid.querySelector("#ansbut .stattxt");
+          const grade=mid.querySelector("button[data-ease]");
+          if(!stats && !grade) return;
+          const host=stats ? stats.closest("td") : grade.closest("table")?.parentElement;
+          if(!host || host.querySelector(".sq-counts")) return;
+          const row=document.createElement("div");
+          row.className="sq-counts";
+          if(stats){
+            const nums=["new","learn","review"].map(k=>stats.querySelector("."+k+"-count")?.textContent.trim());
+            if(!nums.every(Boolean)) return;
+            nums.forEach((n,i)=>{
+              const part=document.createElement("span"), value=document.createElement("b");
+              value.textContent=n;
+              part.append(labels[i],value);row.append(part);
+            });
+            stats.remove();
+          } else {
+            if(!mid.querySelector("[data-ease] .nobold")) return;
+            row.textContent=labels[3];
+          }
+          host.prepend(row);
+        }
+        new MutationObserver(render).observe(mid,{childList:true,subtree:true});
+        render();
+      }
+      if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",setup);else setup();
+    })();
+    </script>""".replace("LABELS", json.dumps(labels))
 
 
 def is_night_mode() -> bool:
@@ -3265,6 +3200,76 @@ QMenu::separator {{
 
 _ANKI_CANVAS_SYNCED: bool = False
 _LAST_APP_PALETTE_NIGHT: bool | None = None
+
+
+class fast_theme_switch:
+    """Context manager that makes a light/dark switch cheap and flicker-free.
+
+    1. Freezes repaints on every visible top-level window so the whole UI is repainted once at the end
+       (instead of progressively while Anki re-applies palette + application stylesheet).
+    2. Skips Anki's redundant ``QApplication.setStyle()`` when the requested widget style class is already active
+       (a theme change only needs palette + stylesheet; re-creating the style forces a full extra re-polish).
+    """
+
+    def __init__(self) -> None:
+        self._frozen: list[Any] = []
+        self._app: Any = None
+        self._patched = False
+
+    def __enter__(self) -> "fast_theme_switch":
+        try:
+            from aqt.qt import QApplication
+
+            self._app = QApplication.instance()
+            for w in QApplication.topLevelWidgets():
+                try:
+                    if w.isVisible() and w.updatesEnabled():
+                        w.setUpdatesEnabled(False)
+                        self._frozen.append(w)
+                except Exception:
+                    pass
+            app = self._app
+            if app is not None and "setStyle" not in getattr(app, "__dict__", {}):
+                orig = app.setStyle
+
+                def _set_style_once(style: Any = None, *a: Any, **k: Any) -> Any:
+                    try:
+                        cur = app.style()
+                        if (
+                            style is not None
+                            and not isinstance(style, str)
+                            and cur is not None
+                            and cur.objectName()
+                            and cur.objectName() == style.objectName()
+                        ):
+                            return None
+                    except Exception:
+                        pass
+                    return orig(style, *a, **k)
+
+                app.setStyle = _set_style_once  # type: ignore[method-assign]
+                self._patched = True
+        except Exception:
+            pass
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        try:
+            if self._patched and self._app is not None:
+                try:
+                    del self._app.__dict__["setStyle"]
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        for w in self._frozen:
+            try:
+                w.setUpdatesEnabled(True)
+                w.update()
+            except Exception:
+                pass
+        self._frozen = []
+        return False
 
 
 def sync_anki_canvas_colors() -> None:
@@ -3929,8 +3934,8 @@ def get_qt_dialog_qss(night_mode: bool = False) -> str:
             "accent": "#f0a33b",
             "accent_hover": "#f6b756",
             "accent_soft": "rgba(240, 163, 59, 0.15)",
-            "primary_bg": "#c97e2c",
-            "primary_hover": "#d68a38",
+            "primary_bg": "#e39b45",
+            "primary_hover": "#efad5c",
             "warn_border": "#b87328",
             "warn_text": "#f4c27f",
             "warn_bg": "rgba(240, 163, 59, 0.15)",
@@ -4133,14 +4138,14 @@ QPushButton:disabled {{
 QPushButton#sqPrimaryBtn {{
   background-color: {p['primary_bg']};
   border: 1px solid {p['primary_bg']};
-  color: #ffffff;
+  color: {"#271c10" if night_mode else "#ffffff"};
   font-weight: 700;
   padding: 7px 18px;
 }}
 QPushButton#sqPrimaryBtn:hover {{
   background-color: {p['primary_hover']};
   border-color: {p['primary_hover']};
-  color: #ffffff;
+  color: {"#271c10" if night_mode else "#ffffff"};
 }}
 QPushButton#sqPrimaryBtn:disabled {{
   background-color: {p['dis_bg']};
@@ -4189,6 +4194,52 @@ QPushButton#sqGhostBtn:disabled {{
   border: 1px solid {p['dis_border']};
   color: {p['dis_text']};
   font-weight: 500;
+}}
+QFrame#sqPaymentCard {{
+  background: {"#2c2e31" if night_mode else "#f7f9fc"};
+  border: 1px solid {"#58595b" if night_mode else "#c9d2df"};
+  border-radius: 12px;
+}}
+QFrame#sqPaymentCard[brand="wechat"] {{
+  background: {"#2c2e31" if night_mode else "#f2fbf6"};
+  border-color: {"#58595b" if night_mode else "#a8e5c5"};
+}}
+QFrame#sqPaymentCard[brand="alipay"] {{
+  background: {"#2c2e31" if night_mode else "#f1f7ff"};
+  border-color: {"#58595b" if night_mode else "#b2d3ff"};
+}}
+QFrame#sqPaymentDot {{
+  border: none;
+  border-radius: 3px;
+}}
+QFrame[brand="wechat"] QFrame#sqPaymentDot {{
+  background: {"#70a68e" if night_mode else "#07C160"};
+}}
+QFrame[brand="alipay"] QFrame#sqPaymentDot {{
+  background: {"#799cc0" if night_mode else "#1677FF"};
+}}
+QFrame[brand="wechat"] QLabel#sqPaymentName {{
+  color: {"#dad7d2" if night_mode else "#07C160"};
+}}
+QFrame[brand="alipay"] QLabel#sqPaymentName {{
+  color: {"#dad7d2" if night_mode else "#1677FF"};
+}}
+QFrame#sqCodePaper {{
+  background: {"#efe9de" if night_mode else "#ffffff"};
+  border: 1px solid {"#dcd5c8" if night_mode else "#e0e6ef"};
+  border-radius: 9px;
+}}
+QLabel#sqPaymentName {{
+  font-size: 13px;
+  font-weight: 600;
+  color: {"#dad7d2" if night_mode else "#374459"};
+}}
+QPushButton:focus, QPushButton#sqGhostBtn:focus, QPushButton#sqSoftBtn:focus,
+QListWidget:focus, QTableWidget:focus {{
+  border: 1px solid {p['accent']};
+}}
+QPushButton#sqPrimaryBtn:focus {{
+  border: 1px solid {"#ffe2b2" if night_mode else "#143a88"};
 }}
 QPushButton#sqChipBtn {{
   background-color: {p['surf2']};
@@ -4426,13 +4477,13 @@ QPushButton#sqCalDay[sqToday="true"] {{
 }}
 QPushButton#sqCalDay[sqSelected="true"] {{
   background-color: {p['primary_bg']};
-  color: #ffffff;
+  color: {"#271c10" if night_mode else "#ffffff"};
   border: 1px solid {p['primary_bg']};
   font-weight: 700;
 }}
 QPushButton#sqCalDay[sqSelected="true"]:hover {{
   background-color: {p['primary_hover']};
-  color: #ffffff;
+  color: {"#271c10" if night_mode else "#ffffff"};
 }}
 QPushButton#sqCalDay:disabled {{
   background-color: transparent;
@@ -4535,6 +4586,10 @@ QCheckBox::indicator:checked {{
 QCheckBox::indicator:disabled {{
   border-color: {p['border']};
   background-color: {p['bg']};
+}}
+QCheckBox::indicator:checked:disabled {{
+  background-color: {p['muted']};
+  border-color: {p['muted']};
 }}
 QCheckBox#sqBoxOnly {{
   spacing: 0px;
@@ -6233,6 +6288,27 @@ def _install_win32_polish_filter(widget: Any) -> None:
         pass
 
 
+def speech_button(parent: Any) -> Any:
+    """Use the same speaker artwork in Qt lists and web views."""
+    from aqt.qt import QIcon, QPixmap, QPushButton, QSize
+    btn = QPushButton(parent)
+    btn.setObjectName("sqGhostBtn")
+    btn.setStyleSheet("QPushButton#sqGhostBtn { padding: 4px 6px; }")
+    btn.setFixedSize(38, 34)
+    label = i18n.tr("br_det_speak").replace("🔊", "").strip()
+    btn.setAccessibleName(label)
+    btn.setToolTip(label)
+    pix = QPixmap()
+    ink = "#d7dbe1" if is_night_mode() else "#425676"
+    svg = svg_icon("volume", 64).replace("currentColor", ink).replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ')
+    if pix.loadFromData(svg.encode(), "SVG"):
+        btn.setIcon(QIcon(pix))
+        btn.setIconSize(QSize(17, 17))
+    else:
+        btn.setText("🔊")
+    return btn
+
+
 def get_app_icon() -> Any:
     """Return cached Antiempty Desk QIcon loaded from app_icon.ico / app_icon.png."""
     global _APP_ICON_CACHE
@@ -6268,6 +6344,29 @@ def apply_window_icon(win: Any) -> None:
         pass
     if _has_native_win_id(win):
         _apply_win32_hicon(win)
+
+
+@contextmanager
+def batch_render(widget: Any):
+    enabled = widget.updatesEnabled()
+    if enabled:
+        widget.setUpdatesEnabled(False)
+    try:
+        yield
+    finally:
+        if enabled:
+            widget.setUpdatesEnabled(True)
+
+
+def exec_once(dlg: Any) -> int:
+    """Release single-use dialogs after the nested loop unwinds, not on tray hide."""
+    try:
+        return dlg.exec()
+    finally:
+        try:
+            dlg.deleteLater()
+        except RuntimeError:
+            pass
 
 
 def apply_dialog_theme(dlg: Any) -> None:
@@ -6390,7 +6489,7 @@ def show_message_dialog(
     root.addLayout(foot)
 
     dlg.adjustSize()
-    dlg.exec()
+    exec_once(dlg)
     return dlg
 
 
@@ -6453,7 +6552,7 @@ def show_confirm_dialog(
     root.addLayout(foot)
 
     dlg.adjustSize()
-    return bool(dlg.exec())
+    return bool(exec_once(dlg))
 
 
 def show_text_input_dialog(
@@ -6522,7 +6621,7 @@ def show_text_input_dialog(
 
     dlg.adjustSize()
     edit.setFocus()
-    accepted = bool(dlg.exec())
+    accepted = bool(exec_once(dlg))
     return accepted, edit.text().strip()
 
 
@@ -7224,21 +7323,51 @@ def wrap_bottom_bar_html(body_html: str, label: str | None = None, extra_btn_htm
     return re.sub(r"(<td[^>]*>)(.*?)(</td>)", _repl, body_html, count=1, flags=re.I | re.S)
 
 
+def render_mode_controls(mode: str, *, review: bool = False, smart: bool = False) -> str:
+    """Select a mode without starting a queue. Menus use the same themed popup as the toolbar."""
+    def button(label: str, command: str, active: bool, tip: str, menu: bool = False) -> str:
+        attr = ' aria-haspopup="menu"' if menu else ''
+        if command=="set_mode:context":
+            attr += ' data-mode="context"' 
+        cls = "sq-seg-btn" + (" active" if active else "") + (" sq-family" if menu else "")
+        return (f'<button type="button" class="{cls}" aria-pressed="{str(active).lower()}"{attr} '
+                f'title="{html.escape(tip)}" onclick="pycmd(\'sequoia:{command}\')">{html.escape(label)}</button>')
+
+    def family(key: str, modes: tuple[str, ...]) -> str:
+        active = not smart and mode in modes
+        return button(i18n.tr(f"mode_{mode}_short" if active else key), "family:"+key, active,
+                      " / ".join(i18n.tr(f"mode_{k}_name") for k in modes), True)
+
+    return (
+        '<style>'
+        '.sq-seg{display:flex;flex-wrap:wrap;max-width:100%;align-items:stretch;justify-content:center;box-sizing:border-box}'
+        '.sq-seg button[data-mode=context]{--sq-accent:#a33862;--sq-accent-soft:#fce8f0}'
+        ':root.night-mode .sq-seg button[data-mode=context],.nightMode .sq-seg button[data-mode=context]{--sq-accent:#ffadc8;--sq-accent-soft:#502f40}'
+        '@media(max-width:760px){.sq-seg button.sq-seg-btn{padding:5px 7px!important;font-size:12px!important}}' 
+        '.sq-seg button.sq-seg-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;'
+        'min-height:31px;line-height:1.4!important;text-decoration:none!important;white-space:normal}'
+        '.sq-seg button.sq-family:after{content:"";width:5px;height:5px;border:solid currentColor;'
+        'border-width:0 1.5px 1.5px 0;transform:translateY(-1px) rotate(45deg)}'
+        '.sq-seg button.sq-seg-btn:focus-visible{outline:2px solid var(--sq-accent)!important;outline-offset:1px}'
+        ':root body .sq-seg button.sq-seg-btn.active[aria-pressed=true],:root body .sq-seg button.sq-seg-btn.active[aria-pressed=true]:hover{background:var(--sq-accent-soft)!important;'
+        'color:var(--sq-accent)!important;border-color:transparent!important;box-shadow:none!important}'
+        '</style>'
+        + button(i18n.tr("smart_title"), "smart_here" if review else "choose_smart", smart,
+                 i18n.tr(f"mode_{mode}_name") if review and smart else i18n.tr("fp_smart"))
+        + family("group_spell", ("syllable", "blind"))
+        + button(i18n.tr("mode_context_short"),"set_mode:context",not smart and mode=="context",i18n.tr("mode_context_desc"))
+        + button(i18n.tr("mode_shadow_short"), "set_mode:shadow", not smart and mode=="shadow", i18n.tr("mode_shadow_opt"))
+        + family("group_read", ("off", "listen"))
+    )
+
+
 def render_home_banner(cfg: dict, stats: dict, mistake_cnt: int = 0) -> str:
     """Render calm single-row spelling control banner with mode switcher and top 3 actions."""
     mode = cfg.get("mode", "syllable")
-    if mode not in ("syllable", "blind", "shadow", "listen", "off"):
+    if mode not in ("syllable", "blind", "context", "shadow", "listen", "off"):
         mode = "syllable"
 
-    modes = [
-        (k, i18n.tr(f"mode_{k}_short"), i18n.tr(f"mode_{k}_opt"))
-        for k in ("syllable", "blind", "shadow", "listen", "off")
-    ]
-    seg_btns = "".join(
-        f'<button type="button" class="sq-seg-btn{" active" if mode == k else ""}" '
-        f'title="{html.escape(tip)}" onclick="pycmd(\'sequoia:set_mode:{k}\')">{html.escape(lbl)}</button>'
-        for k, lbl, tip in modes
-    )
+    seg_btns = render_mode_controls(mode, smart=cfg.get("smart_enabled", True))
 
     err_lbl = html.escape(i18n.tr("hero_btn_mistakes"))
     if mistake_cnt > 0:
@@ -7294,7 +7423,7 @@ def render_free_practice_panel(
         f'      {cleanup_btn}'
         '    </div>'
         '    <button type="button" class="sq-fold-trigger" id="sq-more-trigger" '
-        'onclick="var d=document.getElementById(\'sq-more-drawer\');var o=d.classList.toggle(\'open\');this.classList.toggle(\'open\',o);">'
+        'onclick="var d=document.getElementById(\'sq-more-drawer\');var o=d.classList.toggle(\'open\');if(!o)d.querySelector(\'#sq-series\').checked=false;this.classList.toggle(\'open\',o);">'
         f'      {html.escape(i18n.tr("fin_more"))} <span class="sq-chev">▾</span>'
         '    </button>'
         '  </div>'
@@ -7307,6 +7436,49 @@ def render_free_practice_panel(
         '  </div>'
         '</div>'
     )
+
+
+def render_group_page(active_picker_did: int, groups_list: list[dict], page: int, pages: int) -> str:
+    if not groups_list:
+        return '<div class="sq-gd-more-foot">' + html.escape(i18n.tr("fp_empty_start")) + '</div>'
+    tiles_html = "".join(
+        f'<button type="button" class="sq-group-tile" {"disabled style=opacity:.5" if g.get("available") == 0 else ""} onclick="pycmd(document.getElementById(\'sq-series\')?.checked?\'sequoia:series_start:{int(active_picker_did)}:{int(g["index"])}\':\'sequoia:start_group:{int(active_picker_did)}:{int(g["index"])}\')">'
+        '  <div class="sq-gt-top">'
+        f'    <span>{html.escape(i18n.tr("hero_group_tile", n=str(int(g["index"])).zfill(2)))}</span>'
+        f'    <span class="sq-gt-num">{int(g["studied"])}/{int(g["total"])}</span>'
+        '  </div>'
+        '  <div class="sq-gt-bar">'
+        f'    <div class="sq-gt-fill" style="width:{round(100 * g["studied"] / max(1, g["total"]))}%;"></div>'
+        '  </div>'
+        f'  <div class="sq-gt-prev">{html.escape(i18n.tr("toast_group_empty") if g.get("available") == 0 else g["preview"])}</div>'
+        '</button>'
+        for g in groups_list
+    )
+    nav = ""
+    if pages > 1:
+        def arrow(target: int, key: str, icon: str) -> str:
+            attr = "disabled" if target < 1 or target > pages else ""
+            return (f'<button type="button" class="sq-home-action" {attr} aria-label="{html.escape(i18n.tr(key))}" '
+                    f'onclick="pycmd(\'sequoia:group_page:{active_picker_did}:{target}\')">{icon}</button>')
+        hint = html.escape(i18n.tr("group_jump"))
+        jump = (
+            "event.stopPropagation();"
+            "if(event.isComposing)return;"
+            "if(event.key==='Escape'){this.blur();return;}"
+            "if(event.key!=='Enter')return;"
+            "event.preventDefault();"
+            "const raw=this.value.trim().replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632));"
+            "const n=/^[0-9]+$/.test(raw)?Number(raw):0;"
+            f"if(n>=1&&n<={pages})pycmd('sequoia:group_page:{int(active_picker_did)}:'+n);"
+            "else{this.value=this.defaultValue;this.select();}"
+        )
+        field = (f'<input class="sq-page-number" type="text" inputmode="numeric" autocomplete="off" '
+                 f'aria-label="{hint}" title="{hint}" value="{page}" maxlength="{len(str(pages))+1}" '
+                 f'style="width:{len(str(pages))}ch" onfocus="this.select()" onblur="this.value=this.defaultValue" '
+                 f'onkeydown="{html.escape(jump)}">')
+        nav = ('<div class="sq-page-nav" dir="ltr">' + arrow(page-1, "common_back", "‹")
+               + field + f'<span>/ {pages}</span>' + arrow(page+1, "common_next", "›") + '</div>')
+    return f'<div class="sq-group-grid">{tiles_html}</div>{nav}'
 
 
 def render_hero_home_panel(
@@ -7386,18 +7558,17 @@ def render_hero_home_panel(
     if mode not in MODE_META:
         mode = "syllable"
 
-    mode_meta_loc = {k: get_mode_meta(k) for k in ("syllable", "blind", "shadow", "listen", "off")}
-    seg_btns = "".join(
-        f'<button type="button" data-mode="{k}" class="sq-seg-btn{" active" if mode == k else ""}" '
-        f'title="{html.escape(mode_meta_loc[k]["name"])}：{html.escape(mode_meta_loc[k]["desc"])}" '
-        f'onclick="pycmd(\'sequoia:set_mode:{k}\')">{html.escape(mode_meta_loc[k]["short"])}</button>'
-        for k in ("syllable", "blind", "shadow", "listen", "off")
-    )
+    mode_meta_loc = {k: get_mode_meta(k) for k in ("syllable", "blind", "context", "shadow", "listen", "off")}
+    smart = bool(cfg.get("smart_enabled", True))
+    seg_btns = render_mode_controls(mode, smart=smart)
 
     cur_meta = mode_meta_loc[mode]
     night_now = is_night_mode()
     mode_color = cur_meta["dark"] if night_now else cur_meta["color"]
     mode_soft = cur_meta.get("dark_soft", cur_meta["soft"]) if night_now else cur_meta["soft"]
+    if total_due < 0:
+        return (f'<div class="sq-hero"><button type="button" class="sq-free-btn" '
+                f'onclick="pycmd(\'sequoia:retry_home\')">{html.escape(i18n.tr("retry_home"))}</button></div>')
     m_info = (mode_stats or {}).get(mode) or {}
     m_unique = int(m_info.get("unique", 0))
     m_today = int(m_info.get("today", 0))
@@ -7412,8 +7583,12 @@ def render_hero_home_panel(
     else:
         mode_prog_txt = i18n.tr("hero_mode_stat_idle")
 
+    if smart:
+        cur_meta = dict(name=i18n.tr("smart_title"), desc=i18n.tr("smart_desc"))
+        mode_color, mode_soft = "var(--sq-accent)", "var(--sq-accent-soft)"
+        mode_prog_txt = ""
     mode_strip_html = (
-        f'<div class="sq-mode-strip" style="--sq-mode-c:{mode_color};--sq-mode-soft:{mode_soft};">'
+        f'<div class="sq-mode-strip" data-mode="{("smart" if smart else mode)}" style="--sq-mode-c:{mode_color};--sq-mode-soft:{mode_soft};">'
         f'  <span class="sq-mode-desc"><b>{html.escape(cur_meta["name"])}</b> <span>· {html.escape(cur_meta["desc"])}</span></span>'
         f'  <span class="sq-mode-prog">{html.escape(mode_prog_txt)}</span>'
         '</div>'
@@ -7421,7 +7596,7 @@ def render_hero_home_panel(
 
     if total_due > 0:
         hero_title = f'<span class="sq-hero-dot"></span>{html.escape(i18n.tr("hero_today_study"))}'
-        sub_part = f"{html.escape(next_deck_label)} · " if next_deck_label else ""
+        sub_part = f"{next_deck_label} · " if next_deck_label and not smart else ""
         hero_sub = html.escape(i18n.tr("hero_today_sub_due", sub_part=sub_part, due=int(total_due)))
     else:
         hero_title = f'<span class="sq-hero-badge-ok">{svg_icon("check", 13)}</span>{html.escape(i18n.tr("hero_done_title"))}'
@@ -7451,16 +7626,22 @@ def render_hero_home_panel(
             f'<button type="button" class="sq-free-btn primary" onclick="pycmd(\'sequoia:start_today_study\')">{svg_icon("play", 13)} {html.escape(i18n.tr("hero_cta_start", n=int(total_due)))}</button>'
         )
         secondary_cta = ""
+    elif smart:
+        primary_cta = (
+            f'<button type="button" class="sq-free-btn primary" onclick="pycmd(\'sequoia:start_today_study\')">'
+            f'{svg_icon("play", 13)} {html.escape(i18n.tr("smart_more"))}</button>'
+        )
+        secondary_cta = ""
     elif ahead_count > 0:
         primary_cta = (
-            f'<button type="button" class="sq-free-btn primary" title="{html.escape(ahead_tip)}" onclick="pycmd(\'sequoia:review_ahead_smart\')">{svg_icon("fast_forward", 13)} {html.escape(i18n.tr("hero_cta_ahead", n=int(ahead_count)))}</button>'
+            f'<button type="button" class="sq-free-btn" title="{html.escape(ahead_tip)}" onclick="pycmd(\'sequoia:review_ahead_smart\')">{svg_icon("fast_forward", 13)} {html.escape(i18n.tr("hero_cta_ahead", n=int(ahead_count)))}</button>'
         )
         secondary_cta = (
             f'<button type="button" class="sq-free-btn" onclick="pycmd(\'sequoia:extend_new:10\')">{svg_icon("plus", 13)} {html.escape(i18n.tr("hero_cta_extend10"))}</button>'
         )
     else:
         primary_cta = (
-            f'<button type="button" class="sq-free-btn primary" onclick="pycmd(\'sequoia:extend_new:10\')">{svg_icon("plus", 13)} {html.escape(i18n.tr("hero_cta_extend10"))}</button>'
+            f'<button type="button" class="sq-free-btn" onclick="pycmd(\'sequoia:extend_new:10\')">{svg_icon("plus", 13)} {html.escape(i18n.tr("hero_cta_extend10"))}</button>'
         )
         secondary_cta = ""
 
@@ -7479,33 +7660,13 @@ def render_hero_home_panel(
 
     # Build in-page group drawer
     deck_tabs = "".join(
-        f'<button type="button" class="sq-gd-deck{" active" if int(d["id"]) == int(active_picker_did) else ""}" '
-        f'onclick="pycmd(\'sequoia:select_picker_deck:{int(d["id"])}\')">{html.escape(d["short_name"])}</button>'
+        f'<button type="button" data-deck="{int(d["id"])}" class="sq-gd-deck{" active" if int(d["id"]) == int(active_picker_did) else ""}" '
+        f'onclick="pycmd(\'sequoia:group_page:{int(d["id"])}:0\')">{html.escape(d["short_name"])}</button>'
         for d in (picker_decks or [])
     )
 
     groups_list = picker_groups or []
-    visible_groups = groups_list[:60]
-    tiles_html = "".join(
-        f'<button type="button" class="sq-group-tile" onclick="pycmd(\'sequoia:start_group:{int(active_picker_did)}:{int(g["index"])}\')">'
-        '  <div class="sq-gt-top">'
-        f'    <span>{html.escape(i18n.tr("hero_group_tile", n=str(int(g["index"])).zfill(2)))}</span>'
-        f'    <span class="sq-gt-num">{int(g["studied"])}/{int(g["total"])}</span>'
-        '  </div>'
-        '  <div class="sq-gt-bar">'
-        f'    <div class="sq-gt-fill" style="width:{round(100 * g["studied"] / max(1, g["total"]))}%;"></div>'
-        '  </div>'
-        f'  <div class="sq-gt-prev">{html.escape(g["preview"])}</div>'
-        '</button>'
-        for g in visible_groups
-    )
-    more_groups_foot = (
-        '<div class="sq-gd-more-foot">'
-        f'  <button type="button" class="sq-home-action" onclick="pycmd(\'sequoia:open_free_picker\')">{html.escape(i18n.tr("hero_more_ways"))} ({len(groups_list)})</button>'
-        '</div>'
-        if len(groups_list) > 60
-        else ""
-    )
+    group_content = render_group_page(active_picker_did, groups_list, 1, 1) if groups_list else ""
     today_btn = (
         f'<button type="button" class="sq-home-action" onclick="pycmd(\'sequoia:free_today:20\')">{svg_icon("rotate_ccw", 12)} {int(rated_today)}</button>'
         if rated_today > 0
@@ -7540,13 +7701,13 @@ def render_hero_home_panel(
         f'      {primary_cta}'
         f'      {secondary_cta}'
         f'      <button type="button" id="sq-group-toggle" class="{picker_btn_cls}" title="Ctrl+Shift+F" '
-        f'onclick="var d=document.getElementById(\'sq-group-drawer\');var o=d.classList.toggle(\'open\');this.classList.toggle(\'active-drawer\',o);">{svg_icon("layers", 13)} {html.escape(i18n.tr("hero_cta_groups"))}</button>'
+        f'onclick="var d=document.getElementById(\'sq-group-drawer\');var o=d.classList.toggle(\'open\');if(!o)d.querySelector(\'#sq-series\').checked=false;this.classList.toggle(\'active-drawer\',o);this.setAttribute(\'aria-expanded\',String(o));if(o&&!d.dataset.loaded)pycmd(\'sequoia:group_page:\'+d.dataset.deck+\':0\');">{svg_icon("layers", 13)} {html.escape(i18n.tr("hero_cta_groups"))}</button>'
         f'      {update_pill}'
         '    </div>'
         f'    <div class="sq-seg">{seg_btns}</div>'
         '  </div>'
         f'  {mode_strip_html}'
-        f'  <div id="sq-group-drawer" class="{drawer_cls}">'
+        f'  <div id="sq-group-drawer" data-deck="{int(active_picker_did)}" class="{drawer_cls}">'
         '    <div class="sq-gd-head">'
         f'      <div class="sq-gd-decks">{deck_tabs}</div>'
         '      <div class="sq-gd-tools">'
@@ -7555,8 +7716,8 @@ def render_hero_home_panel(
         f'        <button type="button" class="sq-home-action" onclick="pycmd(\'sequoia:open_free_picker\')">{html.escape(i18n.tr("hero_more_ways"))}</button>'
         '      </div>'
         '    </div>'
-        f'    <div class="sq-group-grid">{tiles_html}</div>'
-        f'    {more_groups_foot}'
+        f'    <label class="sq-series-option" hidden><input type="checkbox" id="sq-series"> {html.escape(i18n.tr("series_option"))}</label>'
+        f'    <div id="sq-page-content" aria-live="polite">{group_content}</div>' 
         '  </div>'
         '</div>'
     )
@@ -7577,6 +7738,7 @@ _DECK_GEARS_RE = re.compile(
 )
 _DECK_COLLAPSE_PLUS_RE = re.compile(r"(<a\b[^>]*class=['\"]?collapse['\"]?[^>]*>)\s*\+\s*(</a>)", re.I)
 _DECK_COLLAPSE_MINUS_RE = re.compile(r"(<a\b[^>]*class=['\"]?collapse['\"]?[^>]*>)\s*[−-]\s*(</a>)", re.I)
+_COUNT_HEADER_RE = re.compile(r"""(<th\b[^>]*\bclass\s*=\s*['"]?count\b[^>]*>)([^<]*)</th>""", re.I)
 _DECK_TH_OPT_RE = re.compile(r"(<th\b[^>]*class=['\"]?optscol['\"]?[^>]*>)(.*?)(</th>)", re.I | re.S)
 _TR_ANY_RE = re.compile(r"<tr\b[^>]*>.*?</tr>", re.I | re.S)
 _DRAG_ROW_RE = re.compile(r"\btop-level-drag-row\b", re.I)
@@ -7680,6 +7842,15 @@ def enhance_deck_browser_html(
         flags=re.I | re.S,
     )
 
+    # Keep native full labels on hover. Only touch the host's three count columns.
+    count_headers = list(_COUNT_HEADER_RE.finditer(body_html))
+    if len(count_headers) == 3:
+        for match, key in zip(reversed(count_headers), ("queue_review", "queue_learning", "queue_new")):
+            label = html.escape(i18n.tr(key))
+            full = html.escape(html.unescape(match[2].strip()), quote=True)
+            replacement = f'{match[1]}<span title="{full}">{label}</span></th>'
+            body_html = body_html[:match.start()] + replacement + body_html[match.end():]
+
     # 1. Inject header '+' import button directly into <th class=optscol>
     if "sq-deck-import-btn" not in body_html:
         plus_btn = (
@@ -7708,6 +7879,23 @@ def enhance_deck_browser_html(
         lambda m: f'<a class="sq-deck-opts-btn" title="{ops_tip_attr}"{m.group(1)}>{dots_svg}</a>',
         body_html,
     )
+
+    if is_empty_col and "sq-get-decks" not in body_html:
+        # Use the same native DeckBrowser command as the bottom bar.
+        row = (
+            '<tr class="sq-get-decks"><td colspan="9" style="padding:12px;text-align:start">'
+            f'<button type="button" class="sq-free-btn" onclick="pycmd(\'shared\')">'
+            f'{html.escape(i18n.tr("get_decks"))}</button></td></tr>'
+        )
+        default_row = re.compile(r"""<tr\b(?=[^>]*\bclass=['"]?deck\b)(?=[^>]*\bid=['"]?1(?:['"\s>]))[^>]*>.*?</tr>""", re.I | re.S)
+        body_html, replaced = default_row.subn(lambda _: row, body_html, count=1)
+        if replaced and not _DECK_LINK_RE.search(body_html):
+            body_html = re.sub(r"""<th\b[^>]*\bclass=['"]?count\b[^>]*>.*?</th>""",
+                               "", body_html, count=3, flags=re.I | re.S)
+            body_html = body_html.replace('class="sq-get-decks"><td colspan="9"', 'class="sq-get-decks"><td colspan="6"', 1)
+        if not replaced:
+            body_html = re.sub(r"(<th\b[^>]*\boptscol\b[^>]*>.*?</th>\s*</tr>)",
+                               lambda m: m[1]+row, body_html, count=1, flags=re.I | re.S)
 
     # 4. Hide temp decks and inject lang pills + progress bars directly into each deck row
     def _transform_row(m: re.Match[str]) -> str:
@@ -7781,6 +7969,7 @@ def render_deck_enhancements_script(
     import_tip_js = json.dumps(i18n.tr("deck_import_tip"), ensure_ascii=False).replace("</", "<\\/")
     ops_tip_js = json.dumps(i18n.tr("deck_ops_tip"), ensure_ascii=False).replace("</", "<\\/")
     paused_js = json.dumps(i18n.tr("deck_paused"), ensure_ascii=False).replace("</", "<\\/")
+    queue_js = json.dumps([i18n.tr(k) for k in ("queue_new","queue_learning","queue_review")]).replace("</", "<\\/")
     vocab_hdr_js = json.dumps(i18n.tr("deck_hdr_vocab_lib"), ensure_ascii=False).replace("</", "<\\/")
     rtl_js = 'document.documentElement.setAttribute("dir","rtl");' if i18n.is_rtl() else 'document.documentElement.removeAttribute("dir");'
     return (
@@ -7791,6 +7980,9 @@ def render_deck_enhancements_script(
         f'{hide_studied_js}'
         'var fTh=document.querySelector("table tr:first-child th:first-child");'
         f'if(fTh){{var fTx=(fTh.textContent||"").trim();if(fTx==="牌组"||fTx==="牌組")fTh.textContent={vocab_hdr_js};}}'
+        'var cols=document.querySelectorAll("center > table:first-of-type tr:first-child th.count");'
+        f'var labels={queue_js};'
+        'if(cols.length===3)cols.forEach(function(c,i){if(!c.childElementCount){c.title=c.textContent.trim();c.textContent=labels[i];}});'
         'var hOpt=document.querySelector("th.optscol")||document.querySelector("table tr:first-child th:last-child");'
         'if(hOpt&&!hOpt.querySelector(".sq-deck-import-btn")){'
         'var ib=document.createElement("button");'
@@ -7881,31 +8073,58 @@ def render_finished_overview(
     spell_total: int = 0,
     spell_acc: int | None = None,
     quick_words: dict[str, Any] | None = None,
+    round_summary: str = "",
+    retry_count: int = 0,
+    next_deck=None,
+    series=None,
+    local_only=False,
+    retry_groups=None,
+    retry_deck=0,
+    short_count=0,
 ) -> str:
     """Replace Anki 26.11's bare SvelteKit congrats page with a calm progress & quick-browse word card."""
     rtl_attr = ' dir="rtl"' if i18n.is_rtl() else ""
     safe_name = html.escape(deck_name or "")
+    retry = (f'<button type="button" class="sq-fin-btn" onclick="pycmd(\'sequoia:retry_round\')">'
+             f'{html.escape(i18n.tr("round_retry"))} · {int(retry_count)}</button>') if retry_count else ""
+    summary = f'<div class="sq-fin-sub">{html.escape(round_summary)}</div>' if round_summary else ""
 
+    drills = ""
+    if short_count and retry_deck and not is_filtered:
+        caption = html.escape(i18n.tr("quick_review", n=int(short_count)))
+        drills += (f'<button type="button" class="sq-fin-btn" '
+                   f'onclick="pycmd(\'sequoia:short_review:{int(retry_deck)}\')">{caption}</button>')
+    for key, count in sorted((retry_groups or {}).items(), key=lambda pair: -pair[1]):
+        if key in ("listen", "confuse", "drop", "add", "swap", "sub") and count:
+            label = html.escape(i18n.tr(f"err_{key}"))
+            drills += (f'<button type="button" class="sq-fin-btn" '
+                       f'onclick="pycmd(\'sequoia:retry_round:{int(retry_deck)}:{key}\')">{label} · {int(count)}</button>')
+
+    if drills:
+        drills = f'<div class="sq-drill-actions">{drills}</div>'
     if is_filtered:
-        spell_pill = (
-            f'<span class="sq-fin-pill">{svg_icon("target", 13)} <b>{int(spell_total)}</b> ({int(spell_acc)}%)</span>'
-            if spell_total > 0 and spell_acc is not None
-            else ""
-        )
+        following = ""
+        if series:
+            did, anchor, count = series
+            label = html.escape(i18n.tr("series_next", n=count))
+            following = (f'<button type="button" class="sq-fin-btn primary" '
+                         f'onclick="pycmd(\'sequoia:series_next:{int(did)}:{int(anchor)}\')">{label}</button>')
+        home_style = "" if following else "primary"
         return (
             f'<div class="sq-fin-card" id="sq-finished-card"{rtl_attr}>'
-            f'  <div class="sq-fin-badge">{svg_icon("check", 13)} {html.escape(i18n.tr("hero_done_title"))}</div>'
-            f'  <h2 class="sq-fin-title">{safe_name}</h2>'
-            f'  <div class="sq-fin-pills">'
-            f'    <span class="sq-fin-pill">{svg_icon("book", 13)} <b>{int(today_reviews)}</b></span>'
-            f'    <span class="sq-fin-pill">{svg_icon("flame", 13)} <b>{int(streak)}</b></span>'
-            f'    {spell_pill}'
-            '  </div>'
+            f'  <div class="sq-fin-badge">{svg_icon("check", 13)} {html.escape(i18n.tr("health_round"))}</div>'
+            f'  <h2 class="sq-fin-title">{safe_name}</h2>{summary}'
+            f'  <div class="sq-fin-sub">{html.escape(i18n.tr("fin_sub",r=int(today_reviews),d=int(streak)))}</div>'
             '  <div class="sq-fin-cta">'
-            f'    <button type="button" class="sq-fin-btn primary" onclick="pycmd(\'sequoia:cleanup_and_home\')">{svg_icon("home", 13)} {html.escape(i18n.tr("nav_back_home"))}</button>'
+            f'{following}'
+            f'    <button type="button" class="sq-fin-btn {home_style}" onclick="pycmd(\'sequoia:cleanup_and_home\')">{svg_icon("home", 13)} {html.escape(i18n.tr("nav_back_home"))}</button>'
+            f'    {retry}</div>'
+            '  <details class="sq-ov-fold">'
+            f'    <summary>{html.escape(i18n.tr("fin_more"))} <span class="sq-chev">▾</span></summary>'
+            f'    <div class="sq-ov-fold-body">{drills}'
             f'    <button type="button" class="sq-fin-btn" onclick="pycmd(\'sequoia:open_free_picker\')">{svg_icon("layers", 13)} {html.escape(i18n.tr("hero_cta_groups"))}</button>'
             f'    <button type="button" class="sq-fin-btn" onclick="pycmd(\'sequoia:free_random:20\')">{svg_icon("shuffle", 13)} {html.escape(i18n.tr("hero_random20"))}</button>'
-            '  </div>'
+            '  </div></details>'
             '</div>'
         )
 
@@ -7930,6 +8149,16 @@ def render_finished_overview(
             '</div>'
         )
 
+    continuation = ""
+    home_style = "primary"
+    if next_deck:
+        current, target, name, count = next_deck
+        home_style = ""
+        label = html.escape(f'{i18n.tr("health_next")} · {name} ({count})')
+        continuation = (
+            f'<button type="button" class="sq-fin-btn primary" style="max-width:100%;overflow:hidden;text-overflow:ellipsis" '
+            f'title="{label}" onclick="pycmd(\'sequoia:continue_daily:{int(current)}:{int(target)}\')">{label}</button>'
+        )
     rebrush_tip = html.escape(i18n.tr("fin_rebrush_tip"), quote=True)
     rebrush_btn = (
         f'<button type="button" class="sq-fin-btn accent" title="{rebrush_tip}" '
@@ -7972,6 +8201,7 @@ def render_finished_overview(
                     "today": i18n.tr("fin_words_empty_today"),
                     "tomorrow": i18n.tr("fin_words_empty_tomorrow"),
                     "all": i18n.tr("fin_words_empty_all"),
+                    "search": i18n.tr("filter_no_results"),
                 },
                 "states": {
                     "new": i18n.tr("fin_state_new"),
@@ -7993,7 +8223,7 @@ def render_finished_overview(
             f'      <button type="button" class="sq-fw-tab{" active" if default_tab == "tomorrow" else ""}" data-fw-tab="tomorrow">{html.escape(i18n.tr("fin_tab_tomorrow"))} <span class="sq-fw-tab-cnt">{c_tom}</span></button>'
             f'      <button type="button" class="sq-fw-tab{" active" if default_tab == "all" else ""}" data-fw-tab="all">{html.escape(i18n.tr("fin_tab_all"))} <span class="sq-fw-tab-cnt">{c_all}</span></button>'
             '    </div>'
-            f'    <input type="search" id="sq-fw-search" class="sq-fw-search" placeholder="{search_ph}" autocomplete="off">'
+            f'    <input type="search" id="sq-fw-search" class="sq-fw-search" aria-label="{search_ph}" placeholder="{search_ph}" autocomplete="off">'
             '  </div>'
             '  <div id="sq-fw-list" class="sq-fw-list"></div>'
             '  <div class="sq-fw-foot">'
@@ -8014,7 +8244,7 @@ def render_finished_overview(
             '  var arr=D[tab]||[];'
             '  if(q){var ql=q.toLowerCase();arr=arr.filter(function(x){return (x.word||"").toLowerCase().indexOf(ql)>=0||(x.gloss||"").toLowerCase().indexOf(ql)>=0||(x.phon||"").toLowerCase().indexOf(ql)>=0;});}'
             '  if(!arr.length){'
-            '    listEl.innerHTML=\'<div class="sq-fw-empty">\'+esc(D.empty[tab]||"")+\'</div>\';'
+            '    listEl.innerHTML=\'<div class="sq-fw-empty">\'+esc((q?D.empty.search:D.empty[tab])||"")+\'</div>\';'
             '    if(moreBtn)moreBtn.style.display="none";return;'
             '  }'
             '  var slice=arr.slice(0,limit);'
@@ -8022,11 +8252,11 @@ def render_finished_overview(
             '  for(var i=0;i<slice.length;i++){'
             '    var it=slice[i];var st=it.state||"new";var stTxt=(D.states&&D.states[st])||st;'
             '    var phonHtml=it.phon?\'<span class="sq-fw-phon">\'+esc(it.phon)+\'</span>\':"";'
-            '    var glossHtml=it.gloss?\'<span class="sq-fw-gloss">\'+esc(it.gloss)+\'</span>\':"";'
+            '    var glossHtml=it.gloss?\'<span class="sq-fw-gloss" dir="auto">\'+esc(it.gloss)+\'</span>\':"";'
             '    out.push(\'<div class="sq-fw-row" data-cid="\'+it.cid+\'">\''
-            '      +\'<div class="sq-fw-main"><span class="sq-fw-word">\'+esc(it.word)+\'</span>\'+phonHtml+glossHtml+\'</div>\''
+            '      +\'<div class="sq-fw-main" role="button" tabindex="0"><span class="sq-fw-word" dir="auto">\'+esc(it.word)+\'</span>\'+phonHtml+glossHtml+\'</div>\''
             '      +\'<span class="sq-fw-badge st-\'+esc(st)+\'">\'+esc(stTxt)+\'</span>\''
-            '      +\'<button type="button" class="sq-fw-spk" data-lang="\'+esc(it.lang||"en")+\'" data-word="\'+esc(it.word)+\'">\'+SPK+\'</button>\''
+            '      +\'<button type="button" class="sq-fw-spk" aria-label="\'+esc(it.word)+\'" data-lang="\'+esc(it.lang||"en")+\'" data-word="\'+esc(it.word)+\'">\'+SPK+\'</button>\''
             '      +\'</div>\');'
             '  }'
             '  listEl.innerHTML=out.join("");'
@@ -8036,6 +8266,10 @@ def render_finished_overview(
             '    else{moreBtn.style.display="none";}'
             '  }'
             '}'
+            'listEl.addEventListener("keydown",function(ev){'
+            '  if(!ev.repeat && ev.target.matches(".sq-fw-main") && (ev.key==="Enter"||ev.key===" ")){'
+            '    ev.preventDefault();ev.stopPropagation();ev.target.click();}'
+            '});'
             'listEl.addEventListener("click",function(ev){'
             '  var spk=ev.target.closest(".sq-fw-spk");'
             '  if(spk){ev.stopPropagation();var lg=spk.getAttribute("data-lang")||"en";var wd=spk.getAttribute("data-word")||"";'
@@ -8045,35 +8279,35 @@ def render_finished_overview(
             '});'
             'document.querySelectorAll("[data-fw-tab]").forEach(function(btn){'
             '  btn.addEventListener("click",function(){'
-            '    tab=btn.getAttribute("data-fw-tab")||"all";limit=40;'
+            '    tab=btn.getAttribute("data-fw-tab")||"all";limit=40;listEl.scrollTop=0;'
             '    document.querySelectorAll("[data-fw-tab]").forEach(function(b){b.classList.toggle("active",b===btn);});'
             '    render();'
             '  });'
             '});'
-            'if(searchEl){searchEl.addEventListener("input",function(){q=searchEl.value.trim();limit=40;render();});}'
+            'if(searchEl){searchEl.addEventListener("input",function(){q=searchEl.value.trim();limit=40;listEl.scrollTop=0;render();});}'
             'if(moreBtn){moreBtn.addEventListener("click",function(){limit+=50;render();});}'
             'render();'
             '})();</script>'
         )
 
+    day_summary = (f'<div class="sq-fin-sub">{html.escape(i18n.tr("fin_sub", r=int(today_reviews), d=int(streak)))}</div>'
+                   if total > 0 else "")
     return (
         f'<div class="sq-fin-card" id="sq-finished-card"{rtl_attr}>'
-        f'  <div class="sq-fin-badge">{svg_icon("sparkles", 13)} {html.escape(i18n.tr("fin_badge"))}</div>'
-        f'  <h2 class="sq-fin-title">{safe_name}</h2>'
-        f'  <div class="sq-fin-sub">{html.escape(i18n.tr("fin_sub", r=int(today_reviews), d=int(streak)))}</div>'
-        f'  {prog_html}'
+        f'  <div class="sq-fin-badge">{svg_icon("sparkles", 13)} {html.escape(i18n.tr("health_round" if next_deck or local_only else "fin_badge"))}</div>'
+        f'  <h2 class="sq-fin-title">{safe_name}</h2>{summary}'
+        f'  {day_summary}{prog_html}'
         '  <div class="sq-fin-cta">'
-        f'    <button type="button" class="sq-fin-btn primary" onclick="pycmd(\'sequoia:go_home\')">{svg_icon("home", 13)} {html.escape(i18n.tr("fin_home"))}</button>'
-        f'    {rebrush_btn}'
-        f'    {extra_new_btn}'
-        f'    {ahead_btn}'
-        f'    <button type="button" class="sq-fin-btn" onclick="pycmd(\'sequoia:open_free_picker\')">{svg_icon("layers", 13)} {html.escape(i18n.tr("ov_act_groups"))}</button>'
+        f'{continuation}'
+        f'    <button type="button" class="sq-fin-btn {home_style}" onclick="pycmd(\'sequoia:go_home\')">{svg_icon("home", 13)} {html.escape(i18n.tr("fin_home"))}</button>'
+        f'    {retry}'
         '  </div>'
         '  <details class="sq-ov-fold">'
         f'    <summary>{html.escape(i18n.tr("fin_more"))} <span class="sq-chev">▾</span></summary>'
-        '    <div class="sq-ov-fold-body">'
+        f'    <div class="sq-ov-fold-body">{drills}'
         f'      <button type="button" class="sq-ov-btn" onclick="pycmd(\'sequoia:free_current:20\')">{svg_icon("shuffle", 13)} {html.escape(i18n.tr("fin_rand20_deck"))}</button>'
-        f'      {extra_20_btn}'
+        f'    <button type="button" class="sq-fin-btn" onclick="pycmd(\'sequoia:open_free_picker\')">{svg_icon("layers", 13)} {html.escape(i18n.tr("ov_act_groups"))}</button>'
+        f'      {extra_new_btn}{extra_20_btn}{ahead_btn}{rebrush_btn}'
         f'      <button type="button" class="sq-ov-btn" onclick="pycmd(\'sequoia:deck_plan\')">{svg_icon("calendar", 13)} {html.escape(i18n.tr("fin_plan"))}</button>'
         '    </div>'
         '  </details>'

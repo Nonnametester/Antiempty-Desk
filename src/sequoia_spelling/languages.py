@@ -300,6 +300,12 @@ def detect_hint_language(name: str, allow_bilingual: bool = False) -> str | None
     txt = str(name or "").strip()
     if not txt:
         return None
+    role = {"wort":"de", "mot":"fr", "palabraes":"es", "término":"es",
+            "単語":"ja", "слово":"ru"}.get(txt.lower())
+    if role:
+        return role
+    if re.fullmatch(r"es(?:[-_](?:es|mx|ar|us|cl|co|pe))?",txt,re.I):
+        return "es"
     matches: list[str] = []
     if _CYRILLIC_RE.search(txt):
         matches.append("ru")
@@ -781,8 +787,16 @@ def resolve_card_language(
                 if override:
                     return override
                 d_lang = detect_deck_language(col, top_did, deck_name=top_name or d_full)
-                if d_lang != "en":
+                child_hint = detect_hint_language(d_full.split("::")[-1]) if "::" in d_full else None
+                if not child_hint and d_lang != "en":
                     return d_lang
+                if child_hint:
+                    return child_hint
+                if note is not None and hasattr(note,"note_type"):
+                    _, field_name, _ = _resolve_primary_field_ord_for_model(note.note_type())
+                    field_hint = detect_hint_language(field_name)
+                    if field_hint:
+                        return field_hint
                 if text_lang:
                     return text_lang
                 return "en"

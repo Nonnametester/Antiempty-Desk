@@ -7,6 +7,8 @@ import io
 import json
 import os
 import re
+import tempfile
+import shutil
 import threading
 import urllib.request
 import zipfile
@@ -323,7 +325,56 @@ def _is_allowed_update_file(rel: str) -> bool:
     return norm.endswith(_ALLOWED_SUFFIXES)
 
 
+_update_lock = threading.Lock()
+
+
 def apply_update_zip(
+    zip_bytes: bytes,
+    expected_sha256: str = "",
+    addon_dir: str | None = None,
+) -> tuple[bool, str]:
+    with _update_lock:
+        try:
+            return _apply_update(zip_bytes, expected_sha256, addon_dir)
+        except Exception as exc:
+            return False, i18n.tr("upd_err_read", err=str(exc))
+
+
+def _install_checked(target: str, files: list[tuple[str, bytes]]) -> None:
+    """Stage on the same volume. Restore already replaced files on a write failure."""
+    folder = tempfile.mkdtemp(prefix=".sq-update-", dir=target)
+    done: list[tuple[str, str | None]] = []
+    keep = False
+    try:
+        prepared = []
+        for idx, (name, content) in enumerate(sorted(files, key=lambda entry: entry[0] == "manifest.json")):
+            dest = os.path.join(target, name)
+            src = os.path.join(folder, str(idx))
+            with open(src, "wb") as out:
+                out.write(content)
+            old = shutil.copy2(dest, src + ".old") if os.path.exists(dest) else None
+            prepared.append((src, dest, old))
+        for src, dest, old in prepared:
+            os.replace(src, dest)
+            done.append((dest, old))
+    except Exception:
+        for dest, old in reversed(done):
+            try:
+                if old is None:
+                    os.unlink(dest)
+                else:
+                    os.replace(old, dest)
+            except OSError:
+                keep = True
+        if keep:
+            raise OSError(f"Recovery files: {folder}")
+        raise
+    finally:
+        if not keep:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def _apply_update(
     zip_bytes: bytes,
     expected_sha256: str = "",
     addon_dir: str | None = None,
@@ -346,6 +397,7 @@ def apply_update_zip(
 
     with zf:
         raw_entries: list[tuple[str, bytes]] = []
+        seen: set[str] = set()
         for info in zf.infolist():
             if info.is_dir():
                 continue
@@ -354,7 +406,11 @@ def apply_update_zip(
                 raw_name = raw_name[2:]
             if not _is_safe_rel_path(raw_name):
                 return False, i18n.tr("upd_err_unsafe", p=info.filename)
-            raw_entries.append((raw_name, zf.read(info.filename)))
+            if raw_name.casefold() in seen or ":" in raw_name:
+                return False, i18n.tr("upd_err_unsafe", p=raw_name)
+            seen.add(raw_name.casefold())
+            if _is_allowed_update_file(raw_name.rsplit("/", 1)[-1]):
+                raw_entries.append((raw_name, zf.read(info)))
 
         if not raw_entries:
             return False, i18n.tr("upd_err_no_files")
@@ -369,7 +425,7 @@ def apply_update_zip(
         staged: list[tuple[str, bytes]] = []
         for raw_name, content in raw_entries:
             rel = raw_name[len(strip_prefix) :] if strip_prefix else raw_name
-            if not _is_safe_rel_path(rel):
+            if "/" in rel or not _is_safe_rel_path(rel):
                 return False, i18n.tr("upd_err_unsafe", p=rel)
             if not _is_allowed_update_file(rel):
                 continue
@@ -378,18 +434,16 @@ def apply_update_zip(
                     compile(content.decode("utf-8"), rel, "exec")
                 except Exception as exc:
                     return False, i18n.tr("upd_err_syntax", f=rel, err=exc)
+            if rel in {"manifest.json", "config.json"}:
+                obj = json.loads(content.decode("utf-8-sig"))
+                if not isinstance(obj, dict) or (rel == "manifest.json" and not obj.get("version")):
+                    return False, i18n.tr("upd_err_read", err=rel)
             staged.append((rel, content))
 
         if not staged:
             return False, i18n.tr("upd_err_no_code")
 
-        for rel, content in staged:
-            dst = os.path.join(target_dir, rel.replace("/", os.sep))
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            tmp = f"{dst}.sq_tmp"
-            with open(tmp, "wb") as fh:
-                fh.write(content)
-            os.replace(tmp, dst)
+        _install_checked(target_dir, staged)
 
     new_ver = get_local_version(target_dir)
     return True, i18n.tr("upd_ok_applied", v=new_ver, n=len(staged))
@@ -405,6 +459,9 @@ def download_and_apply_update(
     if not url:
         return False, i18n.tr("upd_err_no_url")
     sha = str(manifest.get("sha256") or "").strip().lower()
+
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        return False, i18n.tr("upd_err_sha")
 
     # Resolve relative download_url (e.g. "update_v1.0.1.zip") against the manifest's actual source URL
     src_url = str(manifest.get("_source_url") or "").strip()

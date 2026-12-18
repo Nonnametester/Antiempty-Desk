@@ -1389,13 +1389,15 @@ def build_self_test_dialog(
     hc_summary_lbl = QLabel("", hist_card)
     hc_summary_lbl.setObjectName("sqDlgSub")
     hc_head.addWidget(hc_title)
-    hc_head.addStretch(1)
-    hc_head.addWidget(hc_summary_lbl)
+    hc_summary_lbl.setAlignment(Qt.AlignmentFlag.AlignTrailing | Qt.AlignmentFlag.AlignVCenter)
+    hc_head.addWidget(hc_summary_lbl, 1)
     hc_lay.addLayout(hc_head)
 
     hist_list = QListWidget(hist_card)
-    hist_list.setMaximumHeight(140)
-    hc_lay.addWidget(hist_list)
+    hist_list.setMinimumHeight(94)
+    hc_lay.addWidget(hist_list,1)
+    hc_summary_lbl.setWordWrap(True)
+    hc_title.setWordWrap(True)
     p0_lay.addWidget(hist_card, 1)
 
     p0_btns = QHBoxLayout()
@@ -1792,6 +1794,8 @@ def build_self_test_dialog(
         entry_kind_combo.setVisible(not is_vocab)
         style_lbl.setVisible(not is_vocab)
         style_combo.setVisible(not is_vocab)
+        opt_grid.removeWidget(style_combo)
+        opt_grid.addWidget(style_combo,1,1,1,1 if is_overall else 3)
         deck_lbl.setVisible(is_overall)
         deck_combo.setVisible(is_overall)
 
