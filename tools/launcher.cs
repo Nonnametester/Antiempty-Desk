@@ -9,8 +9,8 @@ using System.Text;
 [assembly: AssemblyProduct("Antiempty Desk")]
 [assembly: AssemblyCompany("Antiempty Desk")]
 [assembly: AssemblyCopyright("Antiempty Desk (AGPL-3.0)")]
-[assembly: AssemblyVersion("1.0.4.0")]
-[assembly: AssemblyFileVersion("1.0.4.0")]
+[assembly: AssemblyVersion("1.2.4.0")]
+[assembly: AssemblyFileVersion("1.2.4.0")]
 
 internal static class Program
 {

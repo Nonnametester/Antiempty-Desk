@@ -96,6 +96,7 @@ def build_clean_config(update_url: str = "", fresh_install: bool = False) -> dic
     cfg["deck_custom_order"] = []
     cfg["auto_enrich_cards"] = True
     cfg["user_display_name"] = ""
+    cfg["close_action"] = "exit"
     if update_url:
         cfg["update_manifest_url"] = update_url.strip()
     elif "update_manifest_url" not in cfg:
@@ -167,8 +168,12 @@ def _copy_clean_helper(dst_helper_dir: str) -> None:
         return [n for n in names if n in ("__pycache__", "meta.json")]
 
     shutil.copytree(HELPER_SRC, dst_helper_dir, ignore=_ignore)
+    # Carry only public identification fields, never per-user helper settings.
     meta_src = os.path.join(HELPER_SRC, "meta.json")
-    meta = _load_json(meta_src) if os.path.isfile(meta_src) else {"name": "FSRS Helper"}
+    raw_meta = _load_json(meta_src) if os.path.isfile(meta_src) else {}
+    meta = {k: raw_meta[k] for k in ("name", "mod", "conflicts", "max_point_version",
+            "min_point_version", "branch_index") if k in raw_meta}
+    meta.setdefault("name", "FSRS Helper")
     meta["disabled"] = False
     meta["update_enabled"] = False
     with open(os.path.join(dst_helper_dir, "meta.json"), "w", encoding="utf-8") as fh:
@@ -574,8 +579,31 @@ Antiempty-Desk/
    - `update_v{version}.zip` 与 `version.json`：插件 OTA 增量热更新包与清单
    - `SHA256SUMS.txt`：发行文件 SHA-256 校验值
 """
+    sponsor = """## 支持作者 请作者喝杯咖啡 / Support the Author
+
+Antiempty Desk 遵循 GNU AGPL-3.0 协议完全开源免费，所有功能均免费提供无任何限制。如果本软件对你的生活与学习有所帮助，欢迎支持作者持续维护与迭代：
+
+- **爱发电（国内网页赞助）：** https://afdian.com/a/TeCyad
+- **Ko-fi (International / Buy Me a Coffee):** https://ko-fi.com/TeCyad
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="assets/docs/sponsor_wechat.png" alt="微信赞赏码" width="210" /><br />
+      <sub>微信赞赏</sub>
+    </td>
+    <td align="center">
+      <img src="assets/docs/sponsor_alipay.jpg" alt="支付宝收款码" width="210" /><br />
+      <sub>支付宝赞赏</sub>
+    </td>
+  </tr>
+</table>"""
+    docs = os.path.join(repo_dir,"assets","docs")
+    os.makedirs(docs,exist_ok=True)
+    for filename in ("sponsor_wechat.png","sponsor_alipay.jpg"):
+        shutil.copy2(os.path.join(ROOT_DIR,"assets","docs",filename),docs)
     with open(os.path.join(repo_dir, "README.md"), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(readme_body + build_guide.lstrip("\n"))
+        fh.write(readme_body + "\n" + build_guide.strip() + "\n\n" + sponsor + "\n")
 
     # 4. .gitignore preventing runtime binaries, personal Anki data, and build outputs from leaking
     gitignore_text = (
@@ -625,6 +653,15 @@ Antiempty-Desk/
         if os.path.isfile(src_path):
             shutil.copy2(src_path, os.path.join(tools_dst, tool_name))
 
+    # Only isolated regression tests belong in the source archive.
+    for name in ("verify_v120.py","verify_smart_review.py","verify_adaptive.py","verify_backup_dialog.py",
+                 "verify_duplicates.py","verify_groups_next.py","verify_group_web.py","verify_review_events.py",
+                 "verify_v124.py","verify_health.py","verify_snapshots.py","verify_learning123.py","verify_post123.py","verify_spelling_diff.cjs"):
+        test_src = os.path.join(tools_src, "tests", name)
+        if os.path.isfile(test_src):
+            os.makedirs(os.path.join(tools_dst, "tests"), exist_ok=True)
+            shutil.copy2(test_src, os.path.join(tools_dst, "tests", name))
+
     # 7. Package AntiemptyDesk_v{version}_source.zip for GitHub Releases attachment
     src_pkg_name = f"AntiemptyDesk_v{version}_source"
     src_zip = os.path.join(out_dir, f"{src_pkg_name}.zip")
@@ -660,6 +697,10 @@ def main() -> None:
     parser.add_argument("--download-base-url", default="", help="Optional base URL prefix for download_url in version.json")
     parser.add_argument("--changelog", default="", help="Release changelog text for version.json")
     args = parser.parse_args()
+    # Embedded Python on Windows may still enforce MAX_PATH for deep Qt resource names.
+    args.out = os.path.abspath(args.out)
+    if os.name == "nt" and re.match(r"^[A-Za-z]:", args.out) and len(args.out) > 80:
+        args.out = "\\\\?\\" + args.out
 
     manifest = _load_json(os.path.join(ADDON_SRC, "manifest.json"))
     version = str(manifest.get("version") or "1.0.0").strip()
