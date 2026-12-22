@@ -141,6 +141,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "auto_sync_on_startup": False,
     "sync_server_url": "",
     "ui_theme": "follow",
+    "holiday_theme": True,
     "ui_lang": "zh_CN",
     "study_lang": "",
     "user_display_name": "",
@@ -6702,6 +6703,9 @@ def on_webview_will_set_content(web_content: Any, context: Any) -> None:
         body = hero_html + enhanced_raw_body
         if heat_html:
             body = body + heat_html
+        if bool(cfg.get("holiday_theme", True)):
+            web_content.head += app_theme.HOLIDAY_CSS
+            body = body + app_theme.render_holiday_corner_html(True)
         body = body + hide_temp_js + paint_ack_js
         web_content.body = body
     elif isinstance(context, (Toolbar, TopToolbar)):
@@ -6731,6 +6735,8 @@ def on_webview_will_set_content(web_content: Any, context: Any) -> None:
         web_content.body = app_theme.wrap_bottom_bar_html(ov_bot_html, i18n.tr("bottom_deck_options"))
     elif isinstance(context, Overview):
         web_content.head += app_theme.OVERVIEW_CSS
+        if bool(get_cfg().get("holiday_theme", True)):
+            web_content.head += app_theme.HOLIDAY_CSS
         if 'id="sq-finished-card"' not in (web_content.body or ""):
             is_filtered = False
             if mw is not None and getattr(mw, "col", None) is not None:
@@ -6741,6 +6747,8 @@ def on_webview_will_set_content(web_content: Any, context: Any) -> None:
                 except Exception:
                     pass
             web_content.body = (web_content.body or "") + app_theme.render_overview_actions(is_filtered)
+        if bool(get_cfg().get("holiday_theme", True)):
+            web_content.body = (web_content.body or "") + app_theme.render_holiday_corner_html(True)
     elif isinstance(context, ReviewerBottomBar):
         shortcut = getattr(getattr(mw, "pm", None), "spacebar_rates_card", None)
         web_content.head += app_theme.BOTTOM_BAR_CSS + app_theme.review_bar_script(bool(shortcut and shortcut()))
@@ -7677,12 +7685,12 @@ def _set_win_app_id() -> None:
         pass
 
 
-def _apply_app_icon() -> None:
+def _apply_app_icon(*, force: bool = False) -> None:
     global _qapp_icon_applied
     _set_win_app_id()
     if mw is None or not hasattr(mw, "setWindowIcon"):
         return
-    if not _qapp_icon_applied:
+    if force or not _qapp_icon_applied:
         _qapp_icon_applied = True
         try:
             qapp0 = QApplication.instance()
@@ -7696,7 +7704,7 @@ def _apply_app_icon() -> None:
                     qapp0.setWindowIcon(ico)
         except Exception:
             pass
-    app_theme.apply_window_icon(mw)
+    app_theme.apply_window_icon(mw, force=force)
 
 
 def _sync_official_menus() -> None:
@@ -8158,6 +8166,7 @@ def _apply_main_chrome() -> None:
     global _chrome_revision
     if mw is None:
         return
+    app_theme.set_holiday_theme_enabled(bool(get_cfg().get("holiday_theme", True)))
     _sync_window_title()
     _sync_official_menus()
     try:
@@ -8165,6 +8174,7 @@ def _apply_main_chrome() -> None:
         app_theme.apply_main_window_theme(mw, hide_menubar=hide_mb)
     except Exception:
         pass
+    app_theme.sync_holiday_corner_overlay(mw)
     _sync_toolbar_home_btn()
     _chrome_revision += 1
     tray.refresh_theme()

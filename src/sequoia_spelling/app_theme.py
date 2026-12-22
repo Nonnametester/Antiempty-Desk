@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from functools import cache
 import html
 import json
@@ -51,6 +52,210 @@ def svg_icon(name: str, size: int = 14) -> str:
         'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
         f'stroke-linejoin="round" aria-hidden="true">{body}</svg>'
     )
+
+
+_HOLIDAY_THEME_ENABLED: bool = True
+
+
+def is_holiday_theme_enabled() -> bool:
+    """Return whether the seasonal holiday theme (Christmas) is currently enabled."""
+    return bool(_HOLIDAY_THEME_ENABLED)
+
+
+def set_holiday_theme_enabled(enabled: bool) -> None:
+    """Update the in-process seasonal holiday theme flag."""
+    global _HOLIDAY_THEME_ENABLED
+    _HOLIDAY_THEME_ENABLED = bool(enabled)
+
+
+@cache
+def _holiday_png_data_uri(filename: str) -> str:
+    """Load a bundled transparent holiday PNG as a cached base64 data URI."""
+    try:
+        p = os.path.join(os.path.dirname(__file__), filename)
+        if os.path.isfile(p):
+            with open(p, "rb") as fh:
+                b64 = base64.b64encode(fh.read()).decode("ascii")
+            return f"data:image/png;base64,{b64}"
+    except Exception:
+        pass
+    return ""
+
+
+HOLIDAY_CSS = """
+<style id="sequoia-holiday-css">
+.sq-holiday-wreath-wrap {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 0 auto 8px;
+  pointer-events: none;
+  user-select: none;
+}
+.sq-holiday-wreath-wrap img {
+  width: 76px;
+  height: 79px;
+  display: block;
+  object-fit: contain;
+}
+:root.night-mode .sq-holiday-wreath-wrap img,
+.nightMode .sq-holiday-wreath-wrap img {
+  filter: drop-shadow(0 2px 10px rgba(251, 191, 36, 0.16));
+}
+.sq-holiday-greet {
+  display: inline-block;
+  margin-inline-start: 6px;
+  color: #c24141;
+  font-weight: 600;
+}
+:root.night-mode .sq-holiday-greet,
+.nightMode .sq-holiday-greet {
+  color: #f0b254;
+}
+</style>
+"""
+
+
+def render_holiday_corner_html(enabled: bool | None = None) -> str:
+    """Corner ornament is rendered via the native Qt top-right main-window overlay."""
+    return ""
+
+
+def render_holiday_holly_html(enabled: bool | None = None) -> str:
+    """Study cards stay clean and distraction-free; no overlapping corner sticker."""
+    return ""
+
+
+def render_holiday_wreath_html(enabled: bool | None = None) -> str:
+    """Render the high-res transparent Christmas wreath for the Daily Study Complete card."""
+    if not (is_holiday_theme_enabled() if enabled is None else bool(enabled)):
+        return ""
+    uri = _holiday_png_data_uri("holiday_wreath.png")
+    if not uri:
+        return ""
+    return (
+        '<div class="sq-holiday-wreath-wrap" aria-hidden="true">'
+        f'<img src="{uri}" alt="">'
+        '</div>'
+    )
+
+
+_HOLIDAY_CORNER_PM_CACHE: Any = None
+
+
+def _get_holiday_corner_pixmap() -> Any:
+    global _HOLIDAY_CORNER_PM_CACHE
+    try:
+        from aqt.qt import QPixmap
+
+        if _HOLIDAY_CORNER_PM_CACHE is not None and not _HOLIDAY_CORNER_PM_CACHE.isNull():
+            return _HOLIDAY_CORNER_PM_CACHE
+        p = os.path.join(os.path.dirname(__file__), "holiday_corner.png")
+        if os.path.isfile(p):
+            pm = QPixmap(p)
+            if not pm.isNull():
+                _HOLIDAY_CORNER_PM_CACHE = pm
+                return pm
+    except Exception:
+        pass
+    return None
+
+
+@cache
+def _holiday_overlay_filter_type():
+    from aqt.qt import QEvent, QObject
+
+    class _HolidayOverlayFilter(QObject):
+        def eventFilter(self, obj, event):
+            try:
+                et = event.type()
+                if et in (QEvent.Type.Resize, QEvent.Type.Show):
+                    _position_holiday_overlay(obj)
+            except Exception:
+                pass
+            return False
+
+    return _HolidayOverlayFilter
+
+
+def _position_holiday_overlay(mw_obj: Any) -> None:
+    try:
+        from aqt.qt import Qt, QTransform
+
+        lbl = getattr(mw_obj, "_sq_holiday_overlay", None)
+        if lbl is None:
+            return
+        if not is_holiday_theme_enabled():
+            lbl.hide()
+            return
+        pm = _get_holiday_corner_pixmap()
+        if pm is None or pm.isNull():
+            lbl.hide()
+            return
+        mw_w = int(mw_obj.width() or 0)
+        if mw_w < 320:
+            lbl.hide()
+            return
+        # Compact crisp sizing tucked tightly in the top-right title/toolbar whitespace
+        target_w = 104 if mw_w >= 680 else 80
+        target_h = max(40, int(round(target_w * pm.height() / max(1, pm.width()))))
+        rtl = i18n.is_rtl()
+        dpr = float(mw_obj.devicePixelRatioF() if hasattr(mw_obj, "devicePixelRatioF") else 1.0) or 1.0
+        cache_key = (target_w, target_h, rtl, round(dpr, 2))
+        if getattr(lbl, "_sq_pm_key", None) != cache_key:
+            src_pm = pm.transformed(QTransform().scale(-1, 1)) if rtl else pm
+            scaled = src_pm.scaled(
+                int(round(target_w * dpr)),
+                int(round(target_h * dpr)),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            scaled.setDevicePixelRatio(dpr)
+            lbl.setPixmap(scaled)
+            lbl._sq_pm_key = cache_key  # type: ignore[attr-defined]
+        y_off = 0
+        try:
+            mb = mw_obj.menuBar() if hasattr(mw_obj, "menuBar") else None
+            if mb is not None and mb.isVisible():
+                y_off = int(mb.height() or 0)
+        except Exception:
+            y_off = 0
+        x_pos = 0 if rtl else max(0, mw_w - target_w)
+        lbl.setGeometry(x_pos, y_off, target_w, target_h)
+        lbl.show()
+        lbl.raise_()
+    except Exception:
+        pass
+
+
+def sync_holiday_corner_overlay(mw_obj: Any) -> None:
+    """Attach or update the mouse-transparent Christmas corner overlay on the main window."""
+    if mw_obj is None:
+        return
+    try:
+        from aqt.qt import QLabel, Qt
+
+        lbl = getattr(mw_obj, "_sq_holiday_overlay", None)
+        if not is_holiday_theme_enabled():
+            if lbl is not None:
+                lbl.hide()
+            return
+        if lbl is None:
+            lbl = QLabel(mw_obj)
+            lbl.setObjectName("sqHolidayCornerOverlay")
+            lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            lbl.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            lbl.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+            lbl.setStyleSheet("background: transparent; border: none;")
+            lbl.setScaledContents(False)
+            mw_obj._sq_holiday_overlay = lbl  # type: ignore[attr-defined]
+            if getattr(mw_obj, "_sq_holiday_overlay_filter", None) is None:
+                flt = _holiday_overlay_filter_type()(mw_obj)
+                mw_obj.installEventFilter(flt)
+                mw_obj._sq_holiday_overlay_filter = flt  # type: ignore[attr-defined]
+        _position_holiday_overlay(mw_obj)
+    except Exception:
+        pass
 
 
 MODE_META: dict[str, dict[str, str]] = {
@@ -4846,7 +5051,8 @@ def apply_popup_menu_theme(menu: Any) -> None:
 
 
 _APP_ICON_CACHE: Any = None
-_WIN32_HICON_CACHE: tuple[int, int] | None = None
+_APP_ICON_HOLIDAY_CACHE: Any = None
+_WIN32_HICON_CACHE: dict[bool, tuple[int, int]] = {}
 _DUP_TITLE_PREFIX_RE = re.compile(r"^\s*Antiempty\s+Desk\s*[·•\-—|:]+\s*", re.IGNORECASE)
 
 
@@ -4865,17 +5071,24 @@ def _sanitize_window_title(win: Any) -> None:
         pass
 
 
-def _get_win32_hicons() -> tuple[int, int]:
+def _get_win32_hicons(holiday: bool | None = None) -> tuple[int, int]:
     """Load and cache Win32 HICON handles once per process (zero disk I/O or handle leaks per dialog)."""
-    global _WIN32_HICON_CACHE
-    if _WIN32_HICON_CACHE is not None:
-        return _WIN32_HICON_CACHE
+    use_hol = is_holiday_theme_enabled() if holiday is None else bool(holiday)
+    if use_hol in _WIN32_HICON_CACHE:
+        return _WIN32_HICON_CACHE[use_hol]
     if os.name != "nt":
-        _WIN32_HICON_CACHE = (0, 0)
-        return _WIN32_HICON_CACHE
+        _WIN32_HICON_CACHE[use_hol] = (0, 0)
+        return (0, 0)
     try:
-        ico_path = os.path.join(os.path.dirname(__file__), "app_icon.ico")
-        if os.path.isfile(ico_path):
+        base = os.path.dirname(__file__)
+        candidates = ("app_icon_holiday.ico", "app_icon.ico") if use_hol else ("app_icon.ico",)
+        ico_path = ""
+        for fn in candidates:
+            p = os.path.join(base, fn)
+            if os.path.isfile(p):
+                ico_path = p
+                break
+        if ico_path:
             import ctypes
             from ctypes import wintypes
 
@@ -4891,12 +5104,12 @@ def _get_win32_hicons() -> tuple[int, int]:
             user32.LoadImageW.restype = wintypes.HANDLE
             h_big = int(user32.LoadImageW(None, ico_path, 1, 48, 48, 0x00000010) or 0)
             h_small = int(user32.LoadImageW(None, ico_path, 1, 16, 16, 0x00000010) or 0)
-            _WIN32_HICON_CACHE = (h_big, h_small)
-            return _WIN32_HICON_CACHE
+            _WIN32_HICON_CACHE[use_hol] = (h_big, h_small)
+            return (h_big, h_small)
     except Exception:
         pass
-    _WIN32_HICON_CACHE = (0, 0)
-    return _WIN32_HICON_CACHE
+    _WIN32_HICON_CACHE[use_hol] = (0, 0)
+    return (0, 0)
 
 
 def _apply_win32_hicon(win: Any) -> None:
@@ -4908,9 +5121,11 @@ def _apply_win32_hicon(win: Any) -> None:
         if not callable(win_id_fn):
             return
         hwnd = int(win_id_fn())
-        if not hwnd or getattr(win, "_sq_win32_icon_hwnd", 0) == hwnd:
+        hol = is_holiday_theme_enabled()
+        state_key = (hwnd, hol)
+        if not hwnd or getattr(win, "_sq_win32_icon_hwnd", None) == state_key:
             return
-        h_big, h_small = _get_win32_hicons()
+        h_big, h_small = _get_win32_hicons(hol)
         if not h_big and not h_small:
             return
         import ctypes
@@ -4929,7 +5144,7 @@ def _apply_win32_hicon(win: Any) -> None:
         if h_small:
             user32.SendMessageW(hwnd, 0x0080, 0, h_small)
         try:
-            setattr(win, "_sq_win32_icon_hwnd", hwnd)
+            setattr(win, "_sq_win32_icon_hwnd", state_key)
         except Exception:
             pass
     except Exception:
@@ -6345,14 +6560,24 @@ def speech_button(parent: Any) -> Any:
 
 
 def get_app_icon() -> Any:
-    """Return cached Antiempty Desk QIcon loaded from app_icon.ico / app_icon.png."""
-    global _APP_ICON_CACHE
+    """Return cached Antiempty Desk QIcon (holiday Santa-hat variant when holiday theme is enabled)."""
+    global _APP_ICON_CACHE, _APP_ICON_HOLIDAY_CACHE
     try:
         from aqt.qt import QIcon
 
+        base = os.path.dirname(__file__)
+        if is_holiday_theme_enabled():
+            if _APP_ICON_HOLIDAY_CACHE is not None and not _APP_ICON_HOLIDAY_CACHE.isNull():
+                return _APP_ICON_HOLIDAY_CACHE
+            for fname in ("app_icon_holiday.ico", "app_icon_holiday.png"):
+                p = os.path.join(base, fname)
+                if os.path.isfile(p):
+                    ico = QIcon(p)
+                    if not ico.isNull():
+                        _APP_ICON_HOLIDAY_CACHE = ico
+                        return ico
         if _APP_ICON_CACHE is not None and not _APP_ICON_CACHE.isNull():
             return _APP_ICON_CACHE
-        base = os.path.dirname(__file__)
         for fname in ("app_icon.ico", "app_icon.png"):
             p = os.path.join(base, fname)
             if os.path.isfile(p):
@@ -6365,12 +6590,17 @@ def get_app_icon() -> Any:
     return None
 
 
-def apply_window_icon(win: Any) -> None:
+def apply_window_icon(win: Any, *, force: bool = False) -> None:
     """Apply Antiempty Desk icon to any Qt top-level window without forcing premature winId() creation."""
     if win is None:
         return
     if hasattr(win, "isWindow") and not win.isWindow():
         return
+    if force:
+        try:
+            setattr(win, "_sq_win32_icon_hwnd", 0)
+        except Exception:
+            pass
     try:
         ico = get_app_icon()
         if ico is not None and hasattr(win, "setWindowIcon"):
@@ -8161,11 +8391,18 @@ def render_finished_overview(
             following = (f'<button type="button" class="sq-fin-btn primary" '
                          f'onclick="pycmd(\'sequoia:series_next:{int(did)}:{int(anchor)}\')">{label}</button>')
         home_style = "" if following else "primary"
+        wreath_html = render_holiday_wreath_html()
+        greet_html = (
+            f'<span class="sq-holiday-greet">· {html.escape(i18n.tr("holiday_xmas_greet"))}</span>'
+            if is_holiday_theme_enabled()
+            else ""
+        )
         return (
             f'<div class="sq-fin-card" id="sq-finished-card"{rtl_attr}>'
+            f'{wreath_html}'
             f'  <div class="sq-fin-badge">{svg_icon("check", 13)} {html.escape(i18n.tr("health_round"))}</div>'
             f'  <h2 class="sq-fin-title">{safe_name}</h2>{summary}'
-            f'  <div class="sq-fin-sub">{html.escape(i18n.tr("fin_sub",r=int(today_reviews),d=int(streak)))}</div>'
+            f'  <div class="sq-fin-sub">{html.escape(i18n.tr("fin_sub",r=int(today_reviews),d=int(streak)))}{greet_html}</div>'
             '  <div class="sq-fin-cta">'
             f'{following}'
             f'    <button type="button" class="sq-fin-btn {home_style}" onclick="pycmd(\'sequoia:cleanup_and_home\')">{svg_icon("home", 13)} {html.escape(i18n.tr("nav_back_home"))}</button>'
@@ -8341,10 +8578,14 @@ def render_finished_overview(
             '})();</script>'
         )
 
-    day_summary = (f'<div class="sq-fin-sub">{html.escape(i18n.tr("fin_sub", r=int(today_reviews), d=int(streak)))}</div>'
+    day_summary = (f'<div class="sq-fin-sub">{html.escape(i18n.tr("fin_sub", r=int(today_reviews), d=int(streak)))}'
+                   + (f'<span class="sq-holiday-greet">· {html.escape(i18n.tr("holiday_xmas_greet"))}</span>' if is_holiday_theme_enabled() else "")
+                   + '</div>'
                    if total > 0 else "")
+    wreath_html = render_holiday_wreath_html()
     return (
         f'<div class="sq-fin-card" id="sq-finished-card"{rtl_attr}>'
+        f'{wreath_html}'
         f'  <div class="sq-fin-badge">{svg_icon("sparkles", 13)} {html.escape(i18n.tr("health_round" if next_deck or local_only else "fin_badge"))}</div>'
         f'  <h2 class="sq-fin-title">{safe_name}</h2>{summary}'
         f'  {day_summary}{prog_html}'

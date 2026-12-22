@@ -34,6 +34,7 @@
     "auto_sync_on_startup": false,
     "sync_server_url": "",
     "ui_theme": "follow",
+    "holiday_theme": true,
     "ui_lang": "zh_CN",
     "study_lang": "",
     "user_display_name": "",

@@ -549,6 +549,12 @@ def build(addon: Any, parent: Any = None) -> tuple[QDialog, dict[str, QRadioButt
     t_idx = theme_combo.findData(cur_theme_key)
     theme_combo.setCurrentIndex(max(0, t_idx))
     app_form.addRow(i18n.tr("set_theme_lbl"), theme_combo)
+    checks["holiday_theme"] = app_theme.make_wrap_checkbox(
+        i18n.tr("set_opt_holiday_theme"),
+        appearance_card,
+        checked=bool(cfg.get("holiday_theme", True)),
+    )
+    app_form.addRow("", checks["holiday_theme"])
     checks["show_home_heatmap"] = app_theme.make_wrap_checkbox(
         i18n.tr("set_opt_heatmap"), appearance_card, checked=bool(cfg.get("show_home_heatmap", True)))
     app_form.addRow("", checks["show_home_heatmap"])
@@ -1311,6 +1317,10 @@ def build(addon: Any, parent: Any = None) -> tuple[QDialog, dict[str, QRadioButt
         except Exception:
             pass
         chrome_before = addon._chrome_revision
+        if "holiday_theme" in changed:
+            app_theme.set_holiday_theme_enabled(bool(new_cfg["holiday_theme"]))
+            app_theme.sync_holiday_corner_overlay(addon.mw)
+            addon._apply_app_icon(force=True)
         if "ui_theme" in changed:
             addon._apply_theme_choice(new_cfg["ui_theme"])
         ui_changed = new_cfg["ui_lang"] != prev_ui_lang
@@ -1340,7 +1350,7 @@ def build(addon: Any, parent: Any = None) -> tuple[QDialog, dict[str, QRadioButt
         # Theme hooks recolor the existing reviewer. Rebuilding a question erases partial input.
         if (getattr(addon.mw, "state", None) != "review" or ui_changed or study_changed
                 or changed.intersection({"mode", "smart_enabled", "show_meaning_hint", "require_correction", "auto_flip_on_pass",
-                                         "sound_effects", "show_syllables_on_back", "lenient_accents", "fold_back_details"})):
+                                         "sound_effects", "show_syllables_on_back", "lenient_accents", "fold_back_details", "holiday_theme"})):
             addon._refresh_active_view()
         if study_changed or ui_changed:
             addon._maybe_schedule_localize_prompt(col, new_cfg["study_lang"])

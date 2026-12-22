@@ -476,6 +476,8 @@ def _build_translations() -> dict[str, dict[str, str]]:
     _add(T, "set_theme_follow", "跟随系统", "跟隨系統", "Follow System", "Systemstandard", "Suivre le système", "Как в системе", "システムに従う", "시스템 설정 따름", 'Seguir al sistema', "اتباع النظام")
     _add(T, "set_theme_light", "浅色模式", "淺色模式", "Light", "Hell", "Clair", "Светлая", "ライト", "라이트 모드", 'Claro', "فاتح")
     _add(T, "set_theme_dark", "深色模式", "深色模式", "Dark", "Dunkel", "Sombre", "Тёмная", "ダーク", "다크 모드", 'Oscuro', "داكن")
+    _add(T, "set_opt_holiday_theme", "启用节日主题（圣诞节）", "啟用節日主題（聖誕節）", "Enable holiday theme (Christmas)", "Feiertagsdesign aktivieren (Weihnachten)", "Activer le thème festif (Noël)", "Включить праздничную тему (Рождество)", "ホリデーテーマを有効にする（クリスマス）", "홀리데이 테마 사용 (크리스마스)", "Activar tema festivo (Navidad)", "تفعيل سمة الأعياد (عيد الميلاد)")
+    _add(T, "holiday_xmas_greet", "圣诞快乐", "聖誕快樂", "Merry Christmas", "Frohe Weihnachten", "Joyeux Noël", "С Рождеством", "メリークリスマス", "메리 크리스마스", "¡Feliz Navidad!", "عيد ميلاد سعيد")
     _add(T, "set_lang_lbl", "界面语言：", "介面語言：", "Language:", "Sprache:", "Langue :", "Язык интерфейса:", "表示言語：", "인터페이스 언어:", 'Idioma:', "لغة الواجهة:")
     _add(T, "set_cur_ver", "当前版本：v{v}", "目前版本：v{v}", "Current Version: v{v}", "Aktuelle Version: v{v}", "Version actuelle : v{v}", "Текущая версия: v{v}", "現在のバージョン：v{v}", "현재 버전: v{v}", 'Versión actual: v{v}', "الإصدار الحالي: v{v}")
     _add(T, "set_btn_upd", "检查 / 安装更新…", "檢查 / 安裝更新…", "Check / Install Updates…", "Nach Updates suchen…", "Vérifier les mises à jour…", "Проверить обновления…", "更新を確認 / 適用…", "업데이트 확인 / 설치…", 'Buscar / instalar actualizaciones…', "التحقق من التحديثات…")

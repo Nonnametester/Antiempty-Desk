@@ -82,6 +82,7 @@ def build_clean_config(update_url: str = "", fresh_install: bool = False) -> dic
     cfg["auto_sync_on_startup"] = False
     cfg["sync_server_url"] = ""
     cfg["ui_theme"] = "follow"
+    cfg["holiday_theme"] = True
     cfg["ui_lang"] = "zh_CN"
     cfg["study_lang"] = ""
     cfg["plan_target_lang"] = "en"
