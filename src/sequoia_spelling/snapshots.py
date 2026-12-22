@@ -57,6 +57,21 @@ def _stamp(path):
     return info.st_size, info.st_mtime_ns, info.st_ino
 
 
+def _source_stamp(path):
+    stamp = _stamp(path)
+    if path.parent.name == DATA and path.name in RECORDS:
+        # Record writers can restore in-place while preserving size and LastWriteTime.
+        # Reuse the history cache's change-time check only for the few profile JSONs.
+        if __package__:
+            from . import data_store
+        else:
+            import data_store
+        revision = data_store._file_stamp(path)
+        _check(revision is not None, "snap_changed")
+        return (*stamp, revision)
+    return stamp
+
+
 def _inventory(profile, tick):
     root = profile / DB
     _check(root.is_file(), "snap_missing")
@@ -72,7 +87,7 @@ def _inventory(profile, tick):
                 continue
             key = folder + "/" + path.name
             _valid_name(key)
-            result[key] = _stamp(path)
+            result[key] = _source_stamp(path)
             _check(path.is_file(), "snap_structure")
             _check(len(result) + 2 <= MAX_FILES, "snap_large")
     return result
@@ -115,13 +130,19 @@ def _read_index(z):
                and not item.flag_bits & 1 and not stat.S_ISLNK(item.external_attr >> 16))
         names.add(key)
     _check(z.getinfo(INDEX).file_size <= INDEX_LIMIT)
-    meta = json.loads(z.read(INDEX))
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        _check(len(fields) == len(pairs))
+        return fields
+
+    meta = json.loads(z.read(INDEX), object_pairs_hook=unique_fields)
     _check(isinstance(meta, dict) and meta.get("format") == "AntiemptyDesk/1")
     files = meta.get("files")
     _check(isinstance(files, dict) and set(files) == set(z.namelist()) - {INDEX}
            and DB in files and SETTINGS in files)
     for name, rec in files.items():
-        _check(isinstance(rec, dict) and rec.get("size") == z.getinfo(name).file_size)
+        _check(isinstance(rec, dict) and type(rec.get("size")) is int
+               and rec["size"] == z.getinfo(name).file_size)
     return meta
 
 
@@ -150,8 +171,9 @@ def _check_database(path, tick):
             raise SnapshotError("snap_invalid") from err
 
 
-def _inspect(z, tick, directory=None, db_copy=None):
-    meta = _read_index(z)
+def _inspect(z, tick, directory=None, db_copy=None, *, meta=None):
+    if meta is None:
+        meta = _read_index(z)
     records = meta["files"]
     size = sum(z.getinfo(k).file_size for k in records)
     if directory:
@@ -176,10 +198,10 @@ def _inspect(z, tick, directory=None, db_copy=None):
 
 def inspect_archive(path, tick=lambda: None):
     with ZipFile(path) as z, tempfile.TemporaryDirectory(prefix="aed-inspect-") as tmp:
-        _read_index(z)
+        meta = _read_index(z)
         check = Path(tmp)/DB
         _space(check.parent, z.getinfo(DB).file_size)
-        return _inspect(z, tick, db_copy=check)
+        return _inspect(z, tick, db_copy=check, meta=meta)
 
 
 def _outside(profile, target):
@@ -210,7 +232,7 @@ def create(col, profile, path, cfg, tick=lambda: None):
         with ZipFile(staged, "x", compression=ZIP_DEFLATED, compresslevel=3) as z:
             for key in [*files, SETTINGS]:
                 source = temp / key if key in (DB, SETTINGS) else profile / key
-                stamp = _stamp(source)
+                stamp = _source_stamp(source)
                 if key not in (DB, SETTINGS):
                     _check(stamp == files[key], "snap_changed")
                 with source.open("rb") as inp, z.open(key, "w", force_zip64=True) as out:

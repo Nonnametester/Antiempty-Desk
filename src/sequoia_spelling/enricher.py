@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
@@ -14,8 +15,10 @@ import urllib.request
 from typing import Any, Callable
 
 if __package__:
+    from . import desk_log as diag
     from . import app_theme, data_store, deck_health, deck_registry, i18n, languages, quick_add, tts_player
 else:
+    import desk_log as diag
     import app_theme
     import data_store
     import deck_registry
@@ -139,7 +142,7 @@ def _http_get_json(url: str, timeout: float = 2.8) -> Any:
 
 
 def _http_get_audio(url: str, timeout: float = 4.0) -> tuple[bytes, str]:
-    if not url or tts_player._is_host_cooling_down(url):
+    if not url:
         return b"", ""
     try:
         hk = tts_player._host_key(url)
@@ -153,14 +156,17 @@ def _http_get_audio(url: str, timeout: float = 4.0) -> tuple[bytes, str]:
             ct = str(resp.headers.get("Content-Type") or "").lower()
             if ct and ("text/" in ct or "html" in ct or "json" in ct):
                 return b"", ""
+            declared = resp.headers.get("Content-Length")
             data = resp.read(8 * 1024 * 1024 + 1)
             if len(data) > 8 * 1024 * 1024:
                 return b"", ""
-        ext = detect_audio_format(data)
-        if ext:
-            return data, ext
     except Exception:
         tts_player._mark_host_failed(url)
+        return b"", ""
+    ext = detect_audio_format(data)
+    if ext and tts_player.valid_download(data, ext, declared):
+        tts_player._HOST_COOLDOWN_UNTIL.pop(hk, None)
+        return data, ext
     return b"", ""
 
 
@@ -375,12 +381,33 @@ def fetch_wikimedia_human_audio_urls(word: str, lang: str = "en", timeout: float
 
 def _safe_media_stem(word: str, lang: str = "en") -> str:
     slug = re.sub(r"[^\w\-]+", "_", word.strip().lower()).strip("_") or "word"
-    if len(slug) > 48:
+    if len(slug) > 48 or slug != word.strip().lower():
         import hashlib
 
         slug = f"{slug[:32]}_{hashlib.sha1(word.strip().lower().encode('utf-8')).hexdigest()[:8]}"
     prefix = "us" if lang == "en" else lang
     return f"{prefix}_{slug}"
+
+
+def _alternate_audio(stem, ext):
+    # Next to an unreadable third-party file, use a stable, separate repair name.
+    key = hashlib.sha256(stem.encode("utf8")).hexdigest()[:12]
+    return f"{stem}_repair_{key}{ext}"
+
+
+def _cached_audio_tag(media_dir, stem):
+    if not media_dir:
+        return ""
+    for ext_chk in (".mp3", ".ogg", ".wav", ".opus", ".flac", ".m4a", ".webm", ".aac"):
+        cand_path = os.path.join(media_dir, stem + ext_chk)
+        if not os.path.lexists(cand_path):
+            continue
+        if is_valid_audio_file(cand_path):
+            return f"[sound:{stem}{ext_chk}]"
+        alternate = _alternate_audio(stem, ext_chk)
+        if is_valid_audio_file(os.path.join(media_dir, alternate)):
+            return f"[sound:{alternate}]"
+    return ""
 
 
 def download_best_audio(
@@ -400,10 +427,18 @@ def download_best_audio(
         return "", ""
 
     stem = _safe_media_stem(clean, eff_lang)
-    for ext_chk in (".mp3", ".ogg", ".wav", ".opus", ".flac", ".m4a", ".webm", ".aac"):
-        cand_path = os.path.join(media_dir, stem + ext_chk)
-        if is_valid_audio_file(cand_path):
-            return f"[sound:{stem}{ext_chk}]", "existing"
+    with tts_player._download_lock(os.path.join(media_dir, stem)):
+        try:
+            return _download_word(clean, media_dir, eff_lang, stem, human_urls, timeout_sec)
+        except OSError:
+            # A local decoder or temp-file failure must not penalize the host.
+            return "", ""
+
+
+def _download_word(clean, media_dir, eff_lang, stem, human_urls, timeout_sec):
+    cached = _cached_audio_tag(media_dir, stem)
+    if cached:
+        return cached, "existing"
 
     # Tier 1: Authoritative Studio Human Recordings (Cambridge EN / Duden & DWDS DE / Studio Dictionary CDN)
     # Explicitly exclude amateur volunteer Wikimedia Commons / Lingua Libre home recordings.
@@ -415,26 +450,32 @@ def download_best_audio(
         if u_s.startswith(("https://", "http://")) and not _is_amateur_audio_url(u_s) and u_s not in tier1_urls:
             tier1_urls.append(u_s)
 
+    write_failed = False
+
+    def publish(data, ext, tier):
+        nonlocal write_failed
+        fname = stem + ext
+        if os.path.lexists(os.path.join(media_dir, fname)):
+            fname = _alternate_audio(stem, ext)
+        try:
+            tts_player._store_audio(os.path.join(media_dir, fname), data, exclusive=True)
+            return f"[sound:{fname}]", tier
+        except FileExistsError:
+            write_failed = True
+            tag = _cached_audio_tag(media_dir, stem)
+            return (tag, "existing") if tag else ("", "")
+        except OSError:
+            write_failed = True
+            # Another network request cannot fix a local media write failure.
+            return "", ""
+
     def _try_download_human(urls_in: list[str]) -> tuple[str, str]:
         for u in urls_in:
-            if _is_amateur_audio_url(u):
+            if _is_amateur_audio_url(u) or tts_player._is_host_cooling_down(u):
                 continue
             data, ext = _http_get_audio(u, timeout=min(timeout_sec, 3.2))
             if data and ext:
-                fname = stem + ext
-                out_path = os.path.join(media_dir, fname)
-                tmp_path = f"{out_path}.tmp"
-                try:
-                    with open(tmp_path, "wb") as fh:
-                        fh.write(data)
-                    os.replace(tmp_path, out_path)
-                    return f"[sound:{fname}]", "human"
-                except Exception:
-                    try:
-                        if os.path.exists(tmp_path):
-                            os.remove(tmp_path)
-                    except Exception:
-                        pass
+                return publish(data, ext, "human")
         return "", ""
 
     if _is_headword_for_human_audio(clean):
@@ -446,12 +487,12 @@ def download_best_audio(
         # Prefer Cambridge / Duden / DWDS studio recordings first, then vetted dictionaryapi studio URLs
         if studio_urls:
             tag_s, tier_s = _try_download_human(studio_urls)
-            if tag_s:
+            if tag_s or write_failed:
                 return tag_s, tier_s
 
     if tier1_urls:
         tag_h, tier_h = _try_download_human(tier1_urls)
-        if tag_h:
+        if tag_h or write_failed:
             return tag_h, tier_h
 
     # Tier 2: Natural Multi-Source Online TTS (Foreign Google TTS -> China-direct Youdao / Baidu)
@@ -463,20 +504,7 @@ def download_best_audio(
         eff_to = min(timeout_sec, 2.8) if "google" in tts_player._host_key(u) else timeout_sec
         data, ext = _http_get_audio(u, timeout=eff_to)
         if data and ext:
-            fname = stem + ext
-            out_path = os.path.join(media_dir, fname)
-            tmp_path = f"{out_path}.tmp"
-            try:
-                with open(tmp_path, "wb") as fh:
-                    fh.write(data)
-                os.replace(tmp_path, out_path)
-                return f"[sound:{fname}]", "tts"
-            except Exception:
-                try:
-                    if os.path.exists(tmp_path):
-                        os.remove(tmp_path)
-                except Exception:
-                    pass
+            return publish(data, ext, "tts")
 
     return "", ""
 
@@ -653,6 +681,26 @@ def lookup_rich_entry(
             out["example_cn"] = ex_tr
 
     return out
+
+
+def _lookup_plan_text(plan, gaps, study_lang, media_dir=""):
+    """Translate an existing sentence independently of other missing fields."""
+    word = plan["word"].strip()
+    lang = plan.get("lang") or "en"
+    existing = plan.get("existing_ex_en") if "example_cn" in gaps else ""
+    wanted = gaps - {"example_en", "example_cn"} if existing else gaps
+    if wanted == {"audio"} and lang == "en" and _cached_audio_tag(media_dir, _safe_media_stem(word, lang)):
+        return {}
+    result = {}
+    if wanted - {"audio"} or (lang == "en" and "audio" in wanted and _is_headword_for_human_audio(word)):
+        result = lookup_rich_entry(word, lang=lang, need_gaps=wanted, timeout=3.5, study_lang=study_lang)
+    if existing:
+        result.pop("example_cn", None)
+        if i18n.ui_lang_to_base_lang(study_lang) != lang:
+            target = quick_add._UI_TO_GTX_TL.get(study_lang, "zh-CN")
+            result["example_cn"] = (quick_add._fetch_gtx_gloss(existing, lang, target, timeout=2.8)
+                                    or quick_add._fetch_mymemory_gloss(existing, lang, target, timeout=2.8))
+    return result
 
 
 def localize_note_gloss(
@@ -1151,41 +1199,49 @@ _stop_event = threading.Event()
 
 
 def stop_background_workers() -> None:
-    """Cleanly stop pending background enrichment tasks (e.g., on profile unload/exit)."""
-    _stop_event.set()
+    """Retire this generation. Never clear an event held by an old worker."""
+    global _stop_event, _job_queue, _worker_thread
+    with _job_lock:
+        _stop_event.set()
+        old = _job_queue
+        _job_queue = queue.PriorityQueue()
+        _stop_event = threading.Event()
+        _worker_thread = None
     while True:
         try:
-            _job_queue.get_nowait()
-            _job_queue.task_done()
+            old.get_nowait()
+            old.task_done()
         except queue.Empty:
             break
 
 
-def _ensure_worker_started() -> None:
+def _enqueue(job) -> None:
     global _worker_thread
     with _job_lock:
-        if _worker_thread is not None and _worker_thread.is_alive():
-            return
-        _stop_event.clear()
-        _worker_thread = threading.Thread(target=_worker_loop, name="AntiemptyEnricher", daemon=True)
-        _worker_thread.start()
+        if _worker_thread is None or not _worker_thread.is_alive():
+            _worker_thread = threading.Thread(target=diag.bound(_worker_loop), args=(_job_queue, _stop_event),
+                                              name="AntiemptyEnricher", daemon=True)
+            _worker_thread.start()
+        _job_queue.put(job)
 
 
-def _worker_loop() -> None:
-    while not _stop_event.is_set():
+def _worker_loop(jobs, stopped) -> None:
+    while not stopped.is_set():
         try:
-            _prio, _seq, batch = _job_queue.get(timeout=1.0)
+            _prio, _seq, batch = jobs.get(timeout=1.0)
         except queue.Empty:
             continue
         try:
-            _process_batch(batch)
+            if not stopped.is_set():
+                _process_batch(batch, stopped)
         except Exception:
-            pass
+            diag.warn("enrich.worker", error=True)
         finally:
-            _job_queue.task_done()
+            jobs.task_done()
 
 
-def _process_batch(batch: dict[str, Any]) -> None:
+def _process_batch(batch: dict[str, Any], stopped=None) -> None:
+    stopped = stopped if stopped is not None else _stop_event
     mw_ref = batch.get("mw_ref")
     media_dir = str(batch.get("media_dir") or "")
     items: list[dict[str, Any]] = list(batch.get("items") or ())
@@ -1206,10 +1262,15 @@ def _process_batch(batch: dict[str, Any]) -> None:
 
     def _flush_updates(updates: list[tuple[dict[str, Any], dict[str, Any], str]], final_info: tuple[int, int, str] | None = None) -> None:
         cur_col = getattr(mw_ref, "col", None)
-        if cur_col is None or cur_col is not batch.get("collection"):
+        if stopped.is_set() or cur_col is None or cur_col is not batch.get("collection"):
             return
         nonlocal committed
         wrote = 0
+        try:
+            sources = _source_decks(cur_col, [p["nid"] for p, _, _ in updates if "_decks" in p])
+        except Exception:
+            diag.warn("enrich.sources")
+            sources = {}
         for plan, enriched, au_tag in updates:
             nid = int(plan.get("nid") or 0)
             if nid <= 0:
@@ -1218,19 +1279,24 @@ def _process_batch(batch: dict[str, Any]) -> None:
                 note = cur_col.get_note(nid)
                 if (note.mid, "\x1f".join(note.fields)) != plan.get("_source"):
                     continue
+                if "_decks" in plan and plan["_decks"] != sources.get(nid):
+                    continue
+                if "_columns" in plan and plan["_columns"] != tuple(note.keys()):
+                    continue
                 if apply_enrichment_to_note(note, plan, enriched, audio_tag=au_tag):
                     cur_col.update_note(note)
                     wrote += 1
             except Exception:
+                diag.warn("enrich.write", error=True)
                 continue
         committed += wrote
         if final_info is not None:
             _, tot_human, single_word = final_info
             tot_done = committed
             tot_human = min(committed, tot_human)
-            if failed_audio and not _stop_event.is_set():
+            if failed_audio and not stopped.is_set():
                 app_theme.show_toast(i18n.tr("audio_incomplete",n=failed_audio),period=5500,kind="warning")
-            elif not tot_done and not _stop_event.is_set():
+            elif not tot_done and not stopped.is_set():
                 app_theme.show_toast(i18n.tr("enr_failed"),period=4000,kind="warning")
             if tot_done > 0:
                 if is_import and not failed_audio:
@@ -1249,15 +1315,15 @@ def _process_batch(batch: dict[str, Any]) -> None:
                     try:
                         on_done_cb()
                     except Exception:
-                        pass
+                        diag.warn("enrich.callback")
         elif wrote > 0 and callable(on_done_cb) and not is_import:
             try:
                 on_done_cb()
             except Exception:
-                pass
+                diag.warn("enrich.callback")
 
     for idx, plan in enumerate(items):
-        if _stop_event.is_set() or getattr(mw_ref, "col", None) is not batch.get("collection"):
+        if stopped.is_set() or getattr(mw_ref, "col", None) is not batch.get("collection"):
             break
         word = str(plan.get("word") or "").strip()
         eff_lang = str(plan.get("lang") or "en")
@@ -1265,23 +1331,11 @@ def _process_batch(batch: dict[str, Any]) -> None:
         if not word or not gaps:
             continue
 
-        enriched: dict[str, Any] = {}
-        # If we only need example_cn and already have existing_ex_en, translate directly
-        if gaps == {"example_cn"} and plan.get("existing_ex_en"):
-            eff_study_b = i18n.get_study_lang()
-            target_tl = quick_add._UI_TO_GTX_TL.get(eff_study_b, "zh-CN")
-            if i18n.ui_lang_to_base_lang(eff_study_b) != eff_lang:
-                tr_ex = quick_add._fetch_gtx_gloss(str(plan["existing_ex_en"]), eff_lang, target_tl, timeout=2.8)
-                if not tr_ex:
-                    tr_ex = quick_add._fetch_mymemory_gloss(str(plan["existing_ex_en"]), eff_lang, target_tl, timeout=2.8)
-                if tr_ex:
-                    enriched["example_cn"] = tr_ex
-        elif gaps - {"audio"} or (eff_lang == "en" and "audio" in gaps and _is_headword_for_human_audio(word)):
-            enriched = lookup_rich_entry(word, lang=eff_lang, need_gaps=gaps, timeout=3.5)
+        enriched = _lookup_plan_text(plan, gaps, i18n.get_study_lang(), media_dir)
 
         audio_tag = ""
         audio_tier = ""
-        if mw_ref.col is not batch.get("collection") or _stop_event.is_set():
+        if mw_ref.col is not batch.get("collection") or stopped.is_set():
             break
         if "audio" in gaps and media_dir:
             audio_tag, audio_tier = download_best_audio(
@@ -1308,7 +1362,7 @@ def _process_batch(batch: dict[str, Any]) -> None:
             try:
                 taskman.run_on_main(lambda c=chunk: _flush_updates(c, None))
             except Exception:
-                pass
+                diag.warn("enrich.dispatch", error=True)
 
         if "audio" in gaps:
             if not audio_tag:
@@ -1320,7 +1374,7 @@ def _process_batch(batch: dict[str, Any]) -> None:
                 failed_audio+=sum("audio" in row.get("gaps",()) for row in items[idx+1:])
                 break
         if is_import and idx + 1 < len(items):
-            time.sleep(_BATCH_PACE_SEC)
+            stopped.wait(_BATCH_PACE_SEC)
 
     single_w = str(items[0].get("word") or "") if len(items) == 1 else ""
     final_chunk = list(pending_updates)
@@ -1330,7 +1384,7 @@ def _process_batch(batch: dict[str, Any]) -> None:
             lambda c=final_chunk, u=updated_count, h=human_count, sw=single_w: _flush_updates(c, (u, h, sw))
         )
     except Exception:
-        pass
+        diag.warn("enrich.dispatch", error=True)
 
 
 def enqueue_note_for_enrichment(
@@ -1374,14 +1428,15 @@ def enqueue_note_for_enrichment(
     if not eff_lang:
         return False
     plan["lang"] = eff_lang
+    plan["_decks"] = _source_decks(col, [nid]).get(nid, [])
+    plan["_columns"] = tuple(note.keys())
     plan["_source"] = (note.mid, "\x1f".join(note.fields))
 
     global _job_seq
     with _job_lock:
         _job_seq += 1
         seq = _job_seq
-    _ensure_worker_started()
-    _job_queue.put(
+    _enqueue(
         (
             1,  # High priority for single manually added words
             seq,
@@ -1409,6 +1464,7 @@ def _build_scan_snapshot(
         "media_dir": media_dir,
         "note_rows": [],
         "nid_deck_map": {},
+        "sources": {},
         "model_map": {},
         "deck_lang_map": {},
         "media_stats": None,
@@ -1427,7 +1483,7 @@ def _build_scan_snapshot(
             if "::" not in dn:
                 top_id_by_name[dn] = did_i
     except Exception:
-        pass
+        diag.warn("scan.decks")
 
     model_map: dict[int, tuple[dict[str, Any], dict[str, Any], dict[str, int]]] = {}
     try:
@@ -1436,7 +1492,7 @@ def _build_scan_snapshot(
             fidx = {str(f.get("name") or ""): idx for idx, f in enumerate(m.get("flds") or [])}
             model_map[mid_i] = (m, deck_registry.classify_model(m), fidx)
     except Exception:
-        pass
+        diag.warn("scan.models")
 
     note_rows_by_id: dict[int, tuple[int, int, str]] = {}
     seen_top_decks: dict[int, str] = {}
@@ -1450,6 +1506,7 @@ def _build_scan_snapshot(
             )
             for nid_r, did_r in c_rows:
                 nid_i = int(nid_r)
+                snap["sources"].setdefault(nid_i, []).append(int(did_r))
                 if nid_i in nid_deck_map:
                     continue
                 dn = deck_name_by_id.get(int(did_r), "")
@@ -1465,7 +1522,7 @@ def _build_scan_snapshot(
             for nid_r, mid_r, flds_r in n_rows:
                 note_rows_by_id[int(nid_r)] = (int(nid_r), int(mid_r), str(flds_r or ""))
     except Exception:
-        pass
+        diag.warn("scan.notes")
 
     # Preserve input nid ordering deterministically
     ordered_rows = [note_rows_by_id[int(nid)] for nid in nids if int(nid) in note_rows_by_id]
@@ -1532,6 +1589,8 @@ def _evaluate_scan_snapshot(
     for index, (nid, mid, flds_raw) in enumerate(note_rows):
         if cancelled and cancelled():
             break
+        if index and index % 160 == 0 and threading.current_thread() is not threading.main_thread():
+            time.sleep(0.001)  # let Qt callbacks acquire the GIL during CPU-bound scans
         if progress and index % 250 == 0:
             progress(index, len(note_rows))
         def issue(key, label="", lang=""):
@@ -1588,8 +1647,12 @@ def _evaluate_scan_snapshot(
             if plan is None:
                 continue
             gaps = set(plan.get("gaps") or ())
+            plan.update(lang=eff_lang, _source=(mid, flds_raw),
+                        _decks=sorted(snapshot.get("sources", {}).get(nid, [])),
+                        _columns=tuple(fidx))
             if repairs is not None and "audio" in gaps:
-                repairs[nid] = dict(plan, gaps={"audio"}, lang=eff_lang, _source=(mid, flds_raw))
+                # Share the scan row. The category action narrows it to audio at launch.
+                repairs[nid] = plan
             if not include_audio:
                 gaps.discard("audio")
             if not include_text:
@@ -1600,8 +1663,6 @@ def _evaluate_scan_snapshot(
                 continue
             plan["gaps"] = gaps
 
-            plan["lang"] = eff_lang
-            plan["_source"] = (mid, flds_raw)
             plans.append(plan)
             stats["need_enrich"] += 1
             if "audio" in gaps:
@@ -1613,6 +1674,7 @@ def _evaluate_scan_snapshot(
             if "localize" in gaps:
                 stats["need_localize"] += 1
         except Exception:
+            diag.warn("scan.fields")
             issue("fields")
             continue
 
@@ -1687,8 +1749,7 @@ def enqueue_imported_notes_diff(
     with _job_lock:
         _job_seq += 1
         seq = _job_seq
-    _ensure_worker_started()
-    _job_queue.put(
+    _enqueue(
         (
             5,  # Normal background priority for bulk imports
             seq,
@@ -1737,8 +1798,7 @@ def enqueue_imported_notes_after_id(
     with _job_lock:
         _job_seq += 1
         seq = _job_seq
-    _ensure_worker_started()
-    _job_queue.put(
+    _enqueue(
         (
             5,
             seq,
@@ -1814,10 +1874,23 @@ def scan_deck_enrichment_plans(
     )
 
 
+def _source_decks(col, ids):
+    result = {}
+    for offset in range(0, len(ids), 500):
+        chunk = ",".join(str(int(i)) for i in ids[offset:offset+500])
+        for nid, did in col.db.all(
+            "select distinct nid,case when odid>0 then odid else did end from cards "
+            f"where nid in ({chunk}) order by 1,2"
+        ):
+            result.setdefault(nid, []).append(did)
+    return result
+
+
 def _stage_manual(col, plans, pending, gloss):
     """Work on detached copies, then validate again after the modal preview."""
     by_id = {int(p["nid"]):(rich, tag) for p,rich,tag in pending}
     notes, lines, originals = [], [], {}
+    sources = _source_decks(col, [p["nid"] for p in plans if p["nid"] in by_id or p["nid"] in gloss])
     for plan in plans:
         nid = int(plan["nid"])
         if nid not in by_id and nid not in gloss:
@@ -1826,7 +1899,10 @@ def _stage_manual(col, plans, pending, gloss):
         if (nt.mid, "\x1f".join(nt.fields)) != plan["_source"]:
             raise ValueError("stale scan")
         before = dict(nt.items())
-        originals[nid] = (nt.mid, before, list(nt.tags))
+        if (plan.get("_decks", sources.get(nid)) != sources.get(nid)
+                or plan.get("_columns", tuple(before)) != tuple(before)):
+            raise ValueError("changed deck or model")
+        originals[nid] = (nt.mid, before, list(nt.tags), sources.get(nid))
         changes = []
         if nid in by_id:
             rich, tag = by_id[nid]
@@ -1852,13 +1928,19 @@ def _stage_manual(col, plans, pending, gloss):
 
 def _commit_manual(col, notes, originals):
     ids=list(originals)
+    sources = _source_decks(col, ids)
+    columns = {}
     for start in range(0,len(ids),400):
         batch=ids[start:start+400]
         rows=col.db.all("select id,mid,flds,tags from notes where id in ("+",".join(str(int(i)) for i in batch)+")")
         if len(rows)!=len(batch):
             raise ValueError("removed during preview")
         for nid,mid,fields,tags in rows:
-            old_mid,old_fields,old_tags=originals[nid]
+            old_mid,old_fields,old_tags,old_decks=originals[nid]
+            if mid not in columns:
+                columns[mid] = tuple(f["name"] for f in col.models.get(mid)["flds"])
+            if old_decks != sources.get(nid) or columns[mid] != tuple(old_fields):
+                raise ValueError("changed deck or model during preview")
             if (mid,fields,tags.split())!=(old_mid,"\x1f".join(old_fields.values()),old_tags):
                 raise ValueError("changed during preview")
     if notes:
@@ -1908,7 +1990,9 @@ def _preview_manual(parent, lines, picking=False):
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     table.setAlternatingRowColors(True)
     table.setShowGrid(False)
-    table.setStyleSheet("QTableWidget::indicator {width:16px;height:16px;} QTableWidget::item:selected {background:rgba(50,125,250,0.12);}")
+    ink = "#e3edff" if app_theme.is_night_mode() else "#17365f"
+    table.setStyleSheet("QTableWidget::indicator {width:16px;height:16px;} "
+                        "QTableWidget::item:selected {background:rgba(50,125,250,0.16);color:"+ink+";}")
     layout.addWidget(table,1)
     detail=QLabel(win)
     detail.setTextFormat(Qt.TextFormat.PlainText)
@@ -1920,6 +2004,7 @@ def _preview_manual(parent, lines, picking=False):
     layout.addLayout(foot)
     count=QLabel(win)
     page=QLabel(win)
+    count.setObjectName("sqDlgSub")
     def button(row,key,fn,primary=False):
         b=QPushButton(app_theme.qt_text(i18n.tr(key)),win)
         b.setAutoDefault(False)
@@ -1931,12 +2016,16 @@ def _preview_manual(parent, lines, picking=False):
     offset=0
     chosen=set(range(len(lines)))
     def update_count():
-        count.setText(i18n.tr("fill_selected",n=len(chosen)))
+        label = i18n.tr("fill_selected", n=len(chosen))
+        if len(matches) != len(lines):
+            label += f"  ·  {sum(k in chosen for k in matches)} / {len(matches)}"
+        count.setText(label)
         save.setEnabled(bool(chosen))
     def show_detail(row,*_):
         if 0<=row<len(matches)-offset:
             r=lines[matches[offset+row]]
             detail.setText(f'{r["word"]}  ·  {r["field"]}  ·  #{r["nid"]}   '+r.get("before","")+"  →  "+r.get("after","") if not picking else f'{r["word"]}  ·  #{r["nid"]}')
+            detail.setToolTip("<qt>"+html.escape(detail.text())+"</qt>")
     def draw(delta=0):
         nonlocal offset
         offset=max(0,offset+delta)
@@ -1954,6 +2043,7 @@ def _preview_manual(parent, lines, picking=False):
                 table.setItem(j,col,item)
         table.blockSignals(False)
         detail.clear()
+        detail.setToolTip("")
         if visible:
             table.setCurrentCell(0,0)
             show_detail(0)
@@ -2028,6 +2118,103 @@ def _selected_changes(notes,lines,originals,gloss):
 
 
 _MANUAL_STALL_SECONDS = 30
+
+
+def _retry_path(mw_ref, col):
+    # Never fall back to shared plugin storage. A different collection needs a fresh scan.
+    try:
+        folder = mw_ref.pm.profileFolder()
+        if folder and os.path.samefile(folder, os.path.dirname(col.path)):
+            return os.path.join(folder, "sequoia_data", "enrich_retry.json")
+    except (AttributeError, TypeError, OSError):
+        pass
+    return ""
+
+
+def _source_digest(plan):
+    raw = json.dumps([plan["_source"], plan.get("fmap"), plan.get("lang"),
+                      plan.get("_decks"), plan.get("_columns")],
+                     ensure_ascii=False, sort_keys=True).encode("utf8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+_retry_guard = threading.Lock()
+_retry_owners = {}
+
+
+def _retry_stamp(path):
+    try:
+        stat = os.stat(path)
+        return stat.st_ino, stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return None
+
+
+def _drop_checkpoint(path, token, stamp):
+    with _retry_guard:
+        owner = _retry_owners.get(path)
+        if token is not None:
+            if owner is not token:
+                return
+            _retry_owners.pop(path, None)
+        if not stamp or stamp != _retry_stamp(path):
+            return
+        try:
+            _retry_owners.pop(path, None)
+            os.unlink(path)
+        except OSError:
+            diag.warn("retry.remove")
+
+
+def _save_retry(path, scope, plans, current=lambda: True, state=None):
+    if not path:
+        return
+    try:
+        rows = {str(p["nid"]): [_source_digest(p), sorted(p["gaps"])] for p in plans}
+        staging = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            data_store.write_record_json(staging, {"scope": scope, "rows": rows})
+            with _retry_guard:
+                if current():
+                    os.replace(staging, path)
+                    if state is not None:
+                        state["stamp"] = _retry_stamp(path)
+        finally:
+            try:
+                os.unlink(staging)
+            except OSError:
+                pass
+    except (OSError, ValueError, TypeError, KeyError):
+        diag.warn("retry.write", error=True)
+        # Failure of optional recovery must not block the live preview.
+        return
+
+
+def _load_retry(path, scope, plans):
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf8") as fh:
+            record = json.load(fh)
+        if not isinstance(record, dict) or record.get("scope") != scope:
+            return {}
+        rows = record.get("rows")
+        if not isinstance(rows, dict):
+            return {}
+        selected = {}
+        for p in plans:
+            entry = rows.get(str(p["nid"]))
+            if (isinstance(entry, list) and len(entry) == 2 and isinstance(entry[1], list)
+                    and all(isinstance(k, str) for k in entry[1]) and entry[0] == _source_digest(p)):
+                gaps = set(entry[1]).intersection(p["gaps"])
+                if gaps:
+                    selected[p["nid"]] = gaps
+        return selected
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        diag.warn("retry.read")
+        return {}
 
 
 def build_manual_enrich_dialog(
@@ -2197,6 +2384,24 @@ def build_manual_enrich_dialog(
         "snap_cache": {},
     }
 
+    generation_stop = _stop_event
+    retry_path = _retry_path(mw_ref, col)
+    collection_key = str(getattr(col, "crt", "")) if retry_path else ""
+    resume_btn = QPushButton(i18n.tr("fill_retry"), dlg)
+    resume_btn.setObjectName("sqSoftBtn")
+    resume_btn.hide()
+    c_lay.insertWidget(c_lay.indexOf(pbar), resume_btn)
+
+    def _scope():
+        return [collection_key, int(scope_combo.currentData() or 0), i18n.get_study_lang(),
+                cb_audio.isChecked(), cb_text.isChecked(), cb_localize.isChecked()]
+
+    def _discard_retry():
+        if retry_path and not generation_stop.is_set() and mw_ref.col is col:
+            _drop_checkpoint(retry_path, state.get("checkpoint"), state.get("stamp"))
+            state["checkpoint"] = None
+        resume_btn.hide()
+
     def _details():
         generation = state["scan_gen"]
         ids = deck_health.details(dlg, state["report"])
@@ -2205,7 +2410,7 @@ def build_manual_enrich_dialog(
 
     health.clicked.connect(_details)
 
-    def _apply_scan_result(plans, stats, report):
+    def _apply_scan_result(plans, stats, report, restored=None):
         if state["closed"] or getattr(mw_ref, "col", None) is not col:
             return
         stop_btn.hide()
@@ -2219,6 +2424,11 @@ def build_manual_enrich_dialog(
         health.setVisible(bool(count))
         health.setEnabled(True)
         state["plans"] = plans
+        if restored is None:
+            state["stamp"] = _retry_stamp(retry_path)
+            restored = {} if state.get("finished") else _load_retry(retry_path, _scope(), plans)
+        state["resume"] = restored
+        resume_btn.setVisible(bool(state["resume"]))
         choose_btn.setEnabled(bool(plans))
         retry=state.get("retry_scope",{})
         state["retry_scope"]={p["nid"]:set(p["gaps"]) & retry[p["nid"]] for p in plans
@@ -2281,6 +2491,7 @@ def build_manual_enrich_dialog(
             state["retry_scope"]={}
             prog_lbl.hide()
             pbar.hide()
+        resume_btn.hide()
         choose_btn.setEnabled(False)
         state["plans"] = []
         health.hide()
@@ -2325,6 +2536,9 @@ def build_manual_enrich_dialog(
                     f'{i18n.tr("enr_scanning")} {index} / {total}'))
             start_btn.setEnabled(False)
 
+            scan_scope = _scope()
+            restore = not state.get("finished")
+
             def _bg_scan(
                 s_obj: dict[str, Any] = snap,
                 g_id: int = my_gen,
@@ -2344,26 +2558,31 @@ def build_manual_enrich_dialog(
                     gloss_cache_map=gm, report=report, repairs=repairs, cancelled=stale, progress=progress,
                 )
 
+                stamp = _retry_stamp(retry_path)
+                restored = _load_retry(retry_path, scan_scope, pl) if restore and not stale() else {}
+
                 def _deliver() -> None:
                     if state["closed"] or state["scan_gen"] != g_id:
                         return
-                    _apply_scan_result(pl, st, report)
+                    state["stamp"] = stamp
+                    _apply_scan_result(pl, st, report, restored)
 
                 try:
                     taskman.run_on_main(_deliver)
                 except Exception:
-                    pass
+                    diag.warn("scan.dispatch", error=True)
 
             def guarded_scan():
                 try:
                     _bg_scan()
                 except Exception:
+                    diag.warn("scan.worker", error=True)
                     def failed_scan():
                         if not stale():
                             stop_btn.hide()
                             scan_lbl.setText(i18n.tr("enr_failed"))
                     taskman.run_on_main(failed_scan)
-            threading.Thread(target=guarded_scan, name="AntiemptyDeckScanner", daemon=True).start()
+            threading.Thread(target=diag.bound(guarded_scan), name="AntiemptyDeckScanner", daemon=True).start()
             return
 
         plans, stats = _evaluate_scan_snapshot(
@@ -2390,6 +2609,26 @@ def build_manual_enrich_dialog(
         stop_btn.setVisible(active)
         stop_btn.setEnabled(active)
 
+    def resume():
+        gen = state["scan_gen"]
+        selected = state.get("resume", {})
+        rows = [_row(p, k) for p in state["plans"] for k in sorted(selected.get(p["nid"], ()))]
+        if not rows or state["running"] or generation_stop.is_set() or mw_ref.col is not col:
+            return
+        if not _preview_manual(dlg, rows, True):
+            if not state["closed"] and gen == state["scan_gen"]:
+                _discard_retry()
+            return
+        if gen == state["scan_gen"] and not state["closed"] and mw_ref.col is col:
+            confirmed = {}
+            for row in rows:
+                if row["keep"]:
+                    confirmed.setdefault(row["nid"], set()).add(row["key"])
+            if confirmed:
+                _start_manual_run(confirmed)
+
+    resume_btn.clicked.connect(resume)
+
     def choose():
         gen=state["scan_gen"]
         rows=[_row(p,k) for p in state["plans"] for k in sorted(p["gaps"])]
@@ -2402,6 +2641,8 @@ def build_manual_enrich_dialog(
     choose_btn.clicked.connect(choose)
 
     def _start_manual_run(ids=None) -> None:
+        if generation_stop.is_set() or state["closed"]:
+            return
         plans = list(state.get("plans") or ())
         if not isinstance(ids,(dict,set)) and state.get("retry_scope"):
             ids=state["retry_scope"]
@@ -2411,7 +2652,7 @@ def build_manual_enrich_dialog(
             plans.extend(dict(p,gaps={"audio"}) for nid,p in state["repairs"].items()
                          if "audio" in ids.get(nid,()) and nid not in included)
         if isinstance(ids, set):
-            plans = [plan for nid, plan in state["repairs"].items() if nid in ids]
+            plans = [dict(plan, gaps={"audio"}) for nid, plan in state["repairs"].items() if nid in ids]
         cur_col = getattr(mw_ref, "col", None) if mw_ref is not None else None
         if not plans or cur_col is None or cur_col is not col or state["running"]:
             _run_scan(True)
@@ -2445,6 +2686,19 @@ def build_manual_enrich_dialog(
 
         from aqt.qt import QTimer
         heartbeat = time.monotonic()
+        eff_study_run = i18n.get_study_lang()
+        resume_btn.hide()
+        checkpoint_scope = _scope()
+        with _retry_guard:
+            state["checkpoint"] = cancel_ev
+            if retry_path:
+                _retry_owners[retry_path] = cancel_ev
+                state["stamp"] = None
+
+        def still_selected():
+            return (_retry_owners.get(retry_path) is cancel_ev
+                    and state.get("checkpoint") is cancel_ev and not generation_stop.is_set())
+
         previous=state.get("watchdog")
         if previous is not None:
             previous.stop()
@@ -2471,23 +2725,23 @@ def build_manual_enrich_dialog(
             if current():
                 watchdog.stop()
                 _set_running_ui(False)
+                pbar.hide()
                 start_btn.setText(i18n.tr("fill_retry"))
                 prog_lbl.setText(i18n.tr("enr_failed"))
                 start_btn.setEnabled(mw_ref.col is cur_col)
 
         def _worker() -> None:
+            _save_retry(retry_path, checkpoint_scope, plans, still_selected, state)
             pending: list[tuple[dict[str, Any], dict[str, Any], str]] = []
             pending_gloss: dict[int, dict[str, str]] = {}
-            eff_study_run = i18n.get_study_lang()
-            human_cnt = 0
-            tts_cnt = 0
+            last_progress = 0.0
             missing_audio = 0
             failures = set()
             nonlocal heartbeat
             consecutive = 0
 
             for idx, plan in enumerate(plans):
-                if cancel_ev.is_set() or _stop_event.is_set() or mw_ref.col is not cur_col:
+                if cancel_ev.is_set() or generation_stop.is_set() or mw_ref.col is not cur_col:
                     break
                 word = str(plan.get("word") or "").strip()
                 eff_lang = str(plan.get("lang") or "en")
@@ -2505,23 +2759,15 @@ def build_manual_enrich_dialog(
                     except RuntimeError:
                         pass
 
-                _post_main(_upd_prog)
+                if idx == 0 or idx + 1 == total or heartbeat - last_progress >= 0.05:
+                    _post_main(_upd_prog)
+                    last_progress = heartbeat
 
-                enriched: dict[str, Any] = {}
-                if note_gaps == {"example_cn"} and plan.get("existing_ex_en"):
-                    target_tl = quick_add._UI_TO_GTX_TL.get(eff_study_run, "zh-CN")
-                    if i18n.ui_lang_to_base_lang(eff_study_run) != eff_lang:
-                        tr_ex = quick_add._fetch_gtx_gloss(str(plan["existing_ex_en"]), eff_lang, target_tl, timeout=2.8)
-                        if not tr_ex:
-                            tr_ex = quick_add._fetch_mymemory_gloss(str(plan["existing_ex_en"]), eff_lang, target_tl, timeout=2.8)
-                        if tr_ex:
-                            enriched["example_cn"] = tr_ex
-                elif (note_gaps - {"audio"}) or (eff_lang == "en" and "audio" in note_gaps and _is_headword_for_human_audio(word)):
-                    enriched = lookup_rich_entry(word, lang=eff_lang, need_gaps=note_gaps, timeout=3.5, study_lang=eff_study_run)
+                enriched = _lookup_plan_text(plan, note_gaps, eff_study_run, media_dir)
 
                 audio_tag = ""
                 audio_tier = ""
-                if cancel_ev.is_set() or mw_ref.col is not cur_col:
+                if cancel_ev.is_set() or generation_stop.is_set() or mw_ref.col is not cur_col:
                     break
                 if "audio" in note_gaps and media_dir:
                     audio_tag, audio_tier = download_best_audio(
@@ -2542,7 +2788,6 @@ def build_manual_enrich_dialog(
                 if did_note_payload and note_gaps:
                     pending.append((plan, enriched, audio_tag))
 
-                did_loc_payload = False
                 if "localize" in gaps:
                     loc_m, loc_ex = localize_note_gloss(
                         word=word,
@@ -2559,20 +2804,16 @@ def build_manual_enrich_dialog(
                             "example_tr": loc_ex,
                             "src_hash": str(plan.get("src_hash") or ""),
                         }
-                        did_loc_payload = True
-
-                if did_note_payload or did_loc_payload:
-                    if audio_tier == "human":
-                        human_cnt += 1
-                    elif audio_tier == "tts":
-                        tts_cnt += 1
 
                 # Missing dictionary entries alone do not imply a network failure.
-                consecutive = consecutive+1 if "audio" in gaps and not audio_tag else 0
+                if "audio" in gaps:
+                    consecutive = 0 if audio_tag else consecutive + 1
                 if consecutive >= 3:
+                    missing_audio += sum("audio" in p["gaps"] for p in plans[idx+1:])
                     break
-                if idx + 1 < total and not cancel_ev.is_set():
-                    time.sleep(0.08)
+                local_hit = gaps == {"audio"} and audio_tier == "existing"
+                if not local_hit and idx + 1 < total and not cancel_ev.is_set():
+                    cancel_ev.wait(0.08)
 
             staged_notes,staged_lines,staged_originals=[],[],{}
             pending_map={p["nid"]:(p,r,tag) for p,r,tag in pending}
@@ -2585,8 +2826,7 @@ def build_manual_enrich_dialog(
                     if mw_ref.col is not cur_col:
                         _failed()
                         return
-                    stop_btn.setEnabled(False)
-                    if cancel_ev.is_set() or _stop_event.is_set():
+                    if cancel_ev.is_set() or generation_stop.is_set():
                         prog_lbl.setText(i18n.tr("enr_prog_stopped",upd=0))
                         return
                     state["failed"] = failures
@@ -2601,11 +2841,13 @@ def build_manual_enrich_dialog(
                         defer=True
                         QTimer.singleShot(1,lambda:_finish_main(offset+64))
                         return
+                    stop_btn.setEnabled(False)
                     notes,lines,originals=staged_notes,staged_lines,staged_originals
                     if lines and not _preview_manual(dlg,lines):
+                        _discard_retry()
                         prog_lbl.setText(i18n.tr("enr_prog_stopped",upd=0))
                         return
-                    if state["closed"] or cancel_ev.is_set() or mw_ref.col is not cur_col:
+                    if state["closed"] or cancel_ev.is_set() or generation_stop.is_set() or mw_ref.col is not cur_col:
                         return
                     notes,saved=_selected_changes(notes,lines,originals,pending_gloss)
                     prog_lbl.setText(i18n.tr("fill_saving"))
@@ -2624,6 +2866,20 @@ def build_manual_enrich_dialog(
                             if plan:
                                 key="localize" if row["cache"] else next((k for k,v in plan.get("fmap",{}).items() if v==row["key"]),row["key"])
                                 state["retry_scope"][row["nid"]].discard("audio" if key=="word" else key)
+                    # Carry only untouched, unresolved items. A partial write changes
+                    # the source digest and must be reviewed from a fresh scan.
+                    remaining = [dict(p, gaps=state["retry_scope"][p["nid"]]) for p in plans
+                                 if p["nid"] not in saved and state["retry_scope"].get(p["nid"])]
+                    if remaining:
+                        if len(remaining) < total or any(not row["keep"] for row in lines):
+                            if len(remaining) > 150 and retry_path:
+                                threading.Thread(target=diag.bound(_save_retry), name="AntiemptyRetry",
+                                                 args=(retry_path, checkpoint_scope, remaining, still_selected, state),
+                                                 daemon=True).start()
+                            else:
+                                _save_retry(retry_path, checkpoint_scope, remaining, still_selected, state)
+                    else:
+                        _discard_retry()
                     declined={r["nid"] for r in lines if not r["keep"]}-saved
                     message=i18n.tr("fill_result",n=len(saved),s=len(declined),f=total-len(saved)-len(declined))
                     pbar.hide()
@@ -2639,9 +2895,11 @@ def build_manual_enrich_dialog(
                     if saved and callable(on_done_cb):
                         QTimer.singleShot(0,on_done_cb)
                 except Exception:
+                    diag.warn("enrich.commit", error=True)
                     _failed()
                 finally:
                     if not defer and not state["closed"]:
+                        pbar.hide()
                         _set_running_ui(False)
                         if mw_ref.col is cur_col:
                             _run_scan(force_refresh=True,preserve=True)
@@ -2651,8 +2909,9 @@ def build_manual_enrich_dialog(
             try:
                 _worker()
             except Exception:
+                diag.warn("enrich.manual")
                 _post_main(_failed)
-        threading.Thread(target=_guarded_worker, name="AntiemptyManualEnricher", daemon=True).start()
+        threading.Thread(target=diag.bound(_guarded_worker), name="AntiemptyManualEnricher", daemon=True).start()
 
     def _stop_manual_run() -> None:
         if not state["running"]:
@@ -2660,6 +2919,7 @@ def build_manual_enrich_dialog(
             stop_btn.hide()
             scan_lbl.setText(i18n.tr("enr_prog_stopped", upd=0))
             return
+        _discard_retry()
         state["cancel_ev"].set()
         stop_btn.setEnabled(False)
 
@@ -2680,6 +2940,7 @@ def build_manual_enrich_dialog(
     _run_scan()
     app_theme._polish_input_controls(dlg, app_theme.is_night_mode())
     dlg._sq_refs = {  # type: ignore[attr-defined]
+        "resume_btn": resume_btn,
         "choose_btn": choose_btn,
         "scope_combo": scope_combo,
         "cb_audio": cb_audio,

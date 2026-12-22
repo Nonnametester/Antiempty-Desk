@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import datetime
 import html
 import json
@@ -36,10 +37,12 @@ from aqt.qt import (
 )
 
 if __package__:
+    from . import desk_log as diag
     from . import app_theme, data_store, deck_registry, i18n, languages, proficiency, quick_add, tts_player
 else:
     import app_theme
     import data_store
+    import desk_log as diag
     import deck_registry
     import i18n
     import languages
@@ -439,35 +442,57 @@ def _active_history_path() -> str:
     return data_store.resolve_data_file("quiz_history.json", _HISTORY_PATH, _DEFAULT_HISTORY_PATH)
 
 
-def load_quiz_history() -> list[dict[str, Any]]:
-    """Read saved test history records cleanly from disk."""
-    path = _active_history_path()
-    if not os.path.exists(path):
-        return []
+def _quiz_rows(path):
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        if isinstance(data, list):
-            return [r for r in data if isinstance(r, dict)]
-    except Exception:
-        pass
-    return []
+        with open(path, encoding="utf-8") as fh:
+            data = data_store.read_record_json(fh)
+    except FileNotFoundError:
+        return [], True
+    except (OSError, ValueError, RecursionError):
+        return [], False
+    if not isinstance(data, list):
+        return [], False
+    rows = []
+    for row in data:
+        if not isinstance(row, dict):
+            continue
+        try:
+            if not math.isfinite(float(row.get("ts", 0))):
+                continue
+            int(row["score"])
+            int(row.get("estimated_vocab", 0))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        rows.append(row)
+    return rows, len(rows) == len(data)
+
+
+def load_quiz_history() -> list[dict[str, Any]]:
+    return _quiz_rows(_active_history_path())[0]
 
 
 def save_quiz_record(record: dict[str, Any]) -> list[dict[str, Any]]:
-    """Append record to history JSON (retaining last 100 entries) and return updated list."""
-    history = load_quiz_history()
-    history.append(record)
-    history = history[-100:]
+    """Never publish a filtered projection over a damaged original."""
     path = _active_history_path()
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp_path = f"{path}.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            json.dump(history, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, path)
-    except Exception:
-        pass
+    with data_store.record_guard(path) as acquired:
+        if acquired:
+            return _append_quiz(path, record)
+    app_theme.show_toast(i18n.tr("record_write_error"), period=4500, kind="warn")
+    return _quiz_rows(path)[0]
+
+
+def _append_quiz(path, record):
+    history, intact = _quiz_rows(path)
+    if intact:
+        updated = (history + [record])[-100:]
+        try:
+            data_store.write_record_json(path, updated)
+            return updated
+        except (OSError, TypeError, ValueError):
+            diag.warn("quiz.write", error=True)
+    else:
+        diag.warn("quiz.invalid")
+    app_theme.show_toast(i18n.tr("record_write_error"), period=4500, kind="warn")
     return history
 
 
@@ -475,13 +500,21 @@ def compare_with_history(
     record: dict[str, Any],
     history: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Compare a finished test record against prior same-mode records."""
+    """Compare like-for-like results, stopping at this entry in saved history."""
     mode = str(record.get("mode", ""))
     cur_ts = float(record.get("ts", 0))
-    prior_all = [r for r in history if r is not record and float(r.get("ts", 0)) <= cur_ts]
-    if prior_all and prior_all[-1].get("id") == record.get("id"):
-        prior_all = prior_all[:-1]
-    prior_same = [r for r in prior_all if r.get("mode") == mode]
+    entry_id = record.get("id")
+    prior_same = []
+    for row in history:
+        if row is record or (entry_id and row.get("id") == entry_id):
+            break
+        if float(row.get("ts", 0)) > cur_ts or row.get("mode") != mode:
+            continue
+        if bool(row.get("is_exam")) != bool(record.get("is_exam")):
+            continue
+        if mode != "vocab" and row.get("style") != record.get("style"):
+            continue
+        prior_same.append(row)
 
     prev_score: int | None = int(prior_same[-1]["score"]) if prior_same else None
     cur_score = int(record.get("score", 0))
@@ -2400,6 +2433,8 @@ def build_self_test_dialog(
             if deck_results:
                 proficiency.record_quiz_batch(deck_results, is_exam=is_exam, col=col)
             hist = save_quiz_record(record) if is_recorded else load_quiz_history()
+            if is_recorded and (not hist or hist[-1] is not record):
+                is_recorded = False
         lp = proficiency.compute_learner_profile(col)
         comp = compare_with_history(record, hist)
         state["last_record"] = record if (is_recorded and not defer_practice) else None
@@ -2650,8 +2685,9 @@ def build_self_test_dialog(
             if d_res:
                 proficiency.record_quiz_batch(d_res, is_exam=False, col=col)
             if pending.get("is_recorded") and pending.get("record"):
-                save_quiz_record(pending["record"])
-                state["last_record"] = pending["record"]
+                history = save_quiz_record(pending["record"])
+                if history and history[-1] is pending["record"]:
+                    state["last_record"] = pending["record"]
 
         tagged = _on_tag_missed(silent=True) if want_tag else 0
         scheduled = _on_schedule_missed_tomorrow(silent=True) if want_due else 0

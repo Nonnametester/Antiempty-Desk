@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 import re
 from functools import lru_cache
 
@@ -450,6 +451,10 @@ def syllabify(phrase: str, lang: str = "en") -> list[dict]:
     Returns a list of dicts:
       {"text": str, "is_sep": bool}
     """
+    phrase = unicodedata.normalize("NFC", phrase or "")
+    if lang == "ar":
+        # Keep the vocalized prompt intact in CFG.word. Only base letters need tiles.
+        phrase = re.sub(r"[\u064B-\u065F\u0670\u0640]", "", phrase)
     tokens = re.findall(r"[^\W\d_]+|[\W\d_]+", (phrase or "").strip())
     result: list[dict] = []
     for tok in tokens:

@@ -14,6 +14,7 @@ class PracticeRound:
         self.recovered = set()
         self.last = 0.
         self.errors = {}
+        self.contrast = None
         self.recent = []
         self.problem = ""
 
@@ -22,8 +23,14 @@ class PracticeRound:
 
     def rate(self, did, mode, ease, submitted, result, cid):
         if self.deck and did != self.deck:
+            problem = self.problem
             self.reset()
+            self.problem = problem
+        now = time.monotonic()
+        if now - self.last >= 900:
+            self.recent.clear()
         self.deck = did
+        self.contrast = None
         self.rated += 1
         if mode in ("blind","syllable","context") and (submitted or self.problem or ease==1):
             self.spelled += 1
@@ -32,7 +39,7 @@ class PracticeRound:
             self.problem="listen"
         if self.problem:
             self.errors[self.problem]=self.errors.get(self.problem,0)+1
-        self.last = time.monotonic()
+        self.last = now
         struggled = bool(self.problem or ease in (1,2) or result=="corrected")
         self.recent = self.recent[-5:] + [struggled]
         if struggled:

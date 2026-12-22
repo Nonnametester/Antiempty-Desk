@@ -71,15 +71,18 @@ with tempfile.TemporaryDirectory() as folder:
                             dlg.create_btn.click()
                             wait_idle()
                             print("created",dlg.status.text())
+                            assert "已创建" in dlg.status.text() and "校验通过" in dlg.status.text()
                             path=next(base.glob("*.aedbackup"))
                             with patch.object(QFileDialog,"getOpenFileName",return_value=(str(path),"")):
                                 dlg.inspect_btn.click()
                                 wait_idle()
                                 app.processEvents()
                                 assert dlg.restore_btn.isVisible() and not dlg.busy
+                                assert dlg.status.text().startswith("校验通过")
                                 dlg.grab().save(str(root/"backup_verify.png"))
                                 dlg.restore_btn.click()
                                 wait_idle()
+                                assert "已恢复" in dlg.status.text() and "校验通过" in dlg.status.text()
                                 assert len(list(base.glob('Antiempty-*/collection.anki2')))==1
                             assert not dlg.restore_btn.isVisible()
                         dlg.quick_btn.click()

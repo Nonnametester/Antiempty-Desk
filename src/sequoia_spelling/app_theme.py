@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import cache
 import html
 import json
 import os
@@ -4235,7 +4236,7 @@ QLabel#sqPaymentName {{
   color: {"#dad7d2" if night_mode else "#374459"};
 }}
 QPushButton:focus, QPushButton#sqGhostBtn:focus, QPushButton#sqSoftBtn:focus,
-QListWidget:focus, QTableWidget:focus {{
+QListWidget:focus, QListView#sqVocabulary:focus, QTableWidget:focus {{
   border: 1px solid {p['accent']};
 }}
 QPushButton#sqPrimaryBtn:focus {{
@@ -4650,7 +4651,7 @@ QTabBar::tab:selected {{
   border-color: {p['border']};
   color: {p['accent']};
 }}
-QListWidget {{
+QListWidget, QListView#sqVocabulary {{
   background-color: {p['surf2']};
   color: {p['text']};
   border: 1px solid {p['border']};
@@ -4658,15 +4659,15 @@ QListWidget {{
   padding: 4px;
   outline: 0;
 }}
-QListWidget::item {{
+QListWidget::item, QListView#sqVocabulary::item {{
   padding: 7px 10px;
   border-radius: 7px;
   margin: 1px 0;
 }}
-QListWidget::item:hover {{
+QListWidget::item:hover, QListView#sqVocabulary::item:hover {{
   background-color: {p['hover']};
 }}
-QListWidget::item:selected {{
+QListWidget::item:selected, QListView#sqVocabulary::item:selected {{
   background-color: {p['accent_soft']};
   color: {p['accent']};
 }}
@@ -5002,8 +5003,9 @@ def _get_no_closed_wheel_filter() -> Any:
         return None
 
 
-def _make_combo_item_delegate(combo: Any, night: bool) -> Any:
-    """Create a crisp HiDPI anti-aliased item delegate for QComboBox popups (rounded pill highlight + vector checkmark)."""
+# Cache only Qt types. Each widget keeps its own parent, signals and state.
+@cache
+def _make_combo_item_delegate_type():
     from aqt.qt import (
         QColor,
         QPainter,
@@ -5101,7 +5103,12 @@ def _make_combo_item_delegate(combo: Any, night: bool) -> Any:
 
             painter.restore()
 
-    return _SqComboItemDelegate(combo, night)
+    return _SqComboItemDelegate
+
+
+def _make_combo_item_delegate(combo: Any, night: bool) -> Any:
+    """Create a crisp HiDPI anti-aliased item delegate for QComboBox popups (rounded pill highlight + vector checkmark)."""
+    return _make_combo_item_delegate_type()(combo, night)
 
 
 def _apply_combo_popup_surface(lv: Any, night: bool) -> None:
@@ -5186,135 +5193,141 @@ def compute_combo_popup_min_width(combo: Any, max_width: int = 620) -> int:
         return 0
 
 
+@cache
+def _combo_popup_filter_type():
+    from aqt.qt import (
+        QApplication,
+        QEasingCurve,
+        QEvent,
+        QObject,
+        QPoint,
+        QPropertyAnimation,
+        Qt,
+    )
+
+    def _should_fade() -> bool:
+        try:
+            qapp = QApplication.instance()
+            if qapp is None:
+                return False
+            if str(qapp.platformName() or "").lower() in ("offscreen", "minimal"):
+                return False
+            return bool(qapp.isEffectEnabled(Qt.UIEffect.UI_General))
+        except Exception:
+            return False
+
+    class _SqComboPopupRevealFilter(QObject):
+        def __init__(self, cb: Any, cont: Any) -> None:
+            super().__init__(cont)
+            self._cb = cb
+            self._cont = cont
+            self._gap_applied = False
+            self._anim = QPropertyAnimation(cont, b"windowOpacity", self)
+            self._anim.setDuration(90)
+            self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def _apply_floating_gap(self) -> None:
+            if self._gap_applied:
+                return
+            try:
+                gap = 4
+                cb = self._cb
+                cont = self._cont
+                cb_tl = cb.mapToGlobal(QPoint(0, 0))
+                cb_bl = cb.mapToGlobal(QPoint(0, cb.height()))
+                scr = None
+                if hasattr(cb, "screen"):
+                    scr = cb.screen()
+                if scr is None:
+                    qapp = QApplication.instance()
+                    if qapp is not None and hasattr(qapp, "screenAt"):
+                        scr = qapp.screenAt(cb_tl)
+                    if scr is None and qapp is not None and hasattr(qapp, "primaryScreen"):
+                        scr = qapp.primaryScreen()
+                avail = scr.availableGeometry() if scr is not None else None
+                max_pop_w = (avail.width() - 32) if avail is not None else 620
+                ideal_w = compute_combo_popup_min_width(cb, max_width=min(620, max(240, max_pop_w)))
+                if ideal_w > cont.width():
+                    lv = cb.view() if hasattr(cb, "view") else None
+                    if lv is not None:
+                        lv.setMinimumWidth(ideal_w)
+                    cont.setMinimumWidth(ideal_w)
+                    cont.resize(ideal_w, cont.height())
+                    if avail is not None and cont.x() + ideal_w > avail.right():
+                        nx = max(avail.left() + 8, avail.right() - ideal_w + 1)
+                        cont.move(nx, cont.y())
+                cy = cont.y()
+                ch = cont.height()
+                if cy >= cb_bl.y() - 3:
+                    ny = cy + gap
+                    if avail is not None:
+                        ny = min(ny, avail.bottom() - ch + 1)
+                    if ny > cy:
+                        cont.move(cont.x(), ny)
+                elif cy + ch <= cb_tl.y() + 3:
+                    ny = cy - gap
+                    if avail is not None:
+                        ny = max(ny, avail.top())
+                    if ny < cy:
+                        cont.move(cont.x(), ny)
+                self._gap_applied = True
+            except Exception:
+                pass
+
+        def eventFilter(self, obj: Any, ev: Any) -> bool:
+            try:
+                et = ev.type()
+                if et == QEvent.Type.Show and not ev.spontaneous():
+                    self._apply_floating_gap()
+                    if _should_fade():
+                        try:
+                            self._anim.stop()
+                            cur = float(self._cont.windowOpacity())
+                            if cur >= 0.99:
+                                cur = 0.0
+                                self._cont.setWindowOpacity(0.0)
+                            self._anim.setStartValue(cur)
+                            self._anim.setEndValue(1.0)
+                            self._anim.start()
+                        except Exception:
+                            self._cont.setWindowOpacity(1.0)
+                    else:
+                        self._cont.setWindowOpacity(1.0)
+                elif et == QEvent.Type.Hide:
+                    self._gap_applied = False
+                    try:
+                        self._anim.stop()
+                    except Exception:
+                        pass
+                    if _should_fade():
+                        try:
+                            self._cont.setWindowOpacity(0.0)
+                        except Exception:
+                            pass
+                    else:
+                        try:
+                            self._cont.setWindowOpacity(1.0)
+                        except Exception:
+                            pass
+            except Exception:
+                try:
+                    self._cont.setWindowOpacity(1.0)
+                except Exception:
+                    pass
+            return False
+
+    return _SqComboPopupRevealFilter, _should_fade
+
+
 def _install_combo_popup_reveal(combo: Any, container: Any) -> None:
     """Add auto-fit popup width, 4px floating breathing gap, and smooth whole-card fade-in."""
     if combo is None or container is None or getattr(container, "_sq_popup_reveal_installed", False):
         return
     try:
-        from aqt.qt import (
-            QApplication,
-            QEasingCurve,
-            QEvent,
-            QObject,
-            QPoint,
-            QPropertyAnimation,
-            Qt,
-        )
-
-        def _should_fade() -> bool:
-            try:
-                qapp = QApplication.instance()
-                if qapp is None:
-                    return False
-                if str(qapp.platformName() or "").lower() in ("offscreen", "minimal"):
-                    return False
-                return bool(qapp.isEffectEnabled(Qt.UIEffect.UI_General))
-            except Exception:
-                return False
-
-        class _SqComboPopupRevealFilter(QObject):
-            def __init__(self, cb: Any, cont: Any) -> None:
-                super().__init__(cont)
-                self._cb = cb
-                self._cont = cont
-                self._gap_applied = False
-                self._anim = QPropertyAnimation(cont, b"windowOpacity", self)
-                self._anim.setDuration(90)
-                self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-            def _apply_floating_gap(self) -> None:
-                if self._gap_applied:
-                    return
-                try:
-                    gap = 4
-                    cb = self._cb
-                    cont = self._cont
-                    cb_tl = cb.mapToGlobal(QPoint(0, 0))
-                    cb_bl = cb.mapToGlobal(QPoint(0, cb.height()))
-                    scr = None
-                    if hasattr(cb, "screen"):
-                        scr = cb.screen()
-                    if scr is None:
-                        qapp = QApplication.instance()
-                        if qapp is not None and hasattr(qapp, "screenAt"):
-                            scr = qapp.screenAt(cb_tl)
-                        if scr is None and qapp is not None and hasattr(qapp, "primaryScreen"):
-                            scr = qapp.primaryScreen()
-                    avail = scr.availableGeometry() if scr is not None else None
-                    max_pop_w = (avail.width() - 32) if avail is not None else 620
-                    ideal_w = compute_combo_popup_min_width(cb, max_width=min(620, max(240, max_pop_w)))
-                    if ideal_w > cont.width():
-                        lv = cb.view() if hasattr(cb, "view") else None
-                        if lv is not None:
-                            lv.setMinimumWidth(ideal_w)
-                        cont.setMinimumWidth(ideal_w)
-                        cont.resize(ideal_w, cont.height())
-                        if avail is not None and cont.x() + ideal_w > avail.right():
-                            nx = max(avail.left() + 8, avail.right() - ideal_w + 1)
-                            cont.move(nx, cont.y())
-                    cy = cont.y()
-                    ch = cont.height()
-                    if cy >= cb_bl.y() - 3:
-                        ny = cy + gap
-                        if avail is not None:
-                            ny = min(ny, avail.bottom() - ch + 1)
-                        if ny > cy:
-                            cont.move(cont.x(), ny)
-                    elif cy + ch <= cb_tl.y() + 3:
-                        ny = cy - gap
-                        if avail is not None:
-                            ny = max(ny, avail.top())
-                        if ny < cy:
-                            cont.move(cont.x(), ny)
-                    self._gap_applied = True
-                except Exception:
-                    pass
-
-            def eventFilter(self, obj: Any, ev: Any) -> bool:
-                try:
-                    et = ev.type()
-                    if et == QEvent.Type.Show and not ev.spontaneous():
-                        self._apply_floating_gap()
-                        if _should_fade():
-                            try:
-                                self._anim.stop()
-                                cur = float(self._cont.windowOpacity())
-                                if cur >= 0.99:
-                                    cur = 0.0
-                                    self._cont.setWindowOpacity(0.0)
-                                self._anim.setStartValue(cur)
-                                self._anim.setEndValue(1.0)
-                                self._anim.start()
-                            except Exception:
-                                self._cont.setWindowOpacity(1.0)
-                        else:
-                            self._cont.setWindowOpacity(1.0)
-                    elif et == QEvent.Type.Hide:
-                        self._gap_applied = False
-                        try:
-                            self._anim.stop()
-                        except Exception:
-                            pass
-                        if _should_fade():
-                            try:
-                                self._cont.setWindowOpacity(0.0)
-                            except Exception:
-                                pass
-                        else:
-                            try:
-                                self._cont.setWindowOpacity(1.0)
-                            except Exception:
-                                pass
-                except Exception:
-                    try:
-                        self._cont.setWindowOpacity(1.0)
-                    except Exception:
-                        pass
-                return False
-
-        flt = _SqComboPopupRevealFilter(combo, container)
+        filter_type, should_fade = _combo_popup_filter_type()
+        flt = filter_type(combo, container)
         container.installEventFilter(flt)
-        if _should_fade() and not container.isVisible():
+        if should_fade() and not container.isVisible():
             container.setWindowOpacity(0.0)
         try:
             setattr(container, "_sq_popup_reveal_filter", flt)
@@ -5484,12 +5497,8 @@ def _split_date_tokens(raw_text: str) -> tuple[str, str, str]:
     return digits[:4], digits[4:6], digits[6:8]
 
 
-def create_date_input(initial: str = "", parent: Any = None) -> Any:
-    """Create a locked-structure 3-slot segmented date input (`YYYY - MM - DD`, digits only, max 8 digits).
-
-    Single-digit month/day are allowed (auto-padded on commit). Never shows errors mid-typing:
-    callers validate on `editingFinished` (focus leaving all 3 slots or Enter) or Save/Next.
-    """
+@cache
+def _create_date_input_type():
     from aqt.qt import (
         QApplication,
         QEvent,
@@ -5750,7 +5759,16 @@ def create_date_input(initial: str = "", parent: Any = None) -> Any:
                             return True
             return super().eventFilter(obj, ev)
 
-    return _SqDateInput(initial, parent)
+    return _SqDateInput
+
+
+def create_date_input(initial: str = "", parent: Any = None) -> Any:
+    """Create a locked-structure 3-slot segmented date input (`YYYY - MM - DD`, digits only, max 8 digits).
+
+    Single-digit month/day are allowed (auto-padded on commit). Never shows errors mid-typing:
+    callers validate on `editingFinished` (focus leaving all 3 slots or Enter) or Save/Next.
+    """
+    return _create_date_input_type()(initial, parent)
 
 
 _CAL_WEEKDAYS: dict[str, tuple[str, ...]] = {
@@ -6067,8 +6085,8 @@ def tune_combo(combo: Any, min_chars: int = 10) -> Any:
     return combo
 
 
-def make_vscroll_area(parent: Any = None) -> Any:
-    """Create a frameless vertical-only QScrollArea that locks inner content width to viewport (zero horizontal scroll)."""
+@cache
+def _make_vscroll_area_type():
     from aqt.qt import QFrame, QScrollArea, Qt
 
     class _SqVScrollArea(QScrollArea):
@@ -6088,7 +6106,14 @@ def make_vscroll_area(parent: Any = None) -> Any:
             super().resizeEvent(event)
             self._sync_inner_width()
 
-    sa = _SqVScrollArea(parent)
+    return _SqVScrollArea
+
+
+def make_vscroll_area(parent: Any = None) -> Any:
+    """Create a frameless vertical-only QScrollArea that locks inner content width to viewport (zero horizontal scroll)."""
+    from aqt.qt import QFrame, Qt
+
+    sa = _make_vscroll_area_type()(parent)
     sa.setWidgetResizable(True)
     sa.setFrameShape(QFrame.Shape.NoFrame)
     sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -6096,8 +6121,8 @@ def make_vscroll_area(parent: Any = None) -> Any:
     return sa
 
 
-def make_wrap_checkbox(text: str, parent: Any = None, checked: bool = False) -> Any:
-    """Word-wrapping, zero-overflow, literal-'&'-safe drop-in replacement for QCheckBox."""
+@cache
+def _make_wrap_checkbox_type():
     from aqt.qt import QCheckBox, QHBoxLayout, QLabel, QSizePolicy, QWidget, Qt
 
     class _SqWrapCheckBox(QWidget):
@@ -6159,11 +6184,16 @@ def make_wrap_checkbox(text: str, parent: Any = None, checked: bool = False) -> 
             self._cb.setEnabled(bool(enabled))
             self._lbl.setEnabled(bool(enabled))
 
-    return _SqWrapCheckBox(text, parent, checked)
+    return _SqWrapCheckBox
 
 
-def make_wrap_radio(text: str, parent: Any = None, group: Any = None, checked: bool = False) -> Any:
-    """Word-wrapping, zero-overflow, literal-'&'-safe drop-in replacement for QRadioButton."""
+def make_wrap_checkbox(text: str, parent: Any = None, checked: bool = False) -> Any:
+    """Word-wrapping, zero-overflow, literal-'&'-safe drop-in replacement for QCheckBox."""
+    return _make_wrap_checkbox_type()(text, parent, checked)
+
+
+@cache
+def _make_wrap_radio_type():
     from aqt.qt import QHBoxLayout, QLabel, QRadioButton, QSizePolicy, QWidget, Qt
 
     class _SqWrapRadioButton(QWidget):
@@ -6223,7 +6253,12 @@ def make_wrap_radio(text: str, parent: Any = None, group: Any = None, checked: b
             self._rb.setEnabled(bool(enabled))
             self._lbl.setEnabled(bool(enabled))
 
-    return _SqWrapRadioButton(text, parent, group, checked)
+    return _SqWrapRadioButton
+
+
+def make_wrap_radio(text: str, parent: Any = None, group: Any = None, checked: bool = False) -> Any:
+    """Word-wrapping, zero-overflow, literal-'&'-safe drop-in replacement for QRadioButton."""
+    return _make_wrap_radio_type()(text, parent, group, checked)
 
 
 def _escape_widget_ampersands(root_widget: Any) -> None:
@@ -7323,10 +7358,12 @@ def wrap_bottom_bar_html(body_html: str, label: str | None = None, extra_btn_htm
     return re.sub(r"(<td[^>]*>)(.*?)(</td>)", _repl, body_html, count=1, flags=re.I | re.S)
 
 
-def render_mode_controls(mode: str, *, review: bool = False, smart: bool = False) -> str:
+def render_mode_controls(mode: str, *, review: bool = False, smart: bool = False, reason: str = "") -> str:
     """Select a mode without starting a queue. Menus use the same themed popup as the toolbar."""
     def button(label: str, command: str, active: bool, tip: str, menu: bool = False) -> str:
         attr = ' aria-haspopup="menu"' if menu else ''
+        if command == "smart_here" and smart and reason:
+            attr += f' aria-description="{html.escape(tip)}"'
         if command=="set_mode:context":
             attr += ' data-mode="context"' 
         cls = "sq-seg-btn" + (" active" if active else "") + (" sq-family" if menu else "")
@@ -7337,6 +7374,14 @@ def render_mode_controls(mode: str, *, review: bool = False, smart: bool = False
         active = not smart and mode in modes
         return button(i18n.tr(f"mode_{mode}_short" if active else key), "family:"+key, active,
                       " / ".join(i18n.tr(f"mode_{k}_name") for k in modes), True)
+
+    label = i18n.tr("smart_title")
+    tip = i18n.tr("fp_smart")
+    if review and smart:
+        tip = i18n.tr(f"mode_{mode}_name")
+        if reason:
+            label += " · " + i18n.tr(f"mode_{mode}_short")
+            tip += " — " + i18n.tr(reason)
 
     return (
         '<style>'
@@ -7352,8 +7397,7 @@ def render_mode_controls(mode: str, *, review: bool = False, smart: bool = False
         ':root body .sq-seg button.sq-seg-btn.active[aria-pressed=true],:root body .sq-seg button.sq-seg-btn.active[aria-pressed=true]:hover{background:var(--sq-accent-soft)!important;'
         'color:var(--sq-accent)!important;border-color:transparent!important;box-shadow:none!important}'
         '</style>'
-        + button(i18n.tr("smart_title"), "smart_here" if review else "choose_smart", smart,
-                 i18n.tr(f"mode_{mode}_name") if review and smart else i18n.tr("fp_smart"))
+        + button(label, "smart_here" if review else "choose_smart", smart, tip)
         + family("group_spell", ("syllable", "blind"))
         + button(i18n.tr("mode_context_short"),"set_mode:context",not smart and mode=="context",i18n.tr("mode_context_desc"))
         + button(i18n.tr("mode_shadow_short"), "set_mode:shadow", not smart and mode=="shadow", i18n.tr("mode_shadow_opt"))
@@ -7594,10 +7638,17 @@ def render_hero_home_panel(
         '</div>'
     )
 
+    temp_rem = int(active_temp[2]) if active_temp is not None else 0
     if total_due > 0:
         hero_title = f'<span class="sq-hero-dot"></span>{html.escape(i18n.tr("hero_today_study"))}'
         sub_part = f"{next_deck_label} · " if next_deck_label and not smart else ""
-        hero_sub = html.escape(i18n.tr("hero_today_sub_due", sub_part=sub_part, due=int(total_due)))
+        sub_txt = i18n.tr("hero_today_sub_due", sub_part=sub_part, due=int(total_due))
+        if temp_rem > 0:
+            sub_txt += i18n.tr("hero_today_sub_paused_note", rem=temp_rem)
+        hero_sub = html.escape(sub_txt)
+    elif temp_rem > 0:
+        hero_title = f'<span class="sq-hero-dot"></span>{html.escape(i18n.tr("hero_today_study"))}'
+        hero_sub = html.escape(i18n.tr("hero_paused_only_sub", rem=temp_rem))
     else:
         hero_title = f'<span class="sq-hero-badge-ok">{svg_icon("check", 13)}</span>{html.escape(i18n.tr("hero_done_title"))}'
         if mistake_cnt > 0:

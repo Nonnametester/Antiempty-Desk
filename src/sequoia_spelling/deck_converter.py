@@ -14,6 +14,7 @@ Supports zero-dependency pure-Python parsing for:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import csv
 import html
 import io
@@ -23,6 +24,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import unicodedata
 import time
 import xml.etree.ElementTree as ET
 import zipfile
@@ -1267,7 +1269,17 @@ def parse_deck_file(file_path: str) -> ConversionResult:
                     if not bn or bn.startswith(".") or "__MACOSX" in info.filename:
                         continue
                     dst = os.path.join(temp_dir, bn)
-                    with zf.open(info, "r") as src_f, open(dst, "wb") as dst_f:
+                    # Extraction flattens subdirectories. Do not silently replace an earlier file.
+                    if os.path.exists(dst):
+                        with zf.open(info, "r") as src_f, open(dst, "rb") as old:
+                            while True:
+                                block = src_f.read(65536)
+                                if block != old.read(65536):
+                                    raise MediaConflict()
+                                if not block:
+                                    break
+                        continue
+                    with zf.open(info, "r") as src_f, open(dst, "xb") as dst_f:
                         shutil.copyfileobj(src_f, dst_f)
             # Collect bundled media files + find primary deck file inside ZIP
             candidates: list[str] = []
@@ -1345,7 +1357,8 @@ def parse_deck_file(file_path: str) -> ConversionResult:
             for ref in (ent.audio, ent.image):
                 a_ref, i_ref = _extract_media_refs(ref)
                 for fn in (a_ref, i_ref):
-                    if fn and fn not in media_files:
+                    if (fn and fn not in media_files and os.path.basename(fn) == fn
+                            and ":" not in fn and fn not in (".", "..")):
                         cand = os.path.join(src_dir, fn)
                         if os.path.isfile(cand):
                             media_files[fn] = cand
@@ -1360,8 +1373,8 @@ def parse_deck_file(file_path: str) -> ConversionResult:
             deck_name=stem,
             entries=[],
             media_files={},
-            error_key="conv_err_parse_failed",
-            error_detail=str(exc),
+            error_key="conv_bundle_conflict" if isinstance(exc, MediaConflict) else "conv_err_parse_failed",
+            error_detail="" if isinstance(exc, MediaConflict) else str(exc),
         )
 
     if not entries:
@@ -1445,6 +1458,72 @@ def _apply_swap(entry: ConvertedEntry, swap_sides: bool) -> ConvertedEntry:
     )
 
 
+class MediaConflict(OSError):
+    """Importing would bind a note to other media with the same name."""
+
+
+def _same_media(first, second):
+    if os.path.getsize(first) != os.path.getsize(second):
+        return False
+    with open(first, "rb") as left, open(second, "rb") as right:
+        while True:
+            chunk = left.read(65536)
+            if chunk != right.read(65536):
+                return False
+            if not chunk:
+                return True
+
+
+def _repeated_rows(entries, swap_sides):
+    """Count extra occurrences in this file. Preserve case and all import rows."""
+    seen = set()
+    repeats = 0
+    for entry in entries:
+        word = entry.meaning if swap_sides and entry.meaning else entry.word
+        key = unicodedata.normalize("NFC", word.strip())
+        if not key:
+            continue
+        if key in seen:
+            repeats += 1
+        else:
+            seen.add(key)
+    return repeats
+
+
+def _copy_import_media(directory, files):
+    """Publish each complete file before creating notes. Keep existing media."""
+    if not directory or not os.path.isdir(directory):
+        raise OSError("missing media directory")
+    pending = []
+    for name, source in files.items():
+        target = os.path.join(directory, os.path.basename(name))
+        if not source or not os.path.isfile(source) or not os.path.getsize(source):
+            raise OSError("missing import media")
+        if os.path.exists(target):
+            if not os.path.isfile(target) or not _same_media(source, target):
+                raise MediaConflict()
+            continue
+        pending.append((source, target))
+    for source, target in pending:
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False, suffix=".tmp") as tmp:
+            staging = tmp.name
+        try:
+            shutil.copy2(source, staging)
+            if not _same_media(source, staging):
+                raise OSError("incomplete import media")
+            # Windows rename refuses an existing destination, even if a second
+            # importer created it after the initial check.
+            if os.name == "nt":
+                os.rename(staging, target)
+            else:
+                os.link(staging, target)
+        finally:
+            try:
+                os.unlink(staging)
+            except FileNotFoundError:
+                pass
+
+
 def import_converted_entries_to_col(
     col: Any,
     entries: list[ConvertedEntry],
@@ -1456,24 +1535,12 @@ def import_converted_entries_to_col(
     if col is None or not entries:
         return 0, 0, 0
     clean_deck = str(deck_name or "Imported Deck").strip() or "Imported Deck"
+    if media_files:
+        _copy_import_media(col.media.dir(), media_files)
     did = int(col.decks.id(clean_deck))
     model = _ensure_converter_model(col)
     model["did"] = did
     col.models.save(model)
-
-    # Copy any accompanying audio/image files into collection.media
-    if media_files:
-        media_dir = col.media.dir() or ""
-        if media_dir and os.path.isdir(media_dir):
-            for bn, src_p in media_files.items():
-                if not src_p or not os.path.isfile(src_p):
-                    continue
-                dst_p = os.path.join(media_dir, os.path.basename(bn))
-                if not os.path.isfile(dst_p) or os.path.getsize(dst_p) == 0:
-                    try:
-                        shutil.copy2(src_p, dst_p)
-                    except Exception:
-                        pass
 
     added = 0
     skipped = 0
@@ -1502,6 +1569,22 @@ def import_converted_entries_to_col(
     return did, added, skipped
 
 
+@contextmanager
+def _export_target(out_path):
+    """Publish only after the encoder and the file have both closed successfully."""
+    target = os.path.abspath(out_path)
+    with tempfile.NamedTemporaryFile(dir=os.path.dirname(target), suffix=".tmp", delete=False) as tmp:
+        staging = tmp.name
+    try:
+        yield staging
+        os.replace(staging, target)
+    finally:
+        try:
+            os.unlink(staging)
+        except FileNotFoundError:
+            pass
+
+
 def export_entries_to_csv(
     entries: list[ConvertedEntry],
     out_path: str,
@@ -1509,7 +1592,7 @@ def export_entries_to_csv(
 ) -> int:
     """Export ConvertedEntry items to a clean UTF-8 BOM CSV file."""
     count = 0
-    with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
+    with _export_target(out_path) as staging, open(staging, "w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["Word", "Meaning", "Phonetic", "Example", "ExampleTranslation", "Audio", "Tags"])
         for raw_ent in entries:
@@ -1648,6 +1731,7 @@ def export_entries_to_apkg(
     tmp_dir = tempfile.mkdtemp(prefix="sq_apkg_build_")
     db_path = os.path.join(tmp_dir, "collection.anki2")
     written = 0
+    con = None
     try:
         con = sqlite3.connect(db_path)
         cur = con.cursor()
@@ -1725,23 +1809,28 @@ def export_entries_to_apkg(
 
         con.commit()
         con.close()
+        con = None
 
         media_map: dict[str, str] = {}
         media_items: list[tuple[str, str]] = []
         if media_files:
             m_idx = 0
             for bn, src_p in media_files.items():
-                if src_p and os.path.isfile(src_p):
-                    media_map[str(m_idx)] = os.path.basename(bn)
-                    media_items.append((str(m_idx), src_p))
-                    m_idx += 1
+                if not src_p or not os.path.isfile(src_p) or not os.path.getsize(src_p):
+                    raise OSError("missing export media")
+                media_map[str(m_idx)] = os.path.basename(bn)
+                media_items.append((str(m_idx), src_p))
+                m_idx += 1
 
-        with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        with _export_target(out_path) as staging, zipfile.ZipFile(
+                staging, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.write(db_path, "collection.anki2")
             zf.writestr("media", json.dumps(media_map, ensure_ascii=False))
             for arc_idx, src_p in media_items:
                 zf.write(src_p, arc_idx)
     finally:
+        if con is not None:
+            con.close()
         shutil.rmtree(tmp_dir, ignore_errors=True)
     return written
 
@@ -1873,6 +1962,8 @@ def build_deck_converter_dialog(
         if isinstance(old, ConversionResult):
             old.cleanup()
         state["result"] = None
+        state.pop("preview_collection", None)
+        state.pop("media_conflict", None)
 
     def _refresh_preview() -> None:
         res: ConversionResult | None = state.get("result")
@@ -1883,6 +1974,19 @@ def build_deck_converter_dialog(
             import_now_btn.setEnabled(False)
             return
         swap = swap_cb.isChecked()
+        repeated = _repeated_rows(res.entries, swap)
+        status = i18n.tr("conv_status_ready", fmt=res.format_label, n=len(res.entries), m=len(res.media_files))
+        if repeated:
+            status += "\n" + i18n.tr("conv_repeated_rows", n=repeated)
+        current = getattr(mw_ref, "col", None)
+        stale = current is not state.get("preview_collection")
+        if stale:
+            status = i18n.tr("conv_collection_changed")
+        elif state.get("media_conflict"):
+            status = i18n.tr("conv_media_conflict")
+        level = "err" if stale or state.get("media_conflict") else "ok"
+        status_lbl.setStyleSheet(f"color: {app_theme.status_color(level)}; font-weight: 600;")
+        status_lbl.setText(status)
         shown = res.entries[:40]
         preview_tbl.setRowCount(len(shown))
         for r_i, raw_e in enumerate(shown):
@@ -1894,7 +1998,7 @@ def build_deck_converter_dialog(
             preview_tbl.setItem(r_i, 3, QTableWidgetItem(ex_txt))
         export_csv_btn.setEnabled(True)
         export_apkg_btn.setEnabled(True)
-        import_now_btn.setEnabled(getattr(mw_ref, "col", None) is not None)
+        import_now_btn.setEnabled(current is not None and not stale)
 
     def _load_file(fp: str) -> None:
         if not fp or not os.path.isfile(fp):
@@ -1913,19 +2017,12 @@ def build_deck_converter_dialog(
             if res.error_detail:
                 msg = f"{msg} ({res.error_detail})"
             status_lbl.setText(msg)
+            res.cleanup()
             _refresh_preview()
             return
         state["result"] = res
+        state["preview_collection"] = getattr(mw_ref, "col", None)
         deck_edit.setText(res.deck_name)
-        status_lbl.setStyleSheet(f"color: {app_theme.status_color('ok')}; font-weight: 600;")
-        status_lbl.setText(
-            i18n.tr(
-                "conv_status_ready",
-                fmt=res.format_label,
-                n=len(res.entries),
-                m=len(res.media_files),
-            )
-        )
         _refresh_preview()
 
     def _on_pick() -> None:
@@ -1937,7 +2034,14 @@ def build_deck_converter_dialog(
     def _on_import_now() -> None:
         res: ConversionResult | None = state.get("result")
         cur_col = getattr(mw_ref, "col", None)
-        if res is None or not res.entries or cur_col is None:
+        if res is None or not res.entries:
+            return
+        if cur_col is None or cur_col is not state.get("preview_collection"):
+            message = i18n.tr("conv_collection_changed")
+            status_lbl.setStyleSheet(f"color: {app_theme.status_color('err')}; font-weight: 600;")
+            status_lbl.setText(message)
+            import_now_btn.setEnabled(False)
+            app_theme.show_toast(message, period=5500, kind="warn", parent=dlg)
             return
         pre_nids: set[int] | None = None
         try:
@@ -1945,13 +2049,23 @@ def build_deck_converter_dialog(
         except Exception:
             pre_nids = None
         dname = deck_edit.text().strip() or res.deck_name
-        _did, added, _skipped = import_converted_entries_to_col(
-            cur_col,
-            res.entries,
-            dname,
-            media_files=res.media_files,
-            swap_sides=swap_cb.isChecked(),
-        )
+        try:
+            _did, added, _skipped = import_converted_entries_to_col(
+                cur_col,
+                res.entries,
+                dname,
+                media_files=res.media_files,
+                swap_sides=swap_cb.isChecked(),
+            )
+        except MediaConflict:
+            state["media_conflict"] = True
+            status_lbl.setStyleSheet(f"color: {app_theme.status_color('err')}; font-weight: 600;")
+            status_lbl.setText(i18n.tr("conv_media_conflict"))
+            return
+        except OSError:
+            app_theme.show_toast(i18n.tr("conv_import_io_error"), period=5500,
+                                 kind="warn", parent=mw_ref or dlg)
+            return
         app_theme.show_toast(
             i18n.tr("conv_import_ok", fmt=res.format_label, n=added, deck=dname),
             period=3400,
@@ -1976,7 +2090,11 @@ def build_deck_converter_dialog(
             return
         if not out_p.lower().endswith(".apkg"):
             out_p += ".apkg"
-        n = export_entries_to_apkg(res.entries, out_p, dname, media_files=res.media_files, swap_sides=swap_cb.isChecked())
+        try:
+            n = export_entries_to_apkg(res.entries, out_p, dname, media_files=res.media_files, swap_sides=swap_cb.isChecked())
+        except (OSError, sqlite3.Error, csv.Error, UnicodeError, zipfile.LargeZipFile):
+            app_theme.show_toast(i18n.tr("conv_export_failed"), period=5500, kind="warn", parent=dlg)
+            return
         app_theme.show_toast(i18n.tr("conv_export_ok", n=n, path=os.path.basename(out_p)), period=3000, kind="success", parent=dlg)
 
     def _on_export_csv() -> None:
@@ -1990,7 +2108,11 @@ def build_deck_converter_dialog(
             return
         if not out_p.lower().endswith(".csv"):
             out_p += ".csv"
-        n = export_entries_to_csv(res.entries, out_p, swap_sides=swap_cb.isChecked())
+        try:
+            n = export_entries_to_csv(res.entries, out_p, swap_sides=swap_cb.isChecked())
+        except (OSError, sqlite3.Error, csv.Error, UnicodeError, zipfile.LargeZipFile):
+            app_theme.show_toast(i18n.tr("conv_export_failed"), period=5500, kind="warn", parent=dlg)
+            return
         app_theme.show_toast(i18n.tr("conv_export_ok", n=n, path=os.path.basename(out_p)), period=3000, kind="success", parent=dlg)
 
     qconnect(pick_btn.clicked, _on_pick)

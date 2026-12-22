@@ -8,8 +8,10 @@ from zipfile import BadZipFile
 from aqt.qt import (QDialog, QFileDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton,
                     Qt, QVBoxLayout, qconnect)
 if __package__:
+    from . import desk_log as diag
     from . import app_theme, i18n, snapshots
 else:
+    import desk_log as diag
     import app_theme
     import i18n
     import snapshots
@@ -100,7 +102,7 @@ class BackupDialog(QDialog):
         self.close_btn.setEnabled(True)
         self.restore_btn.setVisible(not busy and self.archive is not None)
 
-    def _start(self, task, path=None, *, verify=False, quick=False):
+    def _start(self, task, path=None, *, verify=False, quick=False, restoring=False):
         if self.busy:
             return
         if self.host.col is not self.collection or Path(self.host.pm.profileFolder()).resolve() != self.profile:
@@ -116,6 +118,7 @@ class BackupDialog(QDialog):
         if quick:
             self.close_btn.setEnabled(False)
 
+        @diag.bound
         def done(future):
             display_path = False
             try:
@@ -128,15 +131,22 @@ class BackupDialog(QDialog):
                     display_path = True
                     if verify:
                         self.archive = path
+                    else:
+                        message = i18n.tr("snap_restored") if restoring else i18n.tr("snap_created")
+                        text = message + "\n" + text
             except snapshots.SnapshotError as err:
+                if str(err) != "snap_cancelled":
+                    diag.warn("backup.operation")
                 key = str(err)
                 if key == "snap_exists":
                     key = "snap_location"
                 text = i18n.tr(key if key in ("snap_invalid", "snap_space", "snap_location",
                                                 "snap_changed", "snap_cancelled") else "snap_error")
             except (BadZipFile, ValueError, KeyError):
+                diag.warn("backup.invalid")
                 text = i18n.tr("snap_invalid")
             except Exception:
+                diag.warn("backup.worker", error=True)
                 text = i18n.tr("snap_error")
             try:
                 self._set_busy(False)
@@ -154,6 +164,7 @@ class BackupDialog(QDialog):
         try:
             self.host.taskman.run_in_background(task, done, uses_collection=True)
         except Exception:
+            diag.warn("backup.dispatch", error=True)
             self._set_busy(False)
             self.status.setText(i18n.tr("snap_error"))
 
@@ -186,4 +197,4 @@ class BackupDialog(QDialog):
         folder = QFileDialog.getExistingDirectory(self, i18n.tr("snap_restore"))
         if folder:
             target = Path(folder) / datetime.now().strftime("Antiempty-%Y%m%d-%H%M%S")
-            self._start(lambda: snapshots.restore_copy(source, target, self.profile, self._tick), target)
+            self._start(lambda: snapshots.restore_copy(source, target, self.profile, self._tick), target, restoring=True)

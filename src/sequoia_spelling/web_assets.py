@@ -418,9 +418,18 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   justify-content: center;
   margin: 10px 0 4px;
 }
+.sq-info-slot.peeking {
+  height: auto;
+  min-height: 32px;
+}
+.sq-info-slot.peeking .sq-meta-caption { position: absolute; }
 .sq-shadow-word {
   position: absolute;
   inset: 0;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -434,6 +443,7 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
   transition: opacity 0.15s ease, transform 0.15s ease;
 }
 .sq-shadow-word.visible {
+  position: relative;
   opacity: 1;
   transform: translateY(0);
 }
@@ -484,6 +494,10 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
 }
 .sq-syl-group {
   display: inline-flex;
+  box-sizing: border-box;
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 5px;
   padding: 6px 8px;
@@ -572,8 +586,8 @@ button[class^="sq-"]:active, button[class*=" sq-"]:active,
 .sq-recalling .sq-ghost { display: none; }
 .sq-recalling .sq-tile.sq-cur.has-ghost::after { display: block; }
 .sq-ghost {
-  color: var(--sq-faint);
-  opacity: 0.55;
+  color: var(--sq-muted);
+  opacity: 1;
   font-weight: 600;
 }
 @keyframes sqShake {
@@ -1332,7 +1346,10 @@ def inject_front_ui(
 
 
     event = f"sequoia:question:{int(cfg['_question_epoch'])}:" if "_question_epoch" in cfg else "sequoia:"
-    switcher = app_theme.render_mode_controls(mode, review=True, smart=bool(cfg.get("_smart_active")))
+    switcher = app_theme.render_mode_controls(
+        mode, review=True, smart=bool(cfg.get("_smart_active")),
+        reason=cfg.get("_smart_reason", "") if mode == cfg.get("mode") else "",
+    )
     if mode == "off":
         sound = ""
         if not has_card_audio:
@@ -1649,7 +1666,10 @@ def inject_front_ui(
     soundEnabled = !soundEnabled;
   }};
 
+  let replayRequested = false;
   window._sqReplay = function() {{
+    if (!panelEl.isConnected) return;
+    replayRequested = true;
     if (audioBtn) {{
       audioBtn.classList.add("sq-pulse");
       setTimeout(() => audioBtn.classList.remove("sq-pulse"), 260);
@@ -1664,12 +1684,12 @@ def inject_front_ui(
 
   if (CFG.autoAudio && !CFG.hasCardAudio && CFG.mode !== "context") {{
     setTimeout(() => {{
-      if (panelEl.isConnected && !isPassed && !hadMistake) pycmd(CFG.ttsCmd || ("sequoia:speak_sentence:" + (CFG.lang || "en") + ":" + encodeURIComponent(CFG.word || "")));
+      if (panelEl.isConnected && !replayRequested && !isPassed && !hadMistake) pycmd(CFG.ttsCmd || ("sequoia:speak_sentence:" + (CFG.lang || "en") + ":" + encodeURIComponent(CFG.word || "")));
     }}, 150);
   }}
 
   function stripToLetters(s) {{
-    const cleaned = (s || "").replace(/[\\u0300\\u0301\\u064B-\\u065F\\u0670\\u0640]/g, "");
+    const cleaned = (s || "").normalize("NFC").replace(/[\\u0300\\u0301\\u064B-\\u065F\\u0670\\u0640]/g, "");
     try {{
       return cleaned.replace(/[^\\p{{L}}]/gu, "");
     }} catch (err) {{
@@ -1687,7 +1707,7 @@ def inject_front_ui(
   }}
 
   function normMatch(s) {{
-    var str = (s || "").toLowerCase();
+    var str = (s || "").normalize("NFC").toLowerCase();
     if (CFG.lang === "ar") {{
       str = str.replace(/[\\u064B-\\u065F\\u0670\\u0640]/g, "");
       if (CFG.lenientAccents) {{
@@ -1782,7 +1802,16 @@ def inject_front_ui(
     if (panelEl.isConnected && epoch === {int(cfg.get("_question_epoch",0))} && !isComposing) askReveal();
   }};
   input.addEventListener("input", dismissPending);
-  input.addEventListener("keydown", e => {{ if (e.key === "Escape") dismissPending(); }});
+  // Keep candidate selection inside the IME. Some Windows keyboards omit
+  // isComposing on held keys. Allow the default action, but not review shortcuts.
+  input.addEventListener("keydown", e => {{
+    if ((isComposing || e.isComposing || e.keyCode === 229) &&
+        (e.key === "Enter" || e.key === " " || e.key === "Escape")) {{
+      e.stopImmediatePropagation();
+      return;
+    }}
+    if (e.key === "Escape") dismissPending();
+  }});
   let resultSent = false;
   let effort = 0;
   function noteEffort(cost) {{
@@ -1851,6 +1880,7 @@ def inject_front_ui(
   }}
 
   function renderColoredSyllablesHtml() {{
+    if (CFG.lang === "ar") return '<bdi dir="rtl">' + escHtml(CFG.word) + '</bdi>';
     let sylIdx = 0;
     let firstInWord = true;
     const chunks = [];
@@ -2007,7 +2037,7 @@ def inject_front_ui(
         sylColor++;
         const startIdx = letters.length;
 
-        for (const ch of tok.text) {{
+        for (const ch of stripToLetters(tok.text)) {{
           const tile = document.createElement("div");
           tile.className = "sq-tile";
           if (CFG.mode === "shadow") {{
@@ -2029,13 +2059,16 @@ def inject_front_ui(
     let typedChars = [];
     let consecErrors = 0;
 
+    let highlighted = -1, doneGroups = 0;
     function updateCursor(idx) {{
-      tileEls.forEach((el, i) => {{
-        el.classList.toggle("sq-cur", i === idx && !isPassed);
-      }});
-      groupMeta.forEach((g) => {{
-        g.el.classList.toggle("sq-syl-done", idx >= g.endIdx && !isPassed);
-      }});
+      // Each edit only crosses the current tile and adjacent syllable boundaries.
+      tileEls[highlighted]?.classList.remove("sq-cur");
+      highlighted = isPassed ? -1 : idx;
+      tileEls[highlighted]?.classList.add("sq-cur");
+      while (doneGroups && groupMeta[doneGroups-1].endIdx > highlighted)
+        groupMeta[--doneGroups].el.classList.remove("sq-syl-done");
+      while (doneGroups < groupMeta.length && groupMeta[doneGroups].endIdx <= highlighted)
+        groupMeta[doneGroups++].el.classList.add("sq-syl-done");
     }}
 
     function resetTilesForRound2() {{
@@ -2142,8 +2175,9 @@ def inject_front_ui(
         return;
       }}
       const val = input.value;
-      if (val.length > typedChars.length) {{
-        const added = stripToLetters(val.slice(typedChars.length));
+      const prefix = typedChars.join("");
+      if (val.startsWith(prefix) && val.length > prefix.length) {{
+        const added = stripToLetters(val.slice(prefix.length));
         for (const ch of added) {{
           processChar(ch);
         }}
@@ -2258,6 +2292,7 @@ def inject_front_ui(
 
     input.addEventListener("keydown", (e) => {{
       if (isComposing || e.isComposing || e.keyCode === 229) return;
+      if (e.repeat && ["Enter", " ", "Tab", "F1"].includes(e.key) && (e.key !== " " || isPassed || !input.value)) {{ e.preventDefault(); return; }}
       if (e.key === "Tab") {{
         e.preventDefault();
         window._sqReplay();
@@ -2544,7 +2579,8 @@ def inject_back_ui(
         if last_result == "mastered":
             badges.append(f'<span class="sq-res-badge sq-res-mastered">{html.escape(i18n.tr("card_res_mastered"))}</span>')
         elif last_result == "pass":
-            badges.append(f'<span class="sq-res-badge sq-res-pass">{html.escape(i18n.tr("card_res_pass"))}</span>')
+            label = i18n.tr("card_res_copy") if cfg.get("mode") == "shadow" else i18n.tr("card_res_pass")
+            badges.append(f'<span class="sq-res-badge sq-res-pass">{html.escape(label)}</span>')
         elif last_result == "corrected":
             badges.append(f'<span class="sq-res-badge sq-res-corr">{html.escape(i18n.tr("card_res_corr"))}</span>')
             if not cfg.get("_proposed_grade"):
@@ -2553,6 +2589,26 @@ def inject_back_ui(
         right_html = f'<div style="display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;">{"".join(badges)}</div>' if badges else ""
         bar = f'<div class="sq-back-bar">{syl_part}{right_html}</div>'
 
+    if cfg.get("_contrast"):
+        peer = cfg["_contrast"]
+        gloss = cfg.get("_contrast_gloss", "")
+        detail = ""
+        if gloss:
+            # Only split simple Latin text. Preserve Arabic shaping and combining marks.
+            label = html.escape(peer)
+            if peer.isascii() and word.isascii() and peer.isalpha() and word.isalpha():
+                from difflib import SequenceMatcher
+                chunks = []
+                for op, left, right, _, _ in SequenceMatcher(None, peer.lower(), word.lower()).get_opcodes():
+                    chunk = html.escape(peer[left:right])
+                    if chunk:
+                        chunks.append(chunk if op == "equal" else f'<strong style="text-decoration:underline">{chunk}</strong>')
+                label = "".join(chunks)
+            detail = (f'<bdi style="flex-basis:100%;font-size:.9em;overflow-wrap:anywhere">\u2068'
+                      f'{label}\u2069 · {html.escape(gloss)}</bdi>')
+        bar += (f'<div class="sq-back-bar sq-contrast"><span>{html.escape(i18n.tr("err_confuse"))}</span>'
+                f'<span dir="ltr" style="overflow-wrap:anywhere"><s><bdi>{html.escape(cfg["_contrast"])}</bdi></s>'
+                f' → <strong><bdi>{html.escape(word)}</bdi></strong></span>{detail}</div>')
     loc_block = _render_localized_gloss_block(
         localized_meaning=localized_meaning,
         localized_example_tr=localized_example_tr,

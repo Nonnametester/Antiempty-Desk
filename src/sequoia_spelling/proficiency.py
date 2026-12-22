@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from functools import wraps
+from contextvars import ContextVar
 import math
 import os
 import re
@@ -10,8 +12,10 @@ import time
 from typing import Any
 
 if __package__:
+    from . import desk_log as diag
     from . import data_store, deck_registry, i18n, languages
 else:
+    import desk_log as diag
     import data_store
     import deck_registry
     import i18n
@@ -20,7 +24,7 @@ else:
 _DEFAULT_PROFICIENCY_PATH = os.path.join(os.path.dirname(__file__), "proficiency.json")
 _PROFICIENCY_PATH = _DEFAULT_PROFICIENCY_PATH
 _cache_path: str = ""
-_cache_mtime: float = -1.0
+_cache_mtime: tuple[int, int, int, int] | None = None
 _cache_data: dict[str, Any] | None = None
 
 _IRREGULAR_PATTERNS: tuple[tuple[str, float], ...] = (
@@ -42,30 +46,93 @@ def _empty_store() -> dict[str, Any]:
     }
 
 
+def invalidate_profile_cache():
+    global _cache_data, _cache_path, _cache_mtime
+    _cache_data = None
+    _cache_path = ""
+    _cache_mtime = None
+
+
 def _active_proficiency_path() -> str:
     return data_store.resolve_data_file("proficiency.json", _PROFICIENCY_PATH, _DEFAULT_PROFICIENCY_PATH)
+
+
+class _UnreadableProfile(dict):
+    """Allow display defaults without overwriting an unreadable profile."""
+
+
+_transaction_path = ContextVar("mastery_path", default=None)
+
+
+def _serialized_event(fn):
+    @wraps(fn)
+    def guarded(*args, **kwargs):
+        path = _active_proficiency_path()
+        with data_store.record_guard(path) as acquired:
+            if acquired:
+                token = _transaction_path.set(path)
+                try:
+                    return fn(*args, **kwargs)
+                except Exception:
+                    invalidate_profile_cache()
+                    raise
+                finally:
+                    _transaction_path.reset(token)
+        return _commit_observations(_UnreadableProfile())
+
+    return guarded
+
+
+def _validate_scores(record):
+    for key in ("r", "s", "l", "ts_r", "ts_s", "ts_l", "attempt_at", "independent_at"):
+        if key in record and not math.isfinite(float(record[key])):
+            raise ValueError("invalid mastery value")
+    for key in ("obs_r", "obs_s", "obs_l", "err_r", "err_s", "err_l"):
+        if key in record:
+            int(record[key])
 
 
 def load_proficiency() -> dict[str, Any]:
     """Load persisted 3D word proficiency profile with mtime caching."""
     global _cache_path, _cache_mtime, _cache_data
     base = _empty_store()
-    path = _active_proficiency_path()
-    if not os.path.exists(path):
-        _cache_path = path
-        _cache_mtime = -1.0
-        _cache_data = None
-        return base
+    path = _transaction_path.get() or _active_proficiency_path()
     try:
-        mtime = float(os.path.getmtime(path))
+        mtime = data_store._file_stamp(path)
+        if mtime is None:
+            invalidate_profile_cache()
+            return base
         if _cache_data is not None and _cache_path == path and mtime == _cache_mtime:
             return _cache_data
         with open(path, "r", encoding="utf-8") as fh:
-            raw = json.load(fh)
-        if not isinstance(raw, dict):
-            return base
+            raw = data_store.read_record_json(fh)
+        if (not isinstance(raw, dict) or not isinstance(raw.get("words", {}), dict)
+                or type(raw.get("version", 1)) is not int or raw.get("version", 1) != 1):
+            diag.warn("mastery.invalid")
+            return _UnreadableProfile(base)
         if isinstance(raw.get("words"), dict):
-            base["words"] = raw["words"]
+            words = raw["words"]
+            if any(not isinstance(item, dict) for item in words.values()):
+                base["words"] = {k:v for k,v in words.items() if isinstance(v,dict)}
+                diag.warn("mastery.invalid")
+                return _UnreadableProfile(base)
+            for item in words.values():
+                decks = item.get("decks", {})
+                if not isinstance(decks, dict) or any(
+                    not isinstance(d, dict) or not isinstance(d.get("cards", {}), dict)
+                    or any(not isinstance(c, dict) for c in d.get("cards", {}).values())
+                    for d in decks.values()
+                ):
+                    diag.warn("mastery.invalid")
+                    return _UnreadableProfile(base)
+                _validate_scores(item)
+                for deck in decks.values():
+                    _validate_scores(deck)
+                    for card in deck.get("cards", {}).values():
+                        _validate_scores(card)
+            base["words"] = words
+        if "version" in raw:
+            base["version"] = raw["version"]
         # Optional evidence is validated separately so an old or malformed window
         # cannot invalidate the user's existing mastery records.
         for field in ("attempts", "language_cal", "task_history", "delayed"):
@@ -84,36 +151,65 @@ def load_proficiency() -> dict[str, Any]:
                              for key,items in groups.items() if key in valid and isinstance(items,dict)}
                 base.setdefault(field, {})[lang] = clean
         if isinstance(raw.get("phrases"), dict):
+            int(raw["phrases"].get("count", 0))
+            if not math.isfinite(float(raw["phrases"].get("good", 0))):
+                raise ValueError("invalid phrase count")
             base["phrases"].update(raw["phrases"])
         if isinstance(raw.get("cal"), dict):
             for k in ("r_to_l", "r_to_s", "s_to_l"):
                 if k in raw["cal"]:
-                    base["cal"][k] = float(raw["cal"][k])
+                    try:
+                        value = float(raw["cal"][k])
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                    if .65 <= value <= 1.35:
+                        base["cal"][k] = value
         if isinstance(raw.get("last_advice"), dict):
             base["last_advice"].update(raw["last_advice"])
         _cache_path = path
         _cache_mtime = mtime
         _cache_data = base
     except Exception:
-        pass
+        diag.warn("mastery.read")
+        return _UnreadableProfile(base)
     return base
 
 
-def save_proficiency(data: dict[str, Any]) -> None:
-    """Persist 3D word proficiency profile cleanly and refresh mtime cache."""
+def save_proficiency(data: dict[str, Any]) -> bool:
+    """Keep the last committed profile authoritative if saving fails."""
     global _cache_path, _cache_mtime, _cache_data
-    path = _active_proficiency_path()
+    if isinstance(data, _UnreadableProfile):
+        return False
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp_path = f"{path}.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
-        os.replace(tmp_path, path)
+        path = _active_proficiency_path()
+        if _transaction_path.get() not in (None, path):
+            raise OSError("profile changed")
+        data_store.write_record_json(path, data)
         _cache_path = path
-        _cache_mtime = float(os.path.getmtime(path))
+        try:
+            _cache_mtime = data_store._file_stamp(path)
+        except OSError:
+            invalidate_profile_cache()
+            return True
         _cache_data = data
-    except Exception:
-        pass
+        return True
+    except (OSError, TypeError, ValueError):
+        diag.warn("mastery.write", error=True)
+        _cache_data = None
+        return False
+
+
+def _commit_observations(data):
+    if save_proficiency(data):
+        return data
+    # Reload after a failed write so an unsaved observation cannot affect the next task.
+    if __package__:
+        try:
+            from . import _toast
+            _toast(i18n.tr("record_write_error"), period=4500, kind="warn")
+        except Exception:
+            pass
+    return load_proficiency()
 
 
 def fsrs_retrievability(elapsed_days: float, stability: float, decay: float = 0.154) -> float:
@@ -243,6 +339,57 @@ def _local_record(rec, did):
     return item if isinstance(item, dict) else {}
 
 
+def _card_record(local, cid, *, create=False):
+    """Store the first card inline. Keep legacy aggregates unassigned."""
+    if not cid or not isinstance(local, dict):
+        return local
+    key = str(cid)
+    if local.get("owner") == key:
+        return local
+    if not local and create:
+        local.update(_ensure_word_rec({}, key))
+        local["owner"] = key
+        return local
+    if create:
+        return _ensure_word_rec({"words": local.setdefault("cards", {})}, key)
+    if "cards" not in local and "owner" not in local:
+        return local
+    return local.get("cards", {}).get(key, {})
+
+
+def _study_record(data, word, lang, card):
+    local = _local_record(data["words"].get(_word_key(word, lang)), _deck_id(card))
+    return _card_record(local, getattr(card, "id", None)) or {}
+
+
+def pending_retry(rec, now):
+    previous = rec.get("attempt_at", rec.get("independent_at"))
+    return (isinstance(previous, (int, float)) and now - previous < 900
+            and rec.get("retry_pending") is True)
+
+
+def _track_confusion(rec, peer, independent, now):
+    # Directed, bounded evidence. Only validated collection IDs are persisted.
+    pairs = rec.get("confusions", {})
+    if not isinstance(pairs, dict):
+        pairs = {}
+    if peer:
+        key = str(peer)
+        old = pairs.get(key, {})
+        hits = old.get("hits", 0) if isinstance(old, dict) else 0
+        pairs[key] = {"hits": hits + 1 if isinstance(hits, int) else 1, "at": now, "clean": 0}
+    elif independent:
+        for item in pairs.values():
+            if isinstance(item, dict) and isinstance(item.get("clean"), int):
+                item["clean"] += 1
+    if pairs:
+        rec["confusions"] = dict(sorted(
+            ((k,v) for k,v in pairs.items() if isinstance(v,dict)
+             and isinstance(v.get("at"), (int,float)) and isinstance(v.get("hits"), int)
+             and isinstance(v.get("clean"), int) and v["clean"] < 2),
+            key=lambda kv: kv[1]["at"])[-4:])
+
+
 def _delayed_attempt(data, rec, lang, word, passed, now):
     # Only the first independent answer after a 20–48 h gap counts.
     prev = rec.get("independent_at")
@@ -272,21 +419,41 @@ def _task_ready(data, lang, mode):
 
 
 def _first_task(data, lang, word, audio, cfg):
-    """Estimate readiness for a test, never credit a word before an answer."""
-    if cfg.get("_lighter") or cfg.get("smart_guided"):
-        return "shadow"
+    return _first_decision(data, lang, word, audio, cfg)[0]
+
+
+def _first_decision(data, lang, word, audio, cfg):
+    """Only attribute a changed task to delayed recall if it crossed a mode boundary."""
+    if cfg.get("_lighter"):
+        return "shadow", "why_light"
+    if cfg.get("smart_guided"):
+        return "shadow", "why_new"
     window = data.get("attempts", {}).get(lang, {}).get(_band(word), {})
     if len(window) < 12:
-        return "shadow"
+        return "shadow", "why_sparse"
     regularity, length = analyze_word_traits(word, lang)
-    confidence = (sum(window.values()) + 2) / (len(window) + 4)
-    confidence += _retention_adjustment(data,lang,word)
-    confidence -= max(0, .8 - regularity) * .35 + length * .08
-    if confidence >= .82 and audio and not cfg.get("smart_focus") and _task_ready(data, lang, "blind"):
-        return "blind"
-    if confidence >= .67:
-        return "syllable" if audio else "off"
-    return "shadow"
+    base = (sum(window.values()) + 2) / (len(window) + 4)
+    adjustment = _retention_adjustment(data, lang, word)
+    penalty = max(0, .8 - regularity) * .35 + length * .08
+
+    def select(confidence):
+        if confidence >= .82 and audio and not cfg.get("smart_focus") and _task_ready(data, lang, "blind"):
+            return "blind"
+        if confidence >= .67:
+            return "syllable" if audio else "off"
+        return "shadow"
+
+    mode = select(base + adjustment - penalty)
+    if adjustment and mode != select(base - penalty):
+        return mode, "why_delayed_help" if adjustment < 0 else "why_delayed_challenge"
+    return mode, "why_new"
+
+
+def _recall_counts(data, field):
+    """Expose aggregates only, including zero successes. Do not join independent windows."""
+    return {lang: {band: {"correct": sum(win.values()), "total": len(win)}
+                   for band, win in groups.items() if win}
+            for lang, groups in data.get(field, {}).items() if any(groups.values())}
 
 
 def _ensure_word_rec(data: dict[str, Any], wkey: str) -> dict[str, Any]:
@@ -404,6 +571,9 @@ def _apply_study_to_record(
     cal = _calibration(data, lang)
     now = time.time()
 
+    # Assisted attempts reuse the existing copying ceiling. They cannot
+    # lower a higher independent score or reach mastery by repetition.
+    spelling_cap = 65.0 if outcome == "corrected" else 100.0
     ease_map_off = {4: 16.0, 3: 12.0, 2: 3.0, 1: -16.0}
     ease_map_listen = {4: 18.0, 3: 14.0, 2: 3.0, 1: -16.0}
 
@@ -417,19 +587,21 @@ def _apply_study_to_record(
     elif mode == "syllable":
         sp_map = {"pass": 18.0, "corrected": 6.0, "fail": -14.0}
         sd = sp_map.get(str(outcome or "pass"), 6.0) * w
-        _apply_axis_delta(rec, "s", sd, stab, dec, now_ts=now)
-        _apply_axis_delta(rec, "l", sd * 0.35, stab, dec, now_ts=now, is_primary=False)
-        _calibrate_transfer(cal, rec, "s", str(outcome) == "pass")
+        _apply_axis_delta(rec, "s", sd, stab, dec, soft_cap=spelling_cap, now_ts=now)
+        _apply_axis_delta(rec, "l", sd * 0.35, stab, dec, soft_cap=spelling_cap, now_ts=now, is_primary=False)
+        if outcome != "corrected":
+            _calibrate_transfer(cal, rec, "s", outcome == "pass")
     elif mode == "context":
         sd = {"pass":20.0, "corrected":6.0, "fail":-15.0}.get(str(outcome),0.0)*w
-        _apply_axis_delta(rec, "s", sd, stab, dec, now_ts=now)
-        _apply_axis_delta(rec, "r", sd*0.3, stab, dec, now_ts=now, is_primary=False)
+        _apply_axis_delta(rec, "s", sd, stab, dec, soft_cap=spelling_cap, now_ts=now)
+        _apply_axis_delta(rec, "r", sd*0.3, stab, dec, soft_cap=spelling_cap, now_ts=now, is_primary=False)
     elif mode == "blind":
         sp_map = {"pass": 24.0, "corrected": 7.0, "fail": -16.0}
         sd = sp_map.get(str(outcome or "pass"), 7.0) * w
-        _apply_axis_delta(rec, "s", sd, stab, dec, now_ts=now)
-        _apply_axis_delta(rec, "l", sd * 0.45, stab, dec, now_ts=now, is_primary=False)
-        _calibrate_transfer(cal, rec, "s", str(outcome) == "pass")
+        _apply_axis_delta(rec, "s", sd, stab, dec, soft_cap=spelling_cap, now_ts=now)
+        _apply_axis_delta(rec, "l", sd * 0.45, stab, dec, soft_cap=spelling_cap, now_ts=now, is_primary=False)
+        if outcome != "corrected":
+            _calibrate_transfer(cal, rec, "s", outcome == "pass")
     elif mode == "shadow":
         sp_map = {"pass": 12.0, "corrected": 5.0, "fail": -10.0}
         sd = sp_map.get(str(outcome or "pass"), 5.0) * w
@@ -437,6 +609,7 @@ def _apply_study_to_record(
         _apply_axis_delta(rec, "r", sd * 0.35, stab, dec, soft_cap=75.0, now_ts=now, is_primary=False)
 
 
+@_serialized_event
 def record_study_event(
     word: str,
     mode: str,
@@ -446,33 +619,50 @@ def record_study_event(
     weight: float = 1.0,
     error_kind: str = "",
     lang: str = "en",
+    peer_id: int = 0,
 ) -> dict[str, Any]:
-    """Update exact reading/spelling/listening axis scores in real time from a review/practice event."""
     data = load_proficiency()
-    _apply_study_to_record(data, word, mode=mode, outcome=outcome, ease=ease, card=card, weight=weight, lang=lang)
-    rec = _ensure_word_rec(data, _word_key(word, lang))
+    key = _word_key(word, lang)
+    total = rec = _ensure_word_rec(data, key)
     did = _deck_id(card)
     if did:
-        if not isinstance(rec.get("decks"),dict):
-            rec["decks"] = {}
-        local = _local_record(rec,did) if rec["decks"] else {}
-        scoped = {"words":{_word_key(word,lang):local}} if local else {}
-        _apply_study_to_record(scoped,word,mode=mode,outcome=outcome,ease=ease,card=card,weight=weight,lang=lang)
-        rec["decks"][did] = scoped["words"][_word_key(word,lang)]
-        rec = rec["decks"][did]
+        local = total.setdefault("decks", {}).setdefault(did, {})
+        rec = _card_record(local, getattr(card, "id", None), create=True)
+    now = time.time()
+    spelling = mode in ("blind", "context", "syllable") and outcome in ("pass", "corrected", "fail")
+    # After clock rollback re-anchor on this attempt, never promote it.
+    retry = spelling and pending_retry(rec, now)
+    credit = "corrected" if retry and outcome == "pass" else outcome
+    for profile in ([data, {"words": {key: rec}}] if did else [data]):
+        _apply_study_to_record(profile, word, mode=mode, outcome=credit, ease=ease,
+                               card=card, weight=weight, lang=lang)
     rec["lang"] = lang
-    if mode in ("blind", "context", "syllable") and outcome in ("pass", "corrected", "fail"):
-        _observe_attempt(data, lang, word, outcome == "pass", mode)
-        _delayed_attempt(data, rec, lang, word, outcome=="pass", time.time())
+    if spelling:
+        prior = rec.get("attempt_at")
+        independent = outcome == "pass" and not retry and (
+            not isinstance(prior, (int, float)) or now - prior >= 900)
+        _track_confusion(rec, peer_id if error_kind == "confuse" else 0, independent, now)
+        rec["short_retry"] = retry
+        if not retry or outcome != "pass":
+            _observe_attempt(data, lang, word, outcome == "pass", mode)
+        rec["attempt_at"] = now
+        rec["retry_pending"] = retry or outcome != "pass"
+        _delayed_attempt(data, rec, lang, word, outcome=="pass", now)
+    elif mode in ("shadow", "listen", "off"):
+        # Seeing the answer breaks the independent interval, even after a restart.
+        rec.pop("independent_at", None)
+    if mode in ("blind","context","syllable","shadow") and outcome in ("pass","fail","corrected"):
+        rec["last_attempt"] = ("copy" if mode == "shadow" else
+                               "hint" if outcome == "corrected" and not error_kind else outcome)
     if error_kind in ("drop","add","swap","sub","listen","confuse"):
         rec["last_error"] = error_kind
-    elif ((mode != "shadow" and outcome == "pass" and rec.get("last_error") != "listen")
+    elif ((mode in ("blind","context","syllable") and not retry and outcome == "pass" and rec.get("last_error") != "listen")
           or (mode == "listen" and ease in (3,4) and rec.get("last_error") == "listen")):
         rec.pop("last_error",None)
-    save_proficiency(data)
-    return data
+    return _commit_observations(data)
 
 
+@_serialized_event
 def record_phrase_event(phrase: str, ease: int, weight: float = 1.0) -> dict[str, Any]:
     """Record daily spoken-phrase listening/comprehension fluency in real time."""
     if not str(phrase or "").strip():
@@ -484,10 +674,10 @@ def record_phrase_event(phrase: str, ease: int, weight: float = 1.0) -> dict[str
     if int(ease or 0) in (3, 4):
         ph["good"] = round(float(ph.get("good", 0)) + w, 2)
     ph["ts"] = round(time.time(), 2)
-    save_proficiency(data)
-    return data
+    return _commit_observations(data)
 
 
+@_serialized_event
 def record_quiz_batch(
     results: list[dict[str, Any]],
     is_exam: bool = False,
@@ -521,38 +711,52 @@ def record_quiz_batch(
         stab = max(4.0, float(it.get("ivl", 0) or 4.0))
         dec = 0.154
 
+        did = ""
         if col is not None and int(it.get("cid", 0) or 0) > 0:
             try:
                 c_obj = col.get_card(int(it["cid"]))
+                did = _deck_id(c_obj)
                 s_c, _, dec_c, _, ivl_c, _ = _extract_card_fsrs(c_obj)
                 stab = max(stab, s_c, float(ivl_c))
                 dec = dec_c
             except Exception:
-                pass
+                diag.warn("mastery.quiz_card")
 
-        if qtype in ("en_to_cn", "choice"):
-            d_r = r_deltas.get(out, -8.0) * w
-            _apply_axis_delta(rec, "r", d_r, stab, dec, now_ts=now)
-        elif qtype == "blind_choice":
-            d_l = l_deltas.get(out, -8.0) * w
-            _apply_axis_delta(rec, "l", d_l, stab, dec, now_ts=now)
-            _calibrate_transfer(cal, rec, "l", out in ("correct", "trap_caught"))
-        elif qtype in ("cn_to_en", "dictation"):
-            d_s = s_deltas.get(out, -10.0) * w
-            _apply_axis_delta(rec, "s", d_s, stab, dec, now_ts=now)
-            _apply_axis_delta(rec, "r", d_s * 0.25, stab, dec, now_ts=now, is_primary=False)
-            _calibrate_transfer(cal, rec, "s", out == "correct")
-        elif qtype == "blind_dict":
-            ds = bd_s_deltas.get(out, -10.0) * w
-            dl = bd_l_deltas.get(out, -10.0) * w
-            _apply_axis_delta(rec, "s", ds, stab, dec, now_ts=now)
-            _apply_axis_delta(rec, "l", dl, stab, dec, now_ts=now)
-            passed_bd = out == "correct"
-            _calibrate_transfer(cal, rec, "s", passed_bd)
-            _calibrate_transfer(cal, rec, "l", passed_bd)
+        def apply_quiz_scores(rec, cal):
+            # Quiz feedback is another exposure, even when it has no deck.
+            rec.pop("independent_at", None)
+            if qtype in ("en_to_cn", "choice"):
+                d_r = r_deltas.get(out, -8.0) * w
+                _apply_axis_delta(rec, "r", d_r, stab, dec, now_ts=now)
+            elif qtype == "blind_choice":
+                d_l = l_deltas.get(out, -8.0) * w
+                _apply_axis_delta(rec, "l", d_l, stab, dec, now_ts=now)
+                _calibrate_transfer(cal, rec, "l", out in ("correct", "trap_caught"))
+            elif qtype in ("cn_to_en", "dictation"):
+                d_s = s_deltas.get(out, -10.0) * w
+                _apply_axis_delta(rec, "s", d_s, stab, dec, now_ts=now)
+                _apply_axis_delta(rec, "r", d_s * 0.25, stab, dec, now_ts=now, is_primary=False)
+                _calibrate_transfer(cal, rec, "s", out == "correct")
+            elif qtype == "blind_dict":
+                ds = bd_s_deltas.get(out, -10.0) * w
+                dl = bd_l_deltas.get(out, -10.0) * w
+                _apply_axis_delta(rec, "s", ds, stab, dec, now_ts=now)
+                _apply_axis_delta(rec, "l", dl, stab, dec, now_ts=now)
+                passed_bd = out == "correct"
+                _calibrate_transfer(cal, rec, "s", passed_bd)
+                _calibrate_transfer(cal, rec, "l", passed_bd)
 
-    save_proficiency(data)
-    return data
+        apply_quiz_scores(rec, cal)
+        if did:
+            # Mirror the observation in the source deck. Language calibration
+            # and attempt windows are global and must only advance once.
+            if not isinstance(rec.get("decks"), dict):
+                rec["decks"] = {}
+            local = _card_record(rec["decks"].setdefault(did, {}), it["cid"], create=True)
+            local["lang"] = lang
+            apply_quiz_scores(local, {})
+
+    return _commit_observations(data)
 
 
 def evaluate_word_mastery(
@@ -1168,6 +1372,8 @@ def compute_learner_profile(
 
     if not word_evals:
         empty_profile = {
+            "recent_spelling": _recall_counts(data, "attempts"),
+            "delayed_recall": _recall_counts(data, "delayed"),
             "studied_words": 0,
             "reading_pct": 0,
             "spelling_pct": 0,
@@ -1223,8 +1429,8 @@ def compute_learner_profile(
         )
     )
     profile = {
-        "delayed_recall": {lang:{band:{"correct":sum(win.values()),"total":len(win)}
-                           for band,win in bands.items()} for lang,bands in data.get("delayed",{}).items()},
+        "recent_spelling": _recall_counts(data, "attempts"),
+        "delayed_recall": _recall_counts(data, "delayed"),
         "studied_words": n,
         "reading_pct": reading_pct,
         "spelling_pct": spelling_pct,
@@ -1241,7 +1447,7 @@ def compute_learner_profile(
     return profile
 
 
-_col_field_map_cache: dict[tuple[int, int], tuple[dict[int, int], dict[int, int], dict[int, int]]] = {}
+_col_field_map_cache: dict[tuple, tuple[dict[int, int], dict[int, int], dict[int, int]]] = {}
 
 
 def invalidate_field_map_cache() -> None:
@@ -1251,7 +1457,9 @@ def invalidate_field_map_cache() -> None:
 def _get_model_field_maps(col: Any) -> tuple[dict[int, int], dict[int, int], dict[int, int]]:
     """Cache (word_ntid->ord, phrase_ntid->ord, basic_ntid->ord) via adaptive deck_registry classification."""
     models = list(col.models.all())
-    ckey = (id(col), len(models))
+    # Editing or reordering a field does not change the number of models.
+    ckey = (id(col), tuple((m["id"], m.get("name"), m.get("type"),
+                            tuple((f.get("name"), f.get("ord")) for f in m["flds"])) for m in models))
     cached = _col_field_map_cache.get(ckey)
     if cached is not None:
         return cached
@@ -1271,9 +1479,10 @@ def _get_model_field_maps(col: Any) -> tuple[dict[int, int], dict[int, int], dic
                 eng_ords[mid] = int(p_ord)
             elif cls["kind"] == "basic":
                 basic_ords[mid] = int(p_ord)
+        _col_field_map_cache.clear()
         _col_field_map_cache[ckey] = (word_ords, eng_ords, basic_ords)
     except Exception:
-        pass
+        diag.warn("mastery.fields")
     return word_ords, eng_ords, basic_ords
 
 
@@ -1296,15 +1505,21 @@ def choose_practice_mode(scores: dict[str, Any], audio: bool) -> str:
 
 
 def practice_mode(word: str, card: Any, lang: str, audio: bool, *, mixed: bool = False, cfg: dict[str, Any] | None = None) -> str:
+    return practice_decision(word, card, lang, audio, mixed=mixed, cfg=cfg)[0]
+
+
+def practice_decision(word: str, card: Any, lang: str, audio: bool, *, mixed: bool = False, cfg: dict[str, Any] | None = None) -> tuple[str, str]:
+    """Return the renderer and a localizable reason from the same decision."""
     # A new card must not inherit a homograph's difficulty on its first exposure.
     if (cfg and cfg.get("_introduce") and getattr(card, "type", None) == 0
             and getattr(card, "reps", None) == 0):
-        return _first_task(load_proficiency(), lang, word, audio, cfg)
+        return _first_decision(load_proficiency(), lang, word, audio, cfg)
     data = load_proficiency()
     try:
+        reason = "why_plan"
         focus = bool(cfg and cfg.get("smart_focus"))
         mixed = mixed and not focus
-        rec = _local_record(data["words"].get(_word_key(word, lang)),_deck_id(card)) or {}
+        rec = _study_record(data, word, lang, card)
         stability, difficulty, decay, _, interval, lapses = _extract_card_fsrs(card)
         last = max(float(rec.get("ts_"+a,0) or 0) for a in "rsl")
         scores = evaluate_word_mastery(word, rec, (stability,difficulty,decay,last,interval,lapses),
@@ -1313,19 +1528,27 @@ def practice_mode(word: str, card: Any, lang: str, audio: bool, *, mixed: bool =
             context = cfg.get("_context_available",False)
             problem = rec.get("last_error")
             if cfg.get("_lighter"):
-                return "shadow" if problem or scores["spelling"]<55 else "off"
+                return "shadow" if problem or scores["spelling"]<55 else "off", "why_light"
             if problem=="listen" and audio:
-                return "listen"
-            if context and problem=="confuse":
-                return "context"
+                return "listen", "why_listen"
+            pairs = rec.get("confusions", {})
+            if not problem and context and isinstance(pairs, dict) and any(isinstance(v, dict) and isinstance(v.get("hits"), int)
+                               and v["hits"] >= 2 and v.get("clean") == 1
+                               for v in pairs.values()):
+                return "context", "why_confuse"
+            if problem=="confuse":
+                if context:
+                    return "context", "why_confuse"
+                # A sound alone may be ambiguous. Show the spelling if no cue is available.
+                return "syllable" if audio else "shadow", "why_confuse"
             if problem in ("drop","add","swap","sub"):
-                return "syllable"
+                return "syllable" if audio else ("context" if context else "shadow"), "why_spell"
             if last and fsrs_retrievability(max(0,time.time()-last)/86400,stability,decay)<0.75:
-                return "syllable" if audio or context else "shadow"
+                return "syllable" if audio else ("context" if context else "shadow"), "why_recall"
             if not focus and context and _task_ready(data, lang, "context") and (scores["obs_s"] and scores["spelling"]>=55 and
                              "listening" not in scores["weak_axes"] and
                              (int(getattr(card,"id",0))+int(getattr(card,"reps",0)))%3==0):
-                return "context"
+                return "context", "why_context"
         if cfg:
             profile = get_plan_profile(cfg)
             weights = profile["weights"]
@@ -1340,31 +1563,35 @@ def practice_mode(word: str, card: Any, lang: str, audio: bool, *, mixed: bool =
                 if mixed and not weak:
                     seed = int(getattr(card, "id", 0)) + int(getattr(card, "reps", 0))
                     close = [k for k in possible if priority(best) - priority(k) <= 8]
+                    if len(close) > 1:
+                        reason = "why_mixed"
                     best = close[seed % len(close)]
                 scores["weak_axes"] = [best]
             elif not mixed:
                 if pref == "reading":
-                    return "off"
+                    return "off", "why_plan"
                 if pref == "listening" and audio:
-                    return "listen"
+                    return "listen", "why_plan"
                 if profile.get("rec_mode") == "shadow":
-                    return "shadow"
+                    return "shadow", "why_plan"
         if mixed and not scores["weak_axes"]:
             # Vary fresh items and close scores only. Keep the same task on a redraw.
             seed = int(getattr(card, "id", 0)) + int(getattr(card, "reps", 0))
             if not any(scores.get(k) for k in ("obs_s", "obs_l", "obs_r")):
                 choices = ("syllable", "shadow", "off") if audio else ("shadow", "off")
-                return choices[seed % len(choices)]
+                return choices[seed % len(choices)], "why_plan"
             axes = ["reading", "spelling"] + (["listening"] if audio else [])
             low = min(scores[k] for k in axes)
             close = [k for k in axes if scores[k] <= low + 8]
+            if len(close) > 1:
+                reason = "why_mixed"
             scores["weak_axes"] = [close[seed % len(close)]]
         selected = choose_practice_mode(scores, audio)
         if selected == "blind" and not _task_ready(data, lang, "blind"):
-            return "syllable"
-        return selected
+            return "syllable", "why_support"
+        return selected, reason
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
-        return "syllable" if audio else "shadow"
+        return "syllable" if audio else "shadow", "why_fallback"
 
 
 def weak_practice_cards(col: Any, cids: list[int], limit: int) -> list[int]:
@@ -1395,8 +1622,8 @@ def weak_practice_cards(col: Any, cids: list[int], limit: int) -> list[int]:
                 key = _word_key(deck_registry._extract_primary_and_inline_ipa(raw)[0])
             text = key
             key = _word_key(text, _deck_word_lang(col, did, text, deck_langs))
-            rec = _local_record(words.get(key),did)
-            if not isinstance(rec, dict) or key in ranked or not 0 < len(text) <= 40:
+            rec = _card_record(_local_record(words.get(key),did), cid)
+            if not isinstance(rec, dict) or not 0 < len(text) <= 40:
                 continue
             if mid in basic and deck_registry.classify_text_as_english_kind(text) != "word":
                 continue
@@ -1407,22 +1634,29 @@ def weak_practice_cards(col: Any, cids: list[int], limit: int) -> list[int]:
                 continue
             eligible = [(-errors, score, cid) for errors, score in weak if errors >= 2 or score < 45]
             if eligible:
-                ranked[key] = min(eligible)
+                # Compare all siblings, including those in later SQL batches.
+                candidate = min(eligible)
+                previous = ranked.get((did, key))
+                if previous is None or candidate < previous:
+                    ranked[did, key] = candidate
     return [row[2] for row in heapq.nsmallest(limit, ranked.values())]
 
 
-def evaluate_card_or_note(col: Any, item_id: int, is_note: bool = False) -> dict[str, Any] | None:
+def evaluate_card_or_note(col: Any, item_id: int, is_note: bool = False, *,
+                          card_obj=None, note_obj=None, field_maps=None, profile=None,
+                          prepared=None) -> dict[str, Any] | None:
     """Fast per-card / per-note 3D mastery lookup for Browser column & word detail popup."""
     if col is None or not item_id:
         return None
     try:
-        word_ords, eng_ords, basic_ords = _get_model_field_maps(col)
+        word_ords, eng_ords, basic_ords = field_maps or _get_model_field_maps(col)
         row = None
-        card_obj = None
-        if is_note:
+        if prepared is not None:
+            row, entry = prepared
+        elif is_note:
             row = col.db.first(
                 """
-                SELECT n.mid, n.flds, COALESCE(c.ivl, 0), COALESCE(c.reps, 0), COALESCE(c.lapses, 0), COALESCE(c.data, '')
+                SELECT n.mid, n.flds, COALESCE(c.ivl, 0), COALESCE(c.reps, 0), COALESCE(c.lapses, 0), COALESCE(c.data, ''), c.id
                 FROM notes n
                 LEFT JOIN cards c ON c.nid = n.id
                 WHERE n.id = ?
@@ -1433,8 +1667,7 @@ def evaluate_card_or_note(col: Any, item_id: int, is_note: bool = False) -> dict
             )
             try:
                 note_obj = col.get_note(int(item_id))
-                c_list = note_obj.cards()
-                card_obj = c_list[0] if c_list else None
+                card_obj = col.get_card(row[6]) if row and row[6] else None
             except Exception:
                 pass
         else:
@@ -1448,7 +1681,8 @@ def evaluate_card_or_note(col: Any, item_id: int, is_note: bool = False) -> dict
                 int(item_id),
             )
             try:
-                card_obj = col.get_card(int(item_id))
+                if card_obj is None:
+                    card_obj = col.get_card(int(item_id))
             except Exception:
                 pass
         if not row:
@@ -1462,7 +1696,10 @@ def evaluate_card_or_note(col: Any, item_id: int, is_note: bool = False) -> dict
 
         is_phrase = False
         text_val = ""
-        if mid in word_ords and word_ords[mid] < len(parts):
+        if prepared is not None and mid in basic_ords:
+            text_val = entry["word"]
+            is_phrase = entry["is_phrase"]
+        elif mid in word_ords and word_ords[mid] < len(parts):
             text_val = deck_registry._strip_plain(parts[word_ords[mid]])
         elif mid in eng_ords and eng_ords[mid] < len(parts):
             text_val = deck_registry._strip_plain(parts[eng_ords[mid]])
@@ -1534,9 +1771,10 @@ def evaluate_card_or_note(col: Any, item_id: int, is_note: bool = False) -> dict
                 "ortho_regularity": 1.0,
             }
 
-        lang = languages.resolve_card_language(col, card=card_obj, primary_text=text_val)
-        data = load_proficiency()
-        rec = _local_record((data.get("words") or {}).get(_word_key(text_val, lang)),_deck_id(card_obj))
+        lang = (entry["lang"] if prepared is not None and text_val == entry["word"] else
+                languages.resolve_card_language(col, card=card_obj, note=note_obj, primary_text=text_val))
+        data = profile if profile is not None else load_proficiency()
+        rec = _study_record(data, text_val, lang, card_obj)
         has_obs = bool(rec and (int(rec.get("obs_r", 0)) + int(rec.get("obs_s", 0)) + int(rec.get("obs_l", 0))) > 0)
         if reps_i <= 0 and not has_obs:
             reg, _ = analyze_word_traits(text_val, lang=lang)

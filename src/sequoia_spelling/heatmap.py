@@ -350,39 +350,74 @@ def compute_study_stats(
     return result_stats
 
 
+def card_maturity_counts(col: Any) -> dict[str, int]:
+    """Count active cards without recalculating forecasts or history."""
+    mat = {"new": 0, "learn": 0, "young": 0, "mature": 0, "total": 0}
+    if col is not None:
+        try:
+            row = col.db.first(
+                """
+                SELECT
+                    SUM(CASE WHEN queue = 0 THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN queue IN (1, 3) THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN queue = 2 AND ivl < 21 THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN queue = 2 AND ivl >= 21 THEN 1 ELSE 0 END),
+                    COUNT(*)
+                FROM cards
+                WHERE queue >= 0
+                """
+            )
+            if row:
+                mat["new"] = int(row[0] or 0)
+                mat["learn"] = int(row[1] or 0)
+                mat["young"] = int(row[2] or 0)
+                mat["mature"] = int(row[3] or 0)
+                mat["total"] = int(row[4] or 0)
+        except Exception:
+            pass
+
+    return mat
+
+
 def compute_detailed_charts_data(
     col: Any,
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute 14-day review forecast, 14-day study trend, and card maturity breakdown."""
+    """Compute 14/30-day scheduled reviews, 14-day study trend, and card maturity breakdown."""
     today = datetime.date.today()
     midnight_ts = datetime.datetime.combine(today, datetime.time.min).timestamp()
     rollover_delta_sec = 0.0
+    next_day = None
     if col is not None:
         try:
             day_cutoff = getattr(getattr(col, "sched", None), "day_cutoff", None)
             if isinstance(day_cutoff, (int, float)) and float(day_cutoff) > 86400.0:
+                next_day = datetime.datetime.fromtimestamp(day_cutoff).date()
                 cand = (float(day_cutoff) - 86400.0) - midnight_ts
                 if -43200.0 <= cand <= 43200.0:
                     rollover_delta_sec = cand
         except Exception:
             pass
 
-    # 1. Future 14-day review forecast
-    forecast_counts: dict[int, int] = {}
+    # One snapshot of scheduled review cards. Never treat a failed read as an empty plan.
+    forecast_counts = {}
+    available = False
     if col is not None:
         try:
-            sched_today = int(getattr(getattr(col, "sched", None), "today", 0) or 0)
-            for due_val, cnt in col.db.all(
+            sched_today = int(col.sched.today)
+            rows = col.db.all(
                 "SELECT due, COUNT(*) FROM cards WHERE queue = 2 AND due > ? AND due <= ? GROUP BY due",
-                sched_today,
-                sched_today + 14,
-            ):
-                off = int(due_val or 0) - sched_today
-                if 1 <= off <= 14:
-                    forecast_counts[off] = forecast_counts.get(off, 0) + int(cnt or 0)
+                sched_today, sched_today + 30,
+            )
+            forecast_counts = {int(due) - sched_today: int(count) for due, count in rows}
+            available = True
         except Exception:
-            pass
+            forecast_counts = {}
+    # Tie break by earliest day, independent of database row order.
+    peak = min(forecast_counts, key=lambda d: (-forecast_counts[d], d), default=None)
+    peak_date = None
+    if peak is not None and next_day is not None and next_day <= datetime.date.max - datetime.timedelta(days=30):
+        peak_date = (next_day + datetime.timedelta(days=peak - 1)).isoformat()
     forecast_14: list[dict[str, Any]] = []
     for off in range(1, 15):
         lbl = i18n.tr("day_tom") if off == 1 else (i18n.tr("day_dat") if off == 2 else f"+{off}")
@@ -417,32 +452,13 @@ def compute_detailed_charts_data(
     recent_active_days = sum(1 for x in recent_14 if x["reviews"] > 0)
     recent_total_words = sum(x["words"] for x in recent_14)
 
-    # 3. Card maturity breakdown across collection
-    mat = {"new": 0, "learn": 0, "young": 0, "mature": 0, "total": 0}
-    if col is not None:
-        try:
-            row = col.db.first(
-                """
-                SELECT
-                    SUM(CASE WHEN queue = 0 THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN queue IN (1, 3) THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN queue = 2 AND ivl < 21 THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN queue = 2 AND ivl >= 21 THEN 1 ELSE 0 END),
-                    COUNT(*)
-                FROM cards
-                WHERE queue >= 0
-                """
-            )
-            if row:
-                mat["new"] = int(row[0] or 0)
-                mat["learn"] = int(row[1] or 0)
-                mat["young"] = int(row[2] or 0)
-                mat["mature"] = int(row[3] or 0)
-                mat["total"] = int(row[4] or 0)
-        except Exception:
-            pass
+    mat = card_maturity_counts(col)
 
     return {
+        "forecast_available": available,
+        "forecast_total_30": sum(forecast_counts.values()) if available else None,
+        "forecast_peak_date": peak_date,
+        "forecast_peak_count": forecast_counts.get(peak),
         "forecast_14": forecast_14,
         "forecast_total_14": forecast_total_14,
         "forecast_avg_14": forecast_avg_14,

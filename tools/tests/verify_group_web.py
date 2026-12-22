@@ -473,4 +473,68 @@ for code in i18n.ALL_LANG_CODES:
         else:
             assert not evaluate("!!document.querySelector('[onclick*=short_review]')")
 print("PASS ten languages, collapsed extra drills and scoped actions")
+# Repeated key events must not submit a fresh attempt.
+practice("blind")
+evaluate("document.querySelector('#typeans').value='strategy'; commands=[]")
+press("Enter",True)
+assert not evaluate("commands.some(c=>c.includes(':result:'))")
+press("Enter")
+assert evaluate("commands.filter(c=>c.endsWith(':result:pass')).length")==1
+for token3,expected3,lang3 in [("cafe\u0301","café","es"),("fu\u0308r","für","de"),("e\u0301te\u0301","été","fr"),("l’été","l’été","fr"),("co-op","co-op","en"),("𠮷田","𠮷田","ja"),("كِتَاب","كتاب","ar"),("a"*100,"a"*100,"en")]:
+    markup=sq.web_assets.inject_front_ui(token3,token3,'','','例','',sq.syllabifier.syllabify(token3,lang3),dict(mode="shadow",sound_effects=False,auto_flip_on_pass=False),sq._session_stats,lang=lang3)
+    page(markup,540,550)
+    assert evaluate("Array.from(document.querySelectorAll('.sq-tile')).every(x=>x.getBoundingClientRect().left>=0&&x.getBoundingClientRect().right<=innerWidth)")
+    if lang3=='ar':assert evaluate("document.querySelector('#sq-shadow-word').textContent")==token3
+    for ch3 in expected3:
+        evaluate("(()=>{const el=document.querySelector('#typeans');el.value+="+json.dumps(ch3)+";el.dispatchEvent(new Event('input'))})()")
+    assert evaluate("commands.filter(c=>c.endsWith(':result:pass')).length")==1,(token3,evaluate("commands"))
+print("PASS repeat suppression, NFC, supplementary characters, Arabic and long tiles")
+
+cfg=dict(mode="shadow",_auto_local_audio=True,_question_epoch=10)
+markup=sq.web_assets.inject_front_ui("mañana","mañana","","","明天","",sq.syllabifier.syllabify("mañana"),cfg,sq._session_stats,lang="es",local_audio_file="es.mp3",has_card_audio_override=False)
+page(markup+"<script>window._sqReplay()</script>",760,565)
+wait(350)
+assert evaluate("commands.filter(x=>x.includes('play_media')).length")==1,evaluate("commands")
+print("PASS manual replay suppresses pending autoplay")
+
+# The IME owns its candidate keys, including repeats without an isComposing flag.
+for lang, token in (("zh","你好"),("ja","かな"),("ko","한글")):
+    for mode in ("blind","context","syllable","shadow"):
+        cfg=dict(mode=mode,_question_epoch=83,_auto_local_audio=False,
+                 auto_flip_on_pass=False,sound_effects=False)
+        markup=sq.web_assets.inject_front_ui(token,token,"","","test","Example "+token+" here.",
+            sq.syllabifier.syllabify(token,lang),cfg,sq._session_stats,lang=lang)
+        page(markup,720,570)
+        state=evaluate("""(()=>{
+          const el=document.querySelector('#typeans');
+          const pending=document.querySelector('#sq-pending');
+          commands=[];
+          let escaped=0, blocked=0;
+          document.addEventListener('keydown',()=>escaped++);
+          el.focus();
+          el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+          el.value=%s;
+          el.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true,data:el.value}));
+          for(const key of ['Enter',' ','Escape']){
+            for(const opts of [{isComposing:true},{repeat:true},{keyCode:229}]){
+              const ev=new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...opts});
+              if(!el.dispatchEvent(ev)) blocked++;
+            }
+          }
+          window._sqAskReveal(83);
+          return [pending.hidden,commands.slice(),escaped,blocked,el.value];
+        })()"""%json.dumps(token))
+        assert state==[True,[],0,0,token],(lang,mode,state)
+        evaluate("""(()=>{
+          const el=document.querySelector('#typeans');
+          el.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:el.value}));
+          el.dispatchEvent(new InputEvent('input',{bubbles:true,data:el.value}));
+        })()""")
+        if mode in ("blind","context"):
+            assert not evaluate("commands.length")
+            press("Enter")
+        wait(60)
+        assert evaluate("commands.filter(c=>c.endsWith(':result:pass')).length===1 && !commands.some(c=>/:ans$|:reveal$|mark_mistake/.test(c))"),(lang,mode,evaluate("commands"))
+print("PASS IME zh/ja/ko x four modes, candidate keys, no host leakage, one committed result")
+
 v.close()

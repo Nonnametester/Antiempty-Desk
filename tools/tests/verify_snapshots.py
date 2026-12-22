@@ -94,6 +94,15 @@ with tempfile.TemporaryDirectory() as td:
         fail(lambda:st.restore_copy(broken,dest,profile))
         assert not dest.exists()
         import hashlib, json
+        # JSON decoders normally accept the last duplicate, hiding ambiguity.
+        for payload in (b'{"format":"other",'+original[st.INDEX][1:],
+                        original[st.INDEX].replace(b'"size":',b'"size":false,"size":',1)):
+            with ZipFile(broken,"w") as z:
+                for k,v in original.items():
+                    z.writestr(k,payload if k==st.INDEX else v)
+            fail(lambda:st.inspect_archive(broken))
+            fail(lambda:st.restore_copy(broken,dest,profile))
+            assert not dest.exists() and not list(base.glob('.aed-*'))
         damaged=original[st.DB][:16]+bytes(4096)
         meta=json.loads(original[st.INDEX])
         meta['files'][st.DB]={'sha256':hashlib.sha256(damaged).hexdigest(),'size':len(damaged)}

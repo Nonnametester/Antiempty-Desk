@@ -54,6 +54,7 @@ _METADATA_FIELD_NAMES = frozenset({
     "序号", "编号", "排名", "频次", "词频", "星级", "等级", "分类", "来源", "词性", "图片", "音频", "发音", "音标",
 })
 _AUDIO_SUBSTRINGS = ("audio", "sound", "pronunc", "voice", "sonido", "voz", "aussprache", "mp3", "recording", "аудио", "音频", "发音")
+_TRANSLATION_AUDIO = ("translation", "meaning", "definition", "译文", "释义", "翻译")
 _EXAMPLE_AUDIO_SUBSTRINGS = ("example", "sentence", "例文", "예문", "مثال", "satz", "sent", "例句", "ejemplo", "frase", "oración", "oracion", "beispiel", "exemple", "пример")
 
 
@@ -157,7 +158,7 @@ def classify_model(model: Any) -> dict[str, Any]:
     ordered_low: list[tuple[int, str, str]] = []
     for idx, f in enumerate(flds):
         name = str(f.get("name", "")).strip()
-        ord_i = int(f.get("ord", idx))
+        ord_i = int(f["ord"]) if str(f.get("ord", "")).isdecimal() else idx
         if name:
             low = re.sub(r"[\s_\-]+", "", name.lower())
             ordered.append((ord_i, name))
@@ -211,7 +212,7 @@ def classify_model(model: Any) -> dict[str, Any]:
         "音标", "美音音标", "美音", "假名", "读音", "拼音", "注音",
     )
     phonetic_uk_f = _pick("phoneticuk", "ukphonetic", "英音音标", "英音")
-    audio_f = _pick("audio", "audiopalabra", "palabraaudio", "sonido", "voz", "pronunciación", "pronunciacion", "audious", "audiouk", "pronunciation", "sound", "voice", "aussprache", "аудио", "音频", "发音")
+    audio_f = _pick("wordaudio", "audioword", "wordsound", "soundword", "headwordaudio", "audioheadword", "单词音频", "单词发音", "audio", "audiopalabra", "palabraaudio", "sonido", "voz", "pronunciación", "pronunciacion", "audious", "audiouk", "pronunciation", "sound", "voice", "aussprache", "аудио", "音频", "发音")
     # A bilingual model may put translation audio first.
     hint = languages.detect_hint_language(word_f[1]) if word_f else None
     if hint:
@@ -220,7 +221,7 @@ def classify_model(model: Any) -> dict[str, Any]:
         # Broaden audio detection for third-party APKGs like WordAudio, Audio_ES, FrontSound, etc.
         for ord_i, nm, low in ordered_low:
             if not re.search(r"(?:^ex(?:audio|sound)|(?:audio|sound)ex$)", low) and any(tok in low for tok in _AUDIO_SUBSTRINGS) and not any(
-                    tok in low for tok in _EXAMPLE_AUDIO_SUBSTRINGS):
+                    tok in low for tok in _EXAMPLE_AUDIO_SUBSTRINGS + _TRANSLATION_AUDIO):
                 audio_f = (ord_i, nm)
                 break
 
@@ -273,7 +274,7 @@ def classify_model(model: Any) -> dict[str, Any]:
         else:
             meaning_cn_f = None
             for cand in non_meta:
-                if (primary_f is None or cand[0] != primary_f[0]) and cand not in (audio_f, example_en_f, example_cn_f, phonetic_us_f, phonetic_uk_f):
+                if (primary_f is None or cand[0] != primary_f[0]) and cand not in (audio_f, example_en_f, example_cn_f, phonetic_us_f, phonetic_uk_f, line_f, tip_f):
                     meaning_cn_f = cand
                     break
 
@@ -302,7 +303,15 @@ def classify_model(model: Any) -> dict[str, Any]:
     example_media = tuple(nm for _, nm, low in ordered_low
                           if any(token in low for token in _EXAMPLE_AUDIO_SUBSTRINGS)
                           or re.search(r"^(?:exaudio|exsound|audioex|soundex)$", low))
-    return {"kind": kind, "fields": fields, "ords": ords, "example_media": example_media}
+    # Regional recordings are alternatives, never substitute example/translation tracks.
+    word_media = tuple(nm for _, nm, low in ordered_low if re.fullmatch(
+        r"(?:(?:word|headword)?(?:audio|sound|pronunciation|voice)(?:us|uk|gb|am|br|american|british|[12])?"
+        r"|(?:us|uk|gb|american|british)(?:audio|sound|pronunciation|voice)|(?:美音|英音)(?:音频|发音)?)", low))
+    translation_media = tuple(nm for _, nm, low in ordered_low
+                              if any(token in low for token in _TRANSLATION_AUDIO)
+                              and any(token in low for token in _AUDIO_SUBSTRINGS))
+    return {"kind": kind, "fields": fields, "ords": ords, "example_media": example_media,
+            "translation_media": translation_media, "word_media": word_media}
 
 
 def classify_text_as_english_kind(text: str) -> str:
@@ -471,15 +480,27 @@ def extract_note_fields(
     plain_file = audio_raw.strip()
     if re.fullmatch(r"[^/\\<>:\[\]]+\.(?:mp3|wav|ogg|opus|flac|m4a|aac|webm)",plain_file,re.I):
         audio_files.append(plain_file)
+    for name in cls.get("word_media", ()):
+        if name not in note or name == cls.get("fields", {}).get("audio"):
+            continue
+        raw = str(note[name] or "").strip()
+        audio_files.extend(_extract_all_sounds(raw))
+        if re.fullmatch(r"[^/\\<>:\[\]]+\.(?:mp3|wav|ogg|opus|flac|m4a|aac|webm)", raw, re.I):
+            audio_files.append(raw)
+    audio_files = list(dict.fromkeys(audio_files))
     # Basic decks often store one recording alongside the translation.
     if not audio_files and not audio_raw.strip():
         back_audio = _extract_all_sounds(meaning_cn_raw)
         if len(back_audio) == 1:
             audio_files = back_audio
     example_files = set()
-    for name in cls.get("example_media", ()):
+    for name in (*cls.get("example_media", ()), *cls.get("translation_media", ())):
         if name in note:
             example_files.update(_extract_all_sounds(note[name]))
+    # A Basic back may also embed the same recording as a dedicated
+    # translation/example track. Do not infer word audio from that duplicate.
+    if not audio_raw.strip() and not _extract_all_sounds(primary_raw):
+        audio_files = [name for name in audio_files if name not in example_files]
     audio_file = audio_files[0] if audio_files else ""
     phon_us = _strip_plain(_raw("phonetic_us")) or inline_ipa
     return {

@@ -458,8 +458,8 @@ def build_full_release(out_dir: str, version: str, update_url: str = "") -> tupl
     if os.path.isfile(rt_exe) and os.path.isfile(ico_src):
         rebrand_runtime_exe(rt_exe, ico_src, version_str=version)
 
-    # Copy LICENSE.txt, NOTICE.txt & version-synced Readme.txt cleanly at root
-    for doc_name in ("LICENSE.txt", "NOTICE.txt", "Readme.txt"):
+    # Copy LICENSE.txt, NOTICE.txt, version-synced Readme.txt & verbatim GitHub README.md cleanly at root
+    for doc_name in ("LICENSE.txt", "NOTICE.txt", "Readme.txt", "README.md"):
         doc_src = os.path.join(ROOT_DIR, doc_name)
         if os.path.isfile(doc_src):
             doc_dst = os.path.join(stage_dir, doc_name)
@@ -470,6 +470,14 @@ def build_full_release(out_dir: str, version: str, update_url: str = "") -> tupl
                     fh.write(readme_txt)
             else:
                 shutil.copy2(doc_src, doc_dst)
+    docs_assets_src = os.path.join(ROOT_DIR, "assets", "docs")
+    if os.path.isdir(docs_assets_src):
+        docs_assets_dst = os.path.join(stage_dir, "assets", "docs")
+        os.makedirs(docs_assets_dst, exist_ok=True)
+        for filename in ("sponsor_wechat.png", "sponsor_alipay.jpg"):
+            img_src = os.path.join(docs_assets_src, filename)
+            if os.path.isfile(img_src):
+                shutil.copy2(img_src, os.path.join(docs_assets_dst, filename))
 
     # Ensure desktop shortcut creator at clean root pointing to AntiemptyDesk.exe
     vbs_content = (
@@ -602,8 +610,12 @@ Antiempty Desk 遵循 GNU AGPL-3.0 协议完全开源免费，所有功能均免
     os.makedirs(docs,exist_ok=True)
     for filename in ("sponsor_wechat.png","sponsor_alipay.jpg"):
         shutil.copy2(os.path.join(ROOT_DIR,"assets","docs",filename),docs)
-    with open(os.path.join(repo_dir, "README.md"), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(readme_body + "\n" + build_guide.strip() + "\n\n" + sponsor + "\n")
+    github_readme_src = os.path.join(ROOT_DIR, "README.md")
+    if os.path.isfile(github_readme_src):
+        shutil.copy2(github_readme_src, os.path.join(repo_dir, "README.md"))
+    else:
+        with open(os.path.join(repo_dir, "README.md"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(readme_body + "\n" + build_guide.strip() + "\n\n" + sponsor + "\n")
 
     # 4. .gitignore preventing runtime binaries, personal Anki data, and build outputs from leaking
     gitignore_text = (

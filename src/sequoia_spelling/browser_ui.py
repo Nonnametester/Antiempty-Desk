@@ -29,8 +29,10 @@ from aqt.qt import (
 )
 
 if __package__:
+    from . import desk_log as diag
     from . import app_theme, data_store, deck_registry, free_practice, i18n, languages, proficiency, tts_player
 else:
+    import desk_log as diag
     import app_theme
     import data_store
     import deck_registry
@@ -76,7 +78,7 @@ def set_mix_display(enabled: bool) -> None:
         try:
             _mix_display_setter(val)
         except Exception:
-            pass
+            diag.warn("browser.preferences")
 
 
 _ABBREV_WORDS = frozenset({"e.g.", "i.e.", "etc.", "vs.", "cf.", "ca.", "al.", "mr.", "mrs.", "ms.", "dr.", "prof.", "st.", "jr.", "sr."})
@@ -473,7 +475,7 @@ def on_browser_did_fetch_row(
     try:
         row.cells[idx].text = txt
     except Exception:
-        pass
+        diag.warn("browser.mastery")
 
 
 def build_word_detail_dialog(
@@ -773,7 +775,7 @@ def build_word_detail_dialog(
             if on_changed_cb is not None:
                 on_changed_cb()
         except Exception:
-            pass
+            diag.warn("browser.update_note", error=True)
 
     qconnect(mistake_btn.clicked, _toggle_mistake)
     foot.addWidget(mistake_btn)
@@ -965,7 +967,7 @@ def attach_browser_enhancements(browser: Any, mistake_tag: str = "拼写易错")
             mb = i18n.tr("set_mistake_book")
             browser._sq_mistakes_btn.setText(app_theme.qt_text(f"{mb} ({c})" if c else mb))
         except Exception:
-            pass
+            diag.warn("browser.mistakes")
 
     def _open_selected_detail(_idx: Any = None, from_button: bool = False) -> None:
         if col is None:

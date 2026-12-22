@@ -295,6 +295,7 @@ def is_target_language_text(text: str) -> tuple[bool, str]:
     return False, "other"
 
 
+@functools.lru_cache(maxsize=512)
 def detect_hint_language(name: str, allow_bilingual: bool = False) -> str | None:
     """Detect language from deck, note-type, or primary field name if UNAMBIGUOUSLY named."""
     txt = str(name or "").strip()
@@ -730,12 +731,37 @@ def detect_deck_language(col: Any, top_did: int, deck_name: str = "") -> str:
     return lang
 
 
+def _deck_or_field_language(col, eff_did, deck_name, note):
+    """Only context, never the language inferred from the current word."""
+    d_obj = col.decks.get(eff_did)
+    d_full = str(d_obj.get("name", "")) if d_obj is not None else deck_name
+    top_name = d_full.split("::", 1)[0]
+    top_obj = col.decks.by_name(top_name) if top_name else d_obj
+    top_did = int(top_obj["id"]) if top_obj is not None else eff_did
+    override = get_deck_lang_override(top_did)
+    if override:
+        return override
+    d_lang = detect_deck_language(col, top_did, deck_name=top_name or d_full)
+    child_hint = detect_hint_language(d_full.split("::")[-1]) if "::" in d_full else None
+    if not child_hint and d_lang != "en":
+        return d_lang
+    if child_hint:
+        return child_hint
+    if note is not None and hasattr(note,"note_type"):
+        _, field_name, _ = _resolve_primary_field_ord_for_model(note.note_type())
+        field_hint = detect_hint_language(field_name)
+        if field_hint:
+            return field_hint
+    return None
+
+
 def resolve_card_language(
     col: Any,
     card: Any = None,
     note: Any = None,
     primary_text: str = "",
     deck_name: str = "",
+    *, _batch_hints=None,
 ) -> str:
     """Resolve effective language ('en'|'es'|'fr'|'de'|'ru') for any card/note."""
     if note is None and card is not None:
@@ -778,28 +804,14 @@ def resolve_card_language(
         try:
             eff_did = int(getattr(card, "odid", 0) or 0) or int(getattr(card, "did", 0) or 0)
             if eff_did > 0:
-                d_obj = col.decks.get(eff_did)
-                d_full = str(d_obj.get("name", "")) if d_obj is not None else deck_name
-                top_name = d_full.split("::", 1)[0]
-                top_obj = col.decks.by_name(top_name) if top_name else d_obj
-                top_did = int(top_obj["id"]) if top_obj is not None else eff_did
-                override = get_deck_lang_override(top_did)
-                if override:
-                    return override
-                d_lang = detect_deck_language(col, top_did, deck_name=top_name or d_full)
-                child_hint = detect_hint_language(d_full.split("::")[-1]) if "::" in d_full else None
-                if not child_hint and d_lang != "en":
-                    return d_lang
-                if child_hint:
-                    return child_hint
-                if note is not None and hasattr(note,"note_type"):
-                    _, field_name, _ = _resolve_primary_field_ord_for_model(note.note_type())
-                    field_hint = detect_hint_language(field_name)
-                    if field_hint:
-                        return field_hint
-                if text_lang:
-                    return text_lang
-                return "en"
+                if _batch_hints is not None and getattr(note, "mid", None):
+                    key = (eff_did, note.mid)
+                    if key not in _batch_hints:
+                        _batch_hints[key] = _deck_or_field_language(col, eff_did, deck_name, note)
+                    hint = _batch_hints[key]
+                else:
+                    hint = _deck_or_field_language(col, eff_did, deck_name, note)
+                return hint or text_lang or "en"
         except Exception:
             pass
 
