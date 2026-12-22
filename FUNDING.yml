@@ -1,9 +1,5 @@
-<p align="center">
-  <a href="https://afdian.com/a/TeCyad" target="_blank">
-    <img src="https://pic1.afdiancdn.com/static/img/logo/logo.png" alt="爱发电" height="44" />
-  </a>
-      
-  <a href="https://ko-fi.com/TeCyad" target="_blank">
-    <img src="https://storage.ko-fi.com/cdn/kofi3.png?v=3" alt="Ko-fi" height="44" />
-  </a>
-</p>
+# Ko-fi
+ko_fi: TeCyad
+
+# afdian
+custom: ["https://afdian.com/a/TeCyad"]
